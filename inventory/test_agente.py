@@ -222,6 +222,33 @@ class Python(unittest.TestCase):
     def test_a_known_successor_is_named(self):
         self.assertEqual(self.abandoned('PyPDF2')['arreglo'], 'cambiar a pypdf')
 
+    def graded(self, flaws, osv):
+        answers = {'x/json': dict(info=dict(version='2.0'), releases={'2.0': [{}]}),
+                   'x/1.0/json': dict(vulnerabilities=flaws)}
+        return agent.review_python(self.folder('x==1.0\n'), answers.__getitem__,
+                                   osv)[0]['severidad']
+
+    @staticmethod
+    def levels(**known):
+        def osv(ident):
+            if ident not in known:
+                raise OSError('no esta')
+            return {'database_specific': {'severity': known[ident]}}
+        return osv
+
+    def test_the_severity_is_the_one_osv_gives(self):
+        flaw = dict(id='PYSEC-1', aliases=['CVE-1', 'GHSA-aaaa'], fixed_in=['2.0'])
+        self.assertEqual(self.graded([flaw], self.levels(**{'GHSA-aaaa': 'MODERATE'})), 'media')
+
+    def test_the_worst_of_several_flaws_counts(self):
+        flaws = [dict(id='GHSA-a', fixed_in=['2.0']), dict(id='GHSA-b', fixed_in=['2.0'])]
+        self.assertEqual(self.graded(flaws, self.levels(**{'GHSA-a': 'LOW',
+                                                           'GHSA-b': 'CRITICAL'})), 'crítica')
+
+    def test_an_unknown_severity_is_never_lowered(self):
+        flaws = [dict(id='GHSA-a', fixed_in=['2.0']), dict(id='GHSA-b', fixed_in=['2.0'])]
+        self.assertEqual(self.graded(flaws, self.levels(**{'GHSA-a': 'LOW'})), 'alta')
+
     def test_unpinned_requirements_are_said(self):
         source = self.folder('flask\nrequests\n')
         events = agent.report(['yo/quiniela'], lambda repo, target: shutil.copytree(

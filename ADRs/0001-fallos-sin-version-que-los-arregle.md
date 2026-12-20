@@ -1,6 +1,6 @@
 # ADR 0001 · Fallos que no se arreglan subiendo la versión
 
-- **Estado:** propuesta, pendiente de implementar
+- **Estado:** aceptada. Fase 1 hecha; fases 2 y 3 pendientes
 - **Fecha:** 2026-12-20
 
 ## Contexto

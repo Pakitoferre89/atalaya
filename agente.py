@@ -136,7 +136,34 @@ def final(releases):
             and files and not all(f.get('yanked') for f in files)]
 
 
-def review_python(folder, fetch=pypi_json):
+def osv_json(ident):
+    with urllib.request.urlopen('https://api.osv.dev/v1/vulns/' + ident, timeout=20) as response:
+        return json.load(response)
+
+
+def graded(flaws_, osv):
+    """PyPI no gradúa los fallos: se pregunta a OSV, al que solo se envía el identificador.
+    Lo que no tenga gravedad conocida cuenta como alto, para que no pase desapercibido."""
+    order = ['baja', 'media', 'alta', 'crítica']
+    found = []
+    for flaw in flaws_:
+        names = [flaw.get('id', ''), *flaw.get('aliases', [])]
+        level = None
+        for ident in sorted(names, key=lambda n: not n.startswith('GHSA')):
+            if not re.fullmatch(r'(GHSA|PYSEC|CVE)-[\w-]+', ident):
+                continue
+            try:
+                given = osv(ident).get('database_specific', {}).get('severity', '')
+            except (OSError, ValueError, AttributeError):
+                continue
+            level = SEVERITY.get(str(given).lower())
+            if level:
+                break
+        found.append(level or 'alta')
+    return max(found, key=order.index, default='')
+
+
+def review_python(folder, fetch=pypi_json, osv=osv_json):
     """Como review(), preguntando a PyPI: no instala nada."""
     pinned = pins(folder)
     if not pinned:
@@ -164,10 +191,9 @@ def review_python(folder, fetch=pypi_json):
                 arreglo = 'sin salto mayor'
             else:
                 arreglo = 'con salto mayor'
-        # PyPI no gradúa los fallos: se cuentan como altos para que no pasen desapercibidos.
         found.append(dict(nombre=name, actual=current, compatible=compatible, ultima=latest,
                           salto=jump(current, latest) if newer else '',
-                          severidad='alta' if flaws_ else '', arreglo=arreglo))
+                          severidad=graded(flaws_, osv), arreglo=arreglo))
     return found
 
 
