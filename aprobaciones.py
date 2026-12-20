@@ -552,6 +552,16 @@ class Service:
         tracked[key] = [value, since, int(now)]
         self.save()
 
+    def images(self, spec):
+        """Las imágenes en marcha y su nombre, para poder volver a ellas."""
+        command = ("docker inspect --format '{{.Image}} {{.Config.Image}}' "
+                   f"$(docker compose ps -q {spec['service']})")
+        try:
+            lines = self.git(spec, command).split('\n')
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            return []
+        return sorted({tuple(line.split()) for line in lines if len(line.split()) == 2})
+
     def started(self, spec):
         """Espera hasta cinco minutos a que el contenedor quede sano."""
         command = (f"docker inspect --format '{{{{.State.Status}}}} "
@@ -613,9 +623,11 @@ class Service:
             self.node.snapshot(ct, snapshot)
             build = f'docker compose build {service}'
             up = f'docker compose up -d {service}'
+            images = self.images(spec)
             try:
                 self.git(spec, 'git merge --ff-only @{u}')
-                self.git(spec, build, timeout=3600)
+                # «--pull»: la imagen base al día, con sus fallos corregidos.
+                self.git(spec, f'docker compose build --pull {service}', timeout=3600)
             except errors as exc:
                 self.git(spec, f'git reset --hard {have}')
                 return result('🟠', f'No compila; {name} sigue como estaba. '
@@ -632,7 +644,11 @@ class Service:
             self.state.setdefault('keep', []).append(snapshot)
             try:
                 self.git(spec, f'git reset --hard {have}')
-                self.git(spec, build, timeout=3600)
+                if images:      # las de antes, tal cual: reconstruir usaría la base nueva
+                    for image, tag in images:
+                        self.git(spec, f'docker tag {image} {tag}')
+                else:
+                    self.git(spec, build, timeout=3600)
                 self.git(spec, up, timeout=900)
                 missing = self.started(spec)
             except errors as exc:

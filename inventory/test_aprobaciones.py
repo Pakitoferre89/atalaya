@@ -529,6 +529,7 @@ class Project(Node):
         super().__init__()
         self.head, self.remote = 'aaa1111', 'aaa1111'
         self.broken, self.dirty, self.state_of_app = None, '', 'running healthy'
+        self.images = 'sha256:vieja tienda-app\n'
 
     def run(self, ct, *args, timeout=120, input=None):
         command = args[-1]
@@ -541,6 +542,8 @@ class Project(Node):
             return f'{self.head} {self.remote}\n'
         if 'log --format' in command:
             return 'Actualizar dependencias\n'
+        if '.Config.Image' in command:
+            return self.images
         if 'docker inspect' in command:
             return (self.state_of_app if self.head != 'aaa1111' else 'running healthy') + '\n'
         self.log.append(('orden', ct, command))
@@ -635,8 +638,8 @@ class Deploying(DeployBase):
         self.assertEqual(self.hub.merged, ['f00'])
         self.assertEqual(self.node.kinds()[0], 'snapshot')
         orders = ' ; '.join(self.node.orders())
-        self.assertLess(orders.index('merge --ff-only'), orders.index('docker compose build app'))
-        self.assertLess(orders.index('build app'), orders.index('docker compose up -d app'))
+        self.assertLess(orders.index('merge --ff-only'), orders.index('docker compose build --pull app'))
+        self.assertLess(orders.index('build --pull'), orders.index('docker compose up -d app'))
         self.assertIn('🟢', self.bot.results())
         self.assertIn('"desplegado"', ' '.join(r[2] for r in self.node.log if r[0] == 'loki'))
 
@@ -670,7 +673,7 @@ class Deploying(DeployBase):
         self.assertEqual(self.bot.calls, [])
 
     def test_if_it_does_not_build_the_running_app_is_not_touched(self):
-        self.node.broken = 'build app'
+        self.node.broken = 'compose build'
         self.accept(self.card())
         self.assertEqual(self.node.head, 'aaa1111')
         self.assertNotIn('up -d', ' '.join(self.node.orders()))
@@ -684,6 +687,20 @@ class Deploying(DeployBase):
         self.assertNotIn('rollback', self.node.kinds())      # la base de datos no retrocede
         self.assertIn('🟠', self.bot.results())
         self.assertTrue(self.state['keep'])                  # el snapshot se queda
+
+    def test_the_previous_images_come_back_without_rebuilding(self):
+        """Con «--pull», reconstruir el código viejo usaría la base nueva: se recupera la imagen."""
+        self.node.state_of_app = 'restarting '
+        self.accept(self.card())
+        orders = ' ; '.join(self.node.orders())
+        self.assertIn('docker tag sha256:vieja tienda-app', orders)
+        self.assertEqual(orders.count('compose build'), 1)
+        self.assertLess(orders.index('docker tag'), orders.rindex('up -d app'))
+
+    def test_without_previous_images_the_old_code_is_rebuilt(self):
+        self.node.state_of_app, self.node.images = 'restarting ', ''
+        self.accept(self.card())
+        self.assertEqual(' ; '.join(self.node.orders()).count('compose build'), 2)
 
     def test_local_changes_stop_everything(self):
         data = self.card()
@@ -784,7 +801,7 @@ class Closing(DeployBase):
         self.node.packages = {100: ['openssl']}
         self.service.scan(NOW)
         self.accept(self.bot.buttons()[0])
-        self.node.broken = 'build app'
+        self.node.broken = 'compose build'
         self.accept(self.card())
         self.state['left'] = {'tienda': 'zod'}
         text = self.closing(4000)[0]

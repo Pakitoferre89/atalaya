@@ -286,7 +286,9 @@ Para un repositorio privado, usa una clave de solo lectura (*deploy key*):
 2. En el menú, **Añadir un proyecto que se despliega**: repositorio, contenedor, carpeta, servicios
    de compose y espacio libre necesario.
 
-Antes de desplegar se hace un snapshot; si algo no arranca, se vuelve atrás.
+Antes de desplegar se hace un snapshot. Al reconstruir se descarga la imagen base más reciente
+(`--pull`); si algo no arranca, vuelven el código y las imágenes de antes. Las imágenes de bases
+de datos no se tocan.
 
 ## 11. Si algo falla
 
