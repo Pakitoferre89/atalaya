@@ -1,0 +1,320 @@
+# Guía de Atalaya, paso a paso
+
+Sigue los apartados en orden. Los marcados como **opcional** solo hacen falta si vas a marcar esa
+pieza en el instalador.
+
+En los comandos, cambia lo que va entre `< >` por tu valor, sin los signos.
+
+- [1. Antes de empezar](#1-antes-de-empezar)
+- [2. Instalar](#2-instalar)
+- [3. Primer acceso y consola de Monitoring](#3-primer-acceso-y-consola-de-monitoring)
+- [4. Telegram](#4-telegram-opcional) (opcional)
+- [5. Cloudflare](#5-cloudflare-opcional) (opcional)
+- [6. OPNsense](#6-opnsense-opcional) (opcional)
+- [7. Análisis de CVE y parches](#7-análisis-de-cve-y-parches-opcional) (opcional)
+- [8. GitHub](#8-github-opcional) (opcional)
+- [9. Servidor de IA](#9-servidor-de-ia-opcional) (opcional)
+- [10. Botones de desplegar](#10-botones-de-desplegar-opcional) (opcional)
+- [11. Si algo falla](#11-si-algo-falla)
+
+## 1. Antes de empezar
+
+### En el nodo Proxmox
+
+1. Acceso como `root` a la Shell: en la web de Proxmox, clic en el nodo y **>_ Shell**.
+2. Internet. Compruébalo:
+
+   ```bash
+   curl -sI https://github.com | head -1
+   ```
+
+3. Almacenamiento para contenedores **que admita snapshots** (LVM-Thin, ZFS o Btrfs). Sin
+   snapshots no se aplican parches ni despliegues. Míralo en **Datacenter → Storage**.
+4. Un almacenamiento llamado `local` con **CT templates** activado. El instalador descarga ahí
+   Debian 13.
+5. Recursos libres:
+
+   | Contenedor | Disco | Memoria | Núcleos |
+   |---|---|---|---|
+   | Monitoring (siempre) | 32 GB | 4 GB | 4 |
+   | Agentes (opcional) | 16 GB | 4 GB | 2 |
+
+### En tu red
+
+- Los contenedores reciben IP por DHCP (o fíjala con `var_ip`, ver el README). **Reserva la IP de
+  Monitoring en tu router** para que no cambie.
+- Desde tu red local hay que llegar a Monitoring por el puerto **443**.
+- Los equipos vigilados llegan a Monitoring por el **9443**, y Monitoring al nodo por el **8006**.
+- **No abras ninguno de esos puertos a Internet.**
+
+## 2. Instalar
+
+En la Shell del nodo:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pakitoferre89/atalaya/main/instalar.sh)"
+```
+
+1. Elige **Instalar de cero** (o **Ya lo tengo montado** si ya usas estos paneles).
+2. Marca las piezas con la barra espaciadora. Antes de marcar una, completa su apartado de esta
+   guía. Puedes no marcar ninguna y añadirlas después desde el menú.
+3. Elige **rápida** o **avanzada**.
+4. Revisa el resumen y confirma.
+
+Al terminar salen la dirección de los paneles y cómo ver la clave inicial. Para volver al menú:
+
+```bash
+atalaya
+```
+
+En los menús: flechas para moverte, **espacio** para marcar, **Tabulador** para ir a los botones,
+**Enter** para aceptar.
+
+## 3. Primer acceso y consola de Monitoring
+
+1. Ve la clave inicial (cambia `<CT>` por el número de Monitoring):
+
+   ```bash
+   pct exec <CT> -- cat /opt/monitor-compose/runtime/admin
+   ```
+
+2. Abre `https://<IP de Monitoring>`. El certificado es propio: el navegador avisará.
+3. Entra con usuario `admin` y esa clave, y **cámbiala**.
+
+Los paneles se llenan al conectar tus equipos. Abre la consola:
+
+```bash
+pct exec <CT> -- monitoring
+```
+
+**Enter** ejecuta el paso marcado, un número salta a ese paso, **o** lo omite y **q** guarda y sale.
+
+| Paso | Qué hace | Qué necesitas |
+|---|---|---|
+| 01 Red, DNS y recursos | comprueba la red | nada |
+| 02 Docker y servicios | espera a que arranque todo | nada |
+| 03 Acceso, VLAN y sondas | muestra la dirección y pide tus redes privadas | tus redes, p. ej. `192.168.1.0/24` |
+| 04 Proxmox | crea un usuario de solo lectura y conecta el nodo | ver abajo |
+| 05 Nginx Proxy Manager | estado y visitas web | solo si usas NPM |
+| 06 Agentes LXC | vigila cada contenedor | se instalan desde el nodo |
+| 07 Servidores externos | equipos fuera de Proxmox (Debian o Ubuntu) | acceso SSH |
+| 08 Cloudflare | bloqueos del WAF | [apartado 5](#5-cloudflare-opcional) |
+| 09 OPNsense | estado de las líneas | [apartado 6](#6-opnsense-opcional) |
+| 10 Telegram | avisos propios de Monitoring | **omítelo** si usas la pieza de Telegram de Atalaya |
+| 11 Verificación general | comprueba todo | nada |
+
+### Pasos 04 a 06: en otra Shell del nodo
+
+```bash
+python3 /opt/atalaya/v7/root/opt/monitor-compose/nodo.py
+```
+
+- **1**: conecta la API de Proxmox. Crea un usuario con el rol `PVEAuditor` (solo lee).
+- **2**: instala el agente en los contenedores que elijas, incluido NPM.
+- **0**: salir. Después vuelve a la consola y pulsa Enter.
+
+## 4. Telegram (opcional)
+
+### Crear el bot
+
+1. En Telegram, busca **@BotFather** (con la marca azul) y abre el chat.
+2. Envía `/newbot`.
+3. Escribe un nombre y después un usuario que termine en `bot`.
+4. BotFather te da un **token** (`números:letras`). Es una clave: no la compartas ni la pegues en
+   chats o capturas.
+5. Abre el chat de tu bot nuevo y envía `/start`.
+
+### Averiguar tu ID numérico
+
+Después del `/start`, en la Shell del nodo. El token no se muestra ni queda en el historial:
+
+```bash
+read -rsp 'Token: ' T; echo; curl -s "https://api.telegram.org/bot$T/getUpdates" | grep -o '"chat":{"id":-\?[0-9]*' | head -1; unset T
+```
+
+El número que sale tras `"id":` es tu ID. Si no sale nada, envía otro mensaje al bot y repite.
+
+### Instalar
+
+Marca **Avisos por Telegram** y pega el token y el ID cuando los pida.
+
+## 5. Cloudflare (opcional)
+
+Necesitas un dominio que ya pase por Cloudflare. Los bloqueos que verás son los que hagan tus
+reglas de seguridad.
+
+### Zone ID
+
+1. Entra en <https://dash.cloudflare.com> y abre tu dominio.
+2. En **Overview**, columna derecha, apartado **API**: copia **Zone ID** (32 caracteres).
+
+### Token de solo lectura
+
+1. Arriba a la derecha, **My Profile → API Tokens → Create Token**.
+2. Abajo, **Create Custom Token → Get started**.
+3. Nombre: `atalaya`.
+4. **Permissions**: `Zone` · `Analytics` · `Read`. Ninguno más.
+5. **Zone Resources**: `Include` · `Specific zone` · tu dominio.
+6. **Continue to summary → Create Token** y copia el token (solo se muestra una vez).
+
+### Instalar
+
+1. En la consola de Monitoring, paso **08**: pega el Zone ID y el token.
+2. En el menú de Atalaya, añade **Detalle de Cloudflare**. Suma IP, ruta y país de cada bloqueo
+   (el país se consulta en DB-IP).
+
+## 6. OPNsense (opcional)
+
+1. En OPNsense, **System → Access → Users**: crea un usuario, por ejemplo `atalaya`.
+2. Dale solo el privilegio **System: Gateways**.
+3. En ese usuario, apartado **API keys**, pulsa **+**. Se descarga un fichero con `key` y `secret`.
+4. En la consola de Monitoring, paso **09**: dirección `https://<nombre de tu OPNsense>`, la `key`
+   y el `secret`. Si el certificado es de tu propia CA, copia su certificado público a
+   `/opt/monitor-compose/runtime/collector/` dentro de Monitoring y responde
+   `/etc/infra/<archivo>.pem` cuando pida la CA.
+5. Guarda el fichero descargado en tu gestor de claves y bórralo del equipo.
+
+## 7. Análisis de CVE y parches (opcional)
+
+### Instalar Trivy (obligatorio)
+
+El instalador **no** instala Trivy, el programa que busca las vulnerabilidades. Instálalo dentro
+de Monitoring con el [método oficial](https://trivy.dev/docs/latest/getting-started/installation/):
+
+```bash
+pct enter <CT de Monitoring>
+```
+
+```bash
+apt-get update && apt-get install -y wget gnupg
+```
+
+```bash
+wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor > /usr/share/keyrings/trivy.gpg
+```
+
+```bash
+echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" > /etc/apt/sources.list.d/trivy.list
+```
+
+```bash
+apt-get update && apt-get install -y trivy && trivy --version
+```
+
+```bash
+exit
+```
+
+### Qué hace
+
+| Cuándo | Qué |
+|---|---|
+| 04:00 | aplica parches de seguridad, con snapshot previo y marcha atrás si algo deja de funcionar |
+| 06:00 | analiza todos los contenedores |
+| cada hora | analiza lo nuevo o cambiado |
+
+**Antes de dejarlo solo**, marca en el menú (**Contenedores que no se parchean**) los que no deben
+tocarse nunca: bases de datos, gestores de claves, todo lo crítico. Los horarios se cambian en
+**Horarios**.
+
+## 8. GitHub (opcional)
+
+Lo usan los agentes de dependencias y los botones de desplegar. Tus repositorios necesitan
+`package.json` con `package-lock.json`, o `requirements.txt` con versiones fijadas (`==`).
+
+Crea **dos** tokens. En GitHub: tu foto → **Settings → Developer settings → Personal access
+tokens → Fine-grained tokens → Generate new token**.
+
+| Campo | Token de lectura | Token de escritura |
+|---|---|---|
+| Token name | `atalaya-lectura` | `atalaya-escritura` |
+| Expiration | la que quieras; apunta la fecha | igual |
+| Repository access | **Only select repositories** | los mismos |
+| Contents | **Read-only** | **Read and write** |
+| Pull requests | sin acceso | **Read and write** |
+
+`Metadata: Read-only` se marca sola. No des más permisos. Cada token se muestra una sola vez:
+guárdalo en tu gestor de claves. Si se te escapa uno, bórralo en esa misma pantalla y crea otro.
+
+Cuando caduquen, en el menú: **Cambiar claves de una pieza**.
+
+## 9. Servidor de IA (opcional)
+
+Los agentes necesitan un servidor compatible con la API de Anthropic (`/v1/messages` y
+`/v1/models`), por ejemplo [OmniRoute](https://github.com/diegosouzapw/OmniRoute). Atalaya **no lo
+instala**. Ten a mano:
+
+- la dirección, p. ej. `http://<IP>:20128`
+- una clave de ese servidor
+
+El modelo se toma de tu servidor. El contenedor de agentes debe poder llegar a esa dirección.
+
+### Instalar los agentes
+
+Marca **Agentes de dependencias**. Pedirá, en este orden:
+
+1. repositorios a revisar (`usuario/repositorio`, separados por espacios) y el token de **lectura**
+2. repositorios para proponer cambios, el token de **escritura**, la dirección y la clave de la IA
+
+Los agentes proponen cambios en una rama. **Nada se integra sin que tú lo apruebes.**
+
+## 10. Botones de desplegar (opcional)
+
+Hace falta el bot del [apartado 4](#4-telegram-opcional) y el token de escritura del
+[apartado 8](#8-github-opcional).
+
+### Requisitos de cada proyecto
+
+- Está en un contenedor como **clon de git**, desplegado con **docker compose**.
+- `git fetch` funciona ahí como `root` **sin pedir contraseña**.
+- No tiene cambios hechos a mano sin guardar.
+
+Para un repositorio privado, usa una clave de solo lectura (*deploy key*):
+
+1. Dentro del contenedor del proyecto:
+
+   ```bash
+   ssh-keygen -t ed25519 -f /root/.ssh/id_ed25519 -N ''
+   ```
+
+   Si ya existe, responde `n` y usa la que hay.
+
+2. Muestra la parte **pública** y cópiala:
+
+   ```bash
+   cat /root/.ssh/id_ed25519.pub
+   ```
+
+3. En GitHub, repositorio → **Settings → Deploy keys → Add deploy key**. Pégala y **no** marques
+   *Allow write access*. Cada repositorio necesita su propia clave.
+4. Comprueba, en la carpeta del proyecto, que la dirección es SSH
+   (`git@github.com:usuario/repositorio.git`) y que funciona:
+
+   ```bash
+   git remote -v
+   ```
+
+   ```bash
+   git fetch
+   ```
+
+### Instalar
+
+1. Añade la pieza **Botones** y pega el token del bot, tu ID y el token de escritura.
+2. En el menú, **Añadir un proyecto que se despliega**: repositorio, contenedor, carpeta, servicios
+   de compose y espacio libre necesario.
+
+Antes de desplegar se hace un snapshot; si algo no arranca, se vuelve atrás.
+
+## 11. Si algo falla
+
+| Qué ves | Qué hacer |
+|---|---|
+| Un paso con ✖ | salen las últimas líneas; el detalle está en `/var/log/atalaya.log` |
+| «ya está en uso» | ese número de contenedor existe: usa otro |
+| Paneles vacíos | haz los pasos 04 y 06 de la consola |
+| No llegan avisos | `atalaya` → **Ver el estado**; comprueba que enviaste `/start` al bot |
+| El análisis de CVE falla | falta Trivy ([apartado 7](#7-análisis-de-cve-y-parches-opcional)) |
+| Una pieza no se instaló | `atalaya` → **Añadir piezas** |
+
+Al pedir ayuda, **no pegues tokens, claves ni cabeceras de autorización**, ni capturas donde salgan.

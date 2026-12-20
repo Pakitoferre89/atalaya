@@ -132,6 +132,22 @@ class Protected(Base):
         self.assertEqual(self.config()['no_parchear'], [102, 103, 108])
 
 
+class Guiding(Base):
+    def test_the_expected_container_comes_first_whatever_its_capitals(self):
+        shown = []
+        app = self.app('110')
+        self.host.answers = {'pct list': 'VMID Status Lock Name\n100 running   dns\n'
+                                         '110 running   Monitoring\n'}
+        app.screen.menu = lambda title, text, items: shown.extend(items) or '110'
+        app.pick_container('¿Cuál?', 'monitoring')
+        self.assertEqual(shown[0], ('110', 'Monitoring'))
+
+    def test_the_console_does_not_ask_for_a_template_new_installs_lack(self):
+        source = (ROOT / 'v7/root/opt/monitor-compose/consola.py').read_text(encoding='utf-8')
+        self.assertIn('/opt/atalaya/v7/root/opt/monitor-compose/nodo.py', source)
+        self.assertNotIn('debian-grafana', source)
+
+
 class Detecting(Base):
     def test_the_cloudflare_piece_is_found_by_its_own_backup(self):
         app = self.app('205', '', '0', True)

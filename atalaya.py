@@ -184,7 +184,7 @@ class Atalaya:
     def pick_container(self, title, default_name, optional=False):
         running = [(ct, name) for ct, (state, name) in self.containers().items()
                    if state == 'running']
-        running.sort(key=lambda item: (item[1] != default_name, item[0]))
+        running.sort(key=lambda item: (item[1].casefold() != default_name.casefold(), item[0]))
         items = [(str(ct), name) for ct, name in running]
         if optional:
             items.append(('0', 'Ninguno'))

@@ -4,6 +4,29 @@ Vigilancia de un homelab con Proxmox: paneles de Grafana, avisos por Telegram, b
 Cloudflare, análisis de CVE con parches automáticos, actualización de aplicaciones con un botón y
 agentes que revisan las dependencias de tus proyectos y proponen cambios.
 
+**Guía completa paso a paso (GitHub, Cloudflare, Telegram, OPNsense…): [GUIA.md](GUIA.md)**
+
+## Qué necesitas
+
+Siempre:
+
+- Un nodo **Proxmox VE** con acceso como `root` a su Shell e Internet.
+- Almacenamiento de contenedores **con snapshots** (LVM-Thin, ZFS o Btrfs) y un almacenamiento
+  `local` para plantillas.
+- Libre para Monitoring: **32 GB de disco, 4 GB de memoria y 4 núcleos**.
+
+Según las piezas que marques:
+
+| Pieza | Necesitas |
+|---|---|
+| Avisos por Telegram | un bot de @BotFather y tu ID numérico |
+| Detalle de Cloudflare | un dominio en Cloudflare, su Zone ID y un token de solo lectura |
+| Análisis de CVE y parches | instalar Trivy en Monitoring ([cómo](GUIA.md#7-análisis-de-cve-y-parches-opcional)) |
+| Botones de actualizar y desplegar | el bot, un token de GitHub de escritura y proyectos con git y docker compose |
+| Agentes de dependencias | otro contenedor (16 GB, 4 GB, 2 núcleos), dos tokens de GitHub y un servidor de IA |
+
+OPNsense y Nginx Proxy Manager son opcionales y se conectan desde la consola de Monitoring.
+
 ## Instalación
 
 En la Shell del nodo Proxmox, como root:

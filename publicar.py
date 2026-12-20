@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-INCLUDE = ('README.md', '.gitignore', '.gitattributes', 'instalar.sh', 'atalaya.py', 'ajustes.py', 'publicar.py',
+INCLUDE = ('README.md', 'GUIA.md', '.gitignore', '.gitattributes', 'instalar.sh', 'atalaya.py', 'ajustes.py', 'publicar.py',
            'agente.py', 'propuesta.py', 'aprobaciones.py', 'telegram-elite.py', 'cloudflare-ip.py',
            'grafana-*.py', 'monitoring-71.py', 'inventory/analisis-central.py', 'upgrade/collector.py',
            'inventory/config-pruebas.json', 'inventory/test_*.py', 'v7/root/**/*')

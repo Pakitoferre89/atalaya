@@ -49,13 +49,9 @@ with urllib.request.urlopen(r,context=ssl.create_default_context(cafile=c.get('c
  print('Conexión TLS y acceso de lectura verificados')
 """%name)
 def nodal():
- print('En la Shell del nodo Proxmox pega esta línea. Extrae y verifica el auxiliar de la plantilla original.\nElige 1 para la API, 2 para añadir NPM u otros CT y 0 para salir.')
- storage=input('Almacenamiento de CT Templates [local] > ').strip() or 'local'
- if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*',storage):raise ValueError('Almacenamiento inválido')
- sha=hashlib.sha256(Path('nodo.py').read_bytes()).hexdigest()
- print(f"""(set -eo pipefail; f=$(mktemp); trap 'rm -f "$f"' EXIT; tar --zstd -xOf "$(pvesm path {storage}:vztmpl/debian-grafana_7.0_amd64.tar.zst)" ./opt/monitor-compose/nodo.py >"$f"; echo "{sha}  $f" | sha256sum -c - && install -m700 "$f" /root/monitoring-nodo && python3 /root/monitoring-nodo)""")
+ print('En la Shell del nodo Proxmox pega esta línea.\nElige 1 para la API, 2 para añadir NPM u otros CT y 0 para salir.')
+ print('python3 /opt/atalaya/v7/root/opt/monitor-compose/nodo.py')
  print('Si ya hay un agente en otro Monitoring, usa la opción 8 con una copia de seguridad previa.')
- print('En adelante usa python3 /root/monitoring-nodo en el nodo.')
  input('Vuelve aquí y pulsa Enter cuando hayas terminado > ')
 def external():
  print('Gestiona registros desde Monitoring. El servidor externo debe alcanzar el puerto 9443 y admitir Debian o Ubuntu con systemd.')
