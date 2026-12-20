@@ -190,7 +190,7 @@ repositorio oficial.
 
 | Cuándo | Qué |
 |---|---|
-| 04:00 | aplica parches de seguridad, con snapshot previo y marcha atrás si algo deja de funcionar |
+| 04:00 | aplica parches de seguridad y revisiones estables de Debian (no de terceros), con snapshot previo y marcha atrás si algo deja de funcionar |
 | 06:00 | analiza todos los contenedores |
 | cada hora | analiza lo nuevo o cambiado |
 

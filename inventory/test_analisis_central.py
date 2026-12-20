@@ -425,6 +425,11 @@ class Refresh(unittest.TestCase):
 SIMULATION = """Inst openssl [1] (2 Debian-Security:13/stable-security [amd64])
 Inst vim [1] (2 Debian:13.1/stable [amd64])
 Inst libc6 [1] (2 Ubuntu:24.04/noble-security, Ubuntu:24.04/noble-updates [amd64])
+Inst tzdata [1] (2 Debian:13.8/stable, Debian:stable-updates [all])
+Inst docker-ce [1] (2 Docker CE:trixie [amd64])
+Inst nodejs [1] (2 Node Source:nodistro [amd64])
+Inst curl [1] (2 Debian Backports:13/stable-backports [amd64])
+Inst snapd [1] (2 Ubuntu:24.04/noble-updates [amd64])
 Conf openssl (2 Debian-Security:13/stable-security [amd64])
 """
 
@@ -487,12 +492,12 @@ class Patching(unittest.TestCase):
             central.patch(node, 100, **kwargs)
         return node
 
-    def test_only_security_updates_are_chosen(self):
-        self.assertEqual(central.security_updates(SIMULATION), ['openssl', 'libc6'])
+    def test_security_and_debian_stable_are_chosen_but_not_third_parties(self):
+        self.assertEqual(central.security_updates(SIMULATION), ['openssl', 'vim', 'libc6', 'tzdata'])
 
     def test_it_snapshots_before_installing(self):
         node = self.run_patch(PatchNode())
-        self.assertEqual(node.calls, ['snapshot', ('install', ('openssl', 'libc6')), 'limpiar'])
+        self.assertEqual(node.calls, ['snapshot', ('install', ('openssl', 'vim', 'libc6', 'tzdata')), 'limpiar'])
         self.assertEqual(node.saved['estado'], 'Actualizado')
 
     def test_without_snapshot_nothing_is_installed(self):
@@ -511,7 +516,7 @@ class Patching(unittest.TestCase):
 
     def test_it_restarts_when_processes_keep_old_libraries(self):
         node = self.run_patch(PatchNode(old_libs=True))
-        self.assertEqual(node.calls, ['snapshot', ('install', ('openssl', 'libc6')), 'reiniciar', 'limpiar'])
+        self.assertEqual(node.calls, ['snapshot', ('install', ('openssl', 'vim', 'libc6', 'tzdata')), 'reiniciar', 'limpiar'])
         self.assertEqual(node.saved['estado'], 'Actualizado y reiniciado')
 
     def test_it_does_not_restart_without_need(self):

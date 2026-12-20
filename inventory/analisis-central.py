@@ -168,9 +168,13 @@ def diff(before, after, day):
 
 
 def security_updates(simulation):
-    """Paquetes de `apt-get -s upgrade` que vienen del repositorio de seguridad."""
+    """De `apt-get -s upgrade`: seguridad y revisiones estables de Debian, nada de terceros.
+
+    Muchas correcciones llegan con la revisión (13.8), no por el repositorio de seguridad.
+    """
     return [line.split()[1] for line in simulation.splitlines()
-            if line.startswith('Inst ') and ('-security' in line.lower())]
+            if line.startswith('Inst ')
+            and ('-security' in line.lower() or re.search(r'[( ]Debian:', line))]
 
 
 def worse(before, after):
