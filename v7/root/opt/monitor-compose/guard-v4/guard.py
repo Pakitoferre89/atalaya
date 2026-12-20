@@ -89,7 +89,7 @@ def cloud(c,state,now):
             r=api('https://api.cloudflare.com/client/v4/graphql',body,c['token'])
             if r.get('errors'):raise ValueError()
             rows=r['data']['viewer']['zones'][0]['firewallEventsAdaptive']
-            if len(rows)>=200:ok=False
+            if len(rows)>=200:print('Cloudflare: 200 eventos o más, se guardan los más recientes',flush=True)
             for v in rows:
                 key='|'.join(str(v.get(k)) for k in ('datetime','rayName','action','ruleId','source'))+zone
                 if key in seen:continue
