@@ -27,6 +27,13 @@ class Finding(unittest.TestCase):
         self.assertEqual(publicar.problems(line.replace('MiNombre', publicar.OWNER),
                                            [publicar.OWNER[:5]]), [])
 
+    def test_the_licence_names_its_owner_and_is_published(self):
+        text = (ROOT / 'LICENSE').read_text(encoding='utf-8')
+        self.assertIn('MIT License', text)
+        self.assertIn(publicar.OWNER, text)
+        self.assertEqual(publicar.problems(text, [publicar.OWNER[:5]]), [])
+        self.assertIn('LICENSE', publicar.INCLUDE)
+
     def test_things_shaped_like_keys(self):
         for secret in ('ghp_' + 'a' * 36, 'github_pat_' + 'b' * 40, '123456789:' + 'C' * 35,
                        'sk-' + 'd' * 30):

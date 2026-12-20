@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-INCLUDE = ('README.md', 'GUIA.md', '.gitignore', '.gitattributes', 'instalar.sh', 'atalaya.py', 'ajustes.py', 'publicar.py',
+INCLUDE = ('LICENSE', 'README.md', 'GUIA.md', '.gitignore', '.gitattributes', 'instalar.sh', 'atalaya.py', 'ajustes.py', 'publicar.py',
            'agente.py', 'propuesta.py', 'aprobaciones.py', 'telegram-elite.py', 'cloudflare-ip.py',
            'grafana-*.py', 'monitoring-71.py', 'inventory/analisis-central.py', 'upgrade/collector.py',
            'inventory/config-pruebas.json', 'inventory/test_*.py', 'v7/root/**/*')
@@ -32,7 +32,7 @@ def files(root):
 
 
 def problems(text, words=()):
-    for allowed in (f'{OWNER}/atalaya', f'{OWNER}/{{atalaya}}'):
+    for allowed in (f'{OWNER}/atalaya', f'{OWNER}/{{atalaya}}', f'Copyright (c) 2026 {OWNER}'):
         text = text.replace(allowed, 'atalaya')
     found = [f'dirección {m}' for m in ADDRESS.findall(text) if not EXAMPLE.match(m)]
     found += [f'clave {m[:6]}…' for m in KEYS.findall(text)]

@@ -25,6 +25,15 @@ UNITS = Path('/etc/systemd/system')
 MONITORING_HOME = '/opt/monitor-compose'
 APPS = {'adguard': ('AdGuard', 'adguard'), 'npm': ('Nginx Proxy Manager', 'npm'),
         'vaultwarden': ('Vaultwarden', 'vaultwarden'), 'omniroute': ('OmniRoute', 'omniroute')}
+# El escáner de CVE, desde el repositorio oficial (trivy.dev, «Installation»).
+TRIVY = (
+    'set -e; export DEBIAN_FRONTEND=noninteractive; apt-get update; '
+    'apt-get install -y wget gnupg; '
+    'wget -qO /tmp/trivy.key https://aquasecurity.github.io/trivy-repo/deb/public.key; '
+    'gpg --dearmor --yes -o /usr/share/keyrings/trivy.gpg /tmp/trivy.key; rm /tmp/trivy.key; '
+    'echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] '
+    'https://aquasecurity.github.io/trivy-repo/deb generic main" '
+    '> /etc/apt/sources.list.d/trivy.list; apt-get update; apt-get install -y trivy')
 # Retoques que no todas las plantillas necesitan: si no encajan, se sigue.
 EXTRAS = (('grafana-inventario.py', 'instalar'), ('grafana-nombres.py',),
           ('grafana-nombres-proxmox.py',), ('grafana-ip-browserleaks.py',))
@@ -330,6 +339,9 @@ class Atalaya:
         self.script('cloudflare-ip.py', 'instalar')
 
     def install_cve(self):
+        ct = ajustes.load()['monitoring_ct']
+        if not self.works(ct, 'trivy', '--version'):
+            self.step_inside('Trivy, el escáner de CVE', ct, 'sh', '-c', TRIVY)
         self.script('inventory/analisis-central.py', 'programar')
 
     def install_botones(self):

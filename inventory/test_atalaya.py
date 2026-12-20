@@ -148,6 +148,25 @@ class Guiding(Base):
         self.assertNotIn('debian-grafana', source)
 
 
+class Scanner(Base):
+    def install(self, missing):
+        atalaya.ajustes.save(dict(atalaya.ajustes.DEFAULTS))
+        self.host.fail = ('trivy --version',) if missing else ()
+        self.app().install_cve()
+        return self.host.lines()
+
+    def test_the_scanner_is_installed_in_monitoring_before_scheduling(self):
+        lines = self.install(missing=True)
+        added = next(i for i, l in enumerate(lines) if 'apt-get install -y trivy' in l)
+        self.assertIn('pct exec 110', lines[added])
+        self.assertIn('signed-by=/usr/share/keyrings/trivy.gpg', lines[added])
+        planned = next(i for i, l in enumerate(lines) if l.endswith('programar'))
+        self.assertLess(added, planned)
+
+    def test_an_existing_scanner_is_left_alone(self):
+        self.assertFalse(any('apt-get' in l for l in self.install(missing=False)))
+
+
 class Detecting(Base):
     def test_the_cloudflare_piece_is_found_by_its_own_backup(self):
         app = self.app('205', '', '0', True)

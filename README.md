@@ -21,7 +21,7 @@ Según las piezas que marques:
 |---|---|
 | Avisos por Telegram | un bot de @BotFather y tu ID numérico |
 | Detalle de Cloudflare | un dominio en Cloudflare, su Zone ID y un token de solo lectura |
-| Análisis de CVE y parches | instalar Trivy en Monitoring ([cómo](GUIA.md#7-análisis-de-cve-y-parches-opcional)) |
+| Análisis de CVE y parches | nada: Atalaya instala Trivy en Monitoring |
 | Botones de actualizar y desplegar | el bot, un token de GitHub de escritura y proyectos con git y docker compose |
 | Agentes de dependencias | otro contenedor (16 GB, 4 GB, 2 núcleos), dos tokens de GitHub y un servidor de IA |
 
@@ -75,6 +75,11 @@ Las pide cada instalador, sin mostrarlas, y se guardan en el equipo que las usa.
 
 Los agentes usan un servidor de IA compatible con la API de Anthropic (por ejemplo, OmniRoute) y un
 token de GitHub limitado a tus repositorios. Ningún cambio se integra sin que tú lo apruebes.
+
+## Licencia
+
+[MIT](LICENSE). Las bibliotecas incluidas en `v7/root/opt/monitor-compose/app/wheels` conservan su
+propia licencia.
 
 ## Pruebas
 

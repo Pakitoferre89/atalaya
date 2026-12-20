@@ -180,34 +180,11 @@ reglas de seguridad.
 
 ## 7. Análisis de CVE y parches (opcional)
 
-### Instalar Trivy (obligatorio)
+### Instalar
 
-El instalador **no** instala Trivy, el programa que busca las vulnerabilidades. Instálalo dentro
-de Monitoring con el [método oficial](https://trivy.dev/docs/latest/getting-started/installation/):
-
-```bash
-pct enter <CT de Monitoring>
-```
-
-```bash
-apt-get update && apt-get install -y wget gnupg
-```
-
-```bash
-wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor > /usr/share/keyrings/trivy.gpg
-```
-
-```bash
-echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" > /etc/apt/sources.list.d/trivy.list
-```
-
-```bash
-apt-get update && apt-get install -y trivy && trivy --version
-```
-
-```bash
-exit
-```
+Marca **Análisis de CVE y parches**. Si Monitoring no tiene
+[Trivy](https://trivy.dev), el programa que busca las vulnerabilidades, Atalaya lo instala desde su
+repositorio oficial.
 
 ### Qué hace
 
@@ -318,7 +295,7 @@ Antes de desplegar se hace un snapshot; si algo no arranca, se vuelve atrás.
 | «ya está en uso» | ese número de contenedor existe: usa otro |
 | Paneles vacíos | haz los pasos 04 y 06 de la consola |
 | No llegan avisos | `atalaya` → **Ver el estado**; comprueba que enviaste `/start` al bot |
-| El análisis de CVE falla | falta Trivy ([apartado 7](#7-análisis-de-cve-y-parches-opcional)) |
+| El análisis de CVE falla | comprueba Trivy: `pct exec <CT de Monitoring> -- trivy --version` |
 | Una pieza no se instaló | `atalaya` → **Añadir piezas** |
 
 Al pedir ayuda, **no pegues tokens, claves ni cabeceras de autorización**, ni capturas donde salgan.
