@@ -1,0 +1,8 @@
+[Unit]
+Description=Seguridad web NPM y Cloudflare
+After=docker.service
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/monitor-compose
+ExecStart=/bin/bash -ec 'exec docker compose exec -T collector python - <guard-v4/guard.py'
+TimeoutStartSec=115

@@ -1,0 +1,12 @@
+{
+  "monitoring_ct": 110,
+  "monitoring_ip": "192.168.1.14",
+  "apps": {"adguard": 100, "npm": 101, "vaultwarden": 103, "omniroute": 107},
+  "despliegues": {
+    "tienda": {"ct": 102, "repo": "usuario/tienda", "folder": "/root/tienda", "service": "app", "space": 3000, "market": true},
+    "club_reservas": {"ct": 108, "repo": "usuario/club_reservas", "folder": "/opt/reservas", "space": 3000, "service": "reservas-back whatsapp-bot front"},
+    "quiniela_2026": {"ct": 109, "repo": "usuario/quiniela_2026", "folder": "/home/ana/quiniela", "space": 1500, "service": "quiniela", "foreign": true}
+  },
+  "no_parchear": [102, 103, 108],
+  "acortar": ["club_", "reservas-"]
+}

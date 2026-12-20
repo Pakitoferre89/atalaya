@@ -1,0 +1,591 @@
+import contextlib
+import inspect
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+os.environ['ATALAYA_CONFIG'] = str(Path(__file__).with_name('config-pruebas.json'))
+spec = importlib.util.spec_from_file_location(
+    'central', Path(__file__).with_name('analisis-central.py'))
+central = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(central)
+
+
+def report(packages=(), vulns=(), family='debian'):
+    return {
+        'Metadata': {'OS': {'Family': family}},
+        'Results': [{
+            'Packages': [{'Name': n, 'Version': v} for n, v in packages],
+            'Vulnerabilities': [
+                {'PkgName': n, 'InstalledVersion': '1', 'VulnerabilityID': c, 'Severity': s}
+                for n, c, s in vulns],
+        }],
+    }
+
+
+class Parsing(unittest.TestCase):
+    def test_findings_keep_severity_and_source(self):
+        _, findings = central.parse(report([('openssl', '1')], [('openssl', 'CVE-1', 'HIGH')]), 'web')
+        self.assertEqual(findings, [dict(paquete='openssl', version='1', corregida='—', cve='CVE-1',
+                                         prioridad='alta', fuente='Trivy / web')])
+
+    def test_packages_are_marked_as_generated(self):
+        rows, _ = central.parse(report([('openssl', '1')]), 'web')
+        self.assertEqual(rows, [dict(nombre='web', dependencia='openssl', version='1',
+                                     declarada='—', origen='analisis-central')])
+
+
+class Limits(unittest.TestCase):
+    def test_worst_findings_survive_the_cap(self):
+        findings = [dict(paquete=f'p{i}', version='1', corregida='—', cve=f'C{i}',
+                         prioridad='baja', fuente='Trivy / a') for i in range(300)]
+        findings.append(dict(paquete='x', version='1', corregida='—', cve='WORST',
+                             prioridad='critica', fuente='Trivy / a'))
+        _, kept = central.limit([], findings)
+        self.assertEqual((len(kept), kept[0]['cve']), (300, 'WORST'))
+
+    def test_vulnerable_packages_survive_the_cap(self):
+        rows = [dict(nombre='a', dependencia=f'p{i}', version='1', declarada='—',
+                     origen='analisis-central') for i in range(250)]
+        findings = [dict(paquete='p249', version='1', corregida='—', cve='C', prioridad='alta',
+                         fuente='Trivy / a')]
+        kept, _ = central.limit(rows, findings)
+        self.assertEqual((len(kept), kept[0]['dependencia']), (200, 'p249'))
+
+
+    def test_manual_entries_survive_the_cap(self):
+        rows = [dict(nombre='a', dependencia=f'p{i}', version='1', declarada='—',
+                     origen='analisis-central') for i in range(250)]
+        manual = dict(nombre='mi-app', dependencia='flask', version='2')
+        kept, _ = central.limit(rows + [manual], [])
+        self.assertIn(manual, kept)
+
+    def test_debian_versions_include_epoch_and_revision(self):
+        pkg = {'Name': 'a', 'Version': '9.6p1', 'Release': '3ubuntu13', 'Epoch': 1}
+        rows, _ = central.parse({'Results': [{'Packages': [pkg]}]}, 'x')
+        self.assertEqual(rows[0]['version'], '1:9.6p1-3ubuntu13')
+
+
+def aviso(cve, fuente='Trivy / a', paquete='p', prioridad='alta', corregida='—'):
+    return dict(paquete=paquete, version='1', corregida=corregida, cve=cve,
+                prioridad=prioridad, fuente=fuente)
+
+
+class Ordering(unittest.TestCase):
+    def test_fixable_goes_first_within_the_same_severity(self):
+        _, kept = central.limit([], [aviso('sin'), aviso('con', corregida='2'),
+                                     aviso('grave', prioridad='critica')])
+        self.assertEqual([f['cve'] for f in kept], ['grave', 'con', 'sin'])
+
+    def test_a_noisy_source_does_not_hide_the_others(self):
+        system = [aviso(f'S{i}', fuente='Trivy / Paquetes del CT') for i in range(400)]
+        image = [aviso(f'I{i}', fuente='Trivy / gateway') for i in range(20)]
+        _, kept = central.limit([], system + image)
+        self.assertEqual(sum(f['fuente'] == 'Trivy / gateway' for f in kept), 20)
+
+    def test_same_cve_in_sibling_packages_is_one_row(self):
+        _, kept = central.limit([], [aviso('C', paquete=p) for p in ('libkrb5-3', 'libk5crypto3')])
+        self.assertEqual([f['paquete'] for f in kept], ['libkrb5-3 (+1)'])
+
+    def test_grouped_siblings_still_count_as_vulnerable_components(self):
+        rows = [dict(nombre='a', dependencia=f'x{i}', version='1', declarada='—',
+                     origen='analisis-central') for i in range(250)]
+        rows += [dict(nombre='a', dependencia=n, version='1', declarada='—',
+                      origen='analisis-central') for n in ('uno', 'dos')]
+        kept, _ = central.limit(rows, [aviso('C', paquete=p) for p in ('uno', 'dos')])
+        self.assertEqual({r['dependencia'] for r in kept[:2]}, {'uno', 'dos'})
+
+
+class Merge(unittest.TestCase):
+    def test_manual_entries_are_kept_and_old_scans_replaced(self):
+        old_apps = [
+            dict(nombre='mi-app', dependencia='flask', version='2'),
+            dict(nombre='borrado', dependencia='x', version='1', origen='analisis-central'),
+            dict(nombre='Paquetes del CT', dependencia='openssl', version='old'),
+            dict(nombre='web', dependencia='piloto', version='old'),
+        ]
+        new_apps = [dict(nombre='web', dependencia='nuevo', version='1', origen='analisis-central')]
+        self.assertEqual(central.merge_apps(old_apps, new_apps, {'web'}), [old_apps[0], new_apps[0]])
+
+    def test_manual_advisories_are_kept_and_old_trivy_ones_replaced(self):
+        old = [dict(cve='M', fuente='boletín'), dict(cve='O', fuente='Trivy / web')]
+        new = [dict(cve='N', fuente='Trivy / web')]
+        self.assertEqual(central.merge_findings(old, new), [old[0], new[0]])
+
+
+class FakeNode:
+    """Sustituye a pct: es la única frontera externa."""
+    def __init__(self, fail_image=False, docker=True, family='debian'):
+        self.fail_image, self.docker, self.family = fail_image, docker, family
+        self.written = {}
+        self.removed = []
+
+    def read(self, ct, path):
+        return self.written.get((ct, path), {'/etc/os-release': 'ID=debian\n',
+                                             '/var/lib/dpkg/status': 'Package: openssl\n'}.get(path))
+
+    def write(self, ct, path, text):
+        self.written[ct, path] = text
+
+    def containers(self, ct):
+        return [('web', 'sha256:abc', 1000)] if self.docker else []
+
+    def apt_candidates(self, ct, names):
+        return {'openssl': ('1', '2')}
+
+    def scan_system(self, ct, files):
+        return report([('openssl', '1')], family=self.family)
+
+    def scan_image(self, ct, image, size):
+        if self.fail_image:
+            raise RuntimeError('sin espacio')
+        return report([('node', '1')], [('node', 'CVE-9', 'HIGH')])
+
+    def send(self, ct):
+        pass
+
+    def scan_programs(self, ct):
+        return None, []
+
+    def stopped(self, ct):
+        return []
+
+    def refresh(self, ct):
+        self.removed.append(('refresh', ct))
+
+    def patch_status(self, ct):
+        return getattr(self, 'patched', None)
+
+    def history(self, ct):
+        return getattr(self, 'saved', {})
+
+    def save_history(self, ct, data):
+        self.saved = data
+
+
+class Analysis(unittest.TestCase):
+    def test_publishes_system_and_image_results(self):
+        node = FakeNode()
+        central.analyze(node, 107)
+        apps = json.loads(node.written[107, '/etc/infra/aplicaciones.json'])
+        avisos = json.loads(node.written[107, '/etc/infra/avisos.json'])
+        self.assertEqual({(a['nombre'], a['dependencia'], a['declarada']) for a in apps if not a.get('resumen')},
+                         {('Paquetes del CT', 'openssl', '2'), ('web', 'node', '—')})
+        self.assertEqual([a['cve'] for a in avisos], ['CVE-9'])
+
+    def test_failed_image_publishes_nothing(self):
+        node = FakeNode(fail_image=True)
+        with self.assertRaises(RuntimeError):
+            central.analyze(node, 107)
+        self.assertEqual(node.written, {})
+
+    def test_unrecognised_system_is_not_reported_as_clean(self):
+        node = FakeNode(family='none', docker=False)
+        with self.assertRaises(RuntimeError):
+            central.analyze(node, 100)
+        self.assertEqual(node.written, {})
+
+    def test_previous_files_are_backed_up(self):
+        node = FakeNode(docker=False)
+        node.written[100, '/etc/infra/avisos.json'] = '[]'
+        central.analyze(node, 100)
+        self.assertEqual(node.written[100, '/etc/infra/avisos.json.previo'], '[]')
+
+
+class OrphanNode(central.Node):
+    """Un contenedor en marcha cuya imagen ya se borró (caso real del CT 108)."""
+    def run(self, ct, *args, input=None, timeout=120):
+        if args[0] == 'sh':
+            return '/usr/bin/docker\n'
+        if args[:2] == ('docker', 'ps'):
+            return 'c1\n'
+        if args[:3] == ('docker', 'image', 'inspect'):
+            raise RuntimeError(f'CT {ct}: docker falló: Error response from daemon: No such image: sha256:d93')
+        if '--size' in args:
+            return '5000\n'
+        return json.dumps([{'Id': 'c1', 'Name': '/reservas', 'Image': 'sha256:d93'}])
+
+
+class Orphans(unittest.TestCase):
+    def test_container_without_image_is_scanned_from_its_filesystem(self):
+        self.assertEqual(OrphanNode().containers(108), [('reservas', 'contenedor:c1', 5000)])
+
+
+class Review(unittest.TestCase):
+    def test_one_broken_ct_does_not_stop_the_review(self):
+        class Broken(FakeNode):
+            def run(self, *args, **kwargs):
+                return ''
+
+            def free(self):
+                return 10 ** 9
+
+            def containers(self, ct):
+                if ct == 108:
+                    raise RuntimeError('docker falló')
+                return []
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            central.review(Broken(), [(108, 'reservas'), (109, 'quiniela')])
+        self.assertIn('CT 109', out.getvalue())
+        self.assertIn('docker falló', out.getvalue())
+
+
+class Totals(unittest.TestCase):
+    def test_totals_count_every_cve_before_the_cap(self):
+        findings = [aviso(f'C{i}', fuente='Trivy / web') for i in range(500)]
+        rows = central.summary(findings, ['web'])
+        count = {(r['prioridad'], r['corregible']): r['total'] for r in rows}
+        self.assertEqual(count[('alta', 'no')], 500)
+
+    def test_clean_targets_report_zero(self):
+        rows = central.summary([], ['web'])
+        self.assertEqual({r['total'] for r in rows}, {0})
+        self.assertEqual(len(rows), 10)
+
+    def test_siblings_count_once(self):
+        rows = central.summary([aviso('C', paquete=p, fuente='Trivy / web', corregida='2')
+                                for p in ('a', 'b')], ['web'])
+        self.assertEqual(sum(r['total'] for r in rows), 1)
+
+    def test_published_data_includes_totals_first(self):
+        node = FakeNode()
+        central.analyze(node, 107)
+        apps = json.loads(node.written[107, '/etc/infra/aplicaciones.json'])
+        self.assertTrue(apps[0]['resumen'])
+        self.assertEqual({a['objetivo'] for a in apps if a.get('resumen')},
+                         {'Paquetes del CT', 'web'})
+
+
+class Timer(unittest.TestCase):
+    def test_timer_runs_the_analysis_daily(self):
+        units = central.units('/root/analisis-central.py')
+        self.assertIn('ExecStart=/usr/bin/python3 /root/analisis-central.py analizar\n',
+                      units['analisis-cve.service'])
+        self.assertIn('OnCalendar=*-*-* 06:00', units['analisis-cve.timer'])
+
+
+class Programs(unittest.TestCase):
+    """Programas instalados a mano, fuera de apt y de Docker."""
+    def node(self):
+        class Manual(FakeNode):
+            def scan_programs(self, ct):
+                data = report([('requests', '1')], [('requests', 'CVE-P', 'CRITICAL')])
+                data['Results'][0]['Target'] = 'usr/local/bin/app'
+                return data, ['/usr/local/bin/app', '/opt/raro']
+
+            def stopped(self, ct):
+                return ['viejo']
+
+        node = Manual(docker=False)
+        central.analyze(node, 103)
+        return (json.loads(node.written[103, central.APPS]),
+                json.loads(node.written[103, central.FINDINGS]))
+
+    def test_their_vulnerabilities_are_published_and_counted(self):
+        apps, avisos = self.node()
+        self.assertEqual(avisos[0]['fuente'], 'Trivy / Programas a mano')
+        self.assertIn('Programas a mano', {a.get('objetivo') for a in apps})
+
+    def test_what_cannot_be_checked_is_listed_not_hidden(self):
+        apps, _ = self.node()
+        unwatched = {a['dependencia']: a['declarada'] for a in apps if a['nombre'] == 'Sin vigilar'}
+        self.assertEqual(set(unwatched), {'/opt/raro', 'viejo'})
+
+    def test_a_failed_program_scan_still_publishes_the_rest(self):
+        class Broken(FakeNode):
+            def scan_programs(self, ct):
+                raise RuntimeError('sin espacio')
+
+        node = Broken(docker=False)
+        central.analyze(node, 103)
+        apps = json.loads(node.written[103, central.APPS])
+        self.assertIn('sin espacio', ' '.join(a.get('declarada', '') for a in apps))
+
+
+class Watch(unittest.TestCase):
+    def test_only_new_or_changed_machines_are_analysed(self):
+        before = {'107': ['a@1'], '108': ['b@1']}
+        now = {107: ['a@1'], 108: ['b@2'], 111: []}
+        self.assertEqual(central.changed(before, now), [108, 111])
+
+    def test_excluded_and_unsuitable_machines_are_not_installed(self):
+        installed = []
+
+        class Node:
+            def unmanaged(self):
+                return [(111, 'nuevo'), (112, 'vetado'), (113, 'raro')]
+
+            def install(self, ct):
+                if ct == 113:
+                    raise RuntimeError('sin IP')
+                installed.append(ct)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            central.enrol(Node(), {112})
+        self.assertEqual(installed, [111])
+        self.assertIn('113', out.getvalue())
+
+    def test_exclusions_accept_comments(self):
+        self.assertEqual(central.excluded('# fijos\n104\n105 # viejo\n\n'), {104, 105})
+
+    def test_the_real_installer_can_be_reused(self):
+        installer = central.load_installer(
+            Path(__file__).resolve().parent.parent / 'monitoring-71.py')
+        for name in ('handle', 'compatible', 'ipv4', 'npm', 'exists'):
+            self.assertTrue(callable(getattr(installer, name)), name)
+
+    def test_new_things_are_checked_every_hour(self):
+        units = central.units('/root/analisis-central.py')
+        self.assertIn('analisis-central.py vigilar\n', units['analisis-cve-nuevos.service'])
+        self.assertIn('OnCalendar=hourly', units['analisis-cve-nuevos.timer'])
+
+
+@unittest.skipUnless(shutil.which('sh'), 'sin sh')
+class Listing(unittest.TestCase):
+    def test_a_script_that_is_not_a_binary_does_not_fail_the_scan(self):
+        """Caso real del CT 101: el último candidato no era ELF y sh salía con 1."""
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, 'guion')
+            script.write_bytes(b'#!/bin/sh\n' + b'#' * 200000)
+            script.chmod(0o755)
+            listing = central.LISTING.replace('/opt /usr/local /srv /app', Path(tmp).as_posix())
+            done = subprocess.run(['sh', '-c', listing], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (0, ''))
+
+
+class History(unittest.TestCase):
+    """Qué se ha actualizado entre un análisis y el siguiente."""
+    def run_twice(self, fail=False):
+        class Upgraded(FakeNode):
+            version = '1'
+
+            def scan_image(self, ct, image, size):
+                return report([('node', self.version)])
+
+        node = Upgraded()
+        central.analyze(node, 107)
+        first = json.loads(node.written[107, central.APPS])
+        node.version, node.fail_image = '2', fail
+        central.analyze(node, 107)
+        return node, first, json.loads(node.written[107, central.APPS])
+
+    def test_an_upgrade_is_listed_with_before_and_after(self):
+        _, first, second = self.run_twice()
+        self.assertEqual([r for r in first if r['nombre'] == 'Cambio'], [])
+        change = [r for r in second if r['nombre'] == 'Cambio']
+        self.assertEqual([(r['dependencia'], r['version']) for r in change], [('web · node', '1 → 2')])
+        self.assertRegex(change[0]['declarada'], r'^\d{4}-\d{2}-\d{2}$')
+
+    def test_the_change_stays_in_later_runs(self):
+        node, _, _ = self.run_twice()
+        central.analyze(node, 107)
+        apps = json.loads(node.written[107, central.APPS])
+        self.assertEqual(len([r for r in apps if r['nombre'] == 'Cambio']), 1)
+
+    def test_new_containers_are_not_reported_as_upgrades(self):
+        self.assertEqual(central.diff({}, {'web': {'node': '1'}}, '2026-12-19'), [])
+
+
+class Cleanup(unittest.TestCase):
+    def test_a_failed_cleanup_does_not_discard_the_scan(self):
+        class Node(central.Node):
+            def run(self, ct, *args, **kwargs):
+                raise RuntimeError('rm falló')
+
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            Node().cleanup('/var/tmp/analisis.abc')
+        self.assertIn('/var/tmp/analisis.abc', err.getvalue())
+
+
+class Refresh(unittest.TestCase):
+    def test_package_lists_are_refreshed_before_measuring(self):
+        node = FakeNode(docker=False)
+        central.analyze(node, 100)
+        self.assertIn(('refresh', 100), node.removed)
+
+    def test_a_refresh_failure_does_not_stop_the_analysis(self):
+        class Offline(FakeNode):
+            def refresh(self, ct):
+                raise RuntimeError('sin red')
+
+        node = Offline(docker=False)
+        central.analyze(node, 100)
+        self.assertIn((100, central.APPS), node.written)
+
+
+SIMULATION = """Inst openssl [1] (2 Debian-Security:13/stable-security [amd64])
+Inst vim [1] (2 Debian:13.1/stable [amd64])
+Inst libc6 [1] (2 Ubuntu:24.04/noble-security, Ubuntu:24.04/noble-updates [amd64])
+Conf openssl (2 Debian-Security:13/stable-security [amd64])
+"""
+
+
+class PatchNode:
+    def __init__(self, after=None, snapshot=True, free=2000, install=True, old_libs=False, restored=None):
+        good = ({'x.service'}, {'web'}, {'80'})
+        self.states, self.old_libs = [good, after or good, restored or good], old_libs
+        self.can_snapshot, self.free, self.install_ok = snapshot, free, install
+        self.calls, self.saved = [], None
+        self.expired = []
+
+    def expire(self, ct):
+        self.expired.append(ct)
+
+    def refresh(self, ct):
+        pass
+
+    def simulation(self, ct):
+        return SIMULATION
+
+    def free_mb(self, ct):
+        return self.free
+
+    def health(self, ct):
+        return self.states.pop(0)
+
+    def snapshot(self, ct, name):
+        if not self.can_snapshot:
+            raise RuntimeError('snapshot feature is not available')
+        self.calls.append('snapshot')
+
+    def needs_restart(self, ct):
+        return self.old_libs
+
+    def restart(self, ct):
+        self.calls.append('reiniciar')
+
+    def upgrade(self, ct, packages):
+        self.calls.append(('install', tuple(packages)))
+        if not self.install_ok:
+            raise RuntimeError('dpkg falló')
+
+    def rollback(self, ct, name):
+        self.calls.append('rollback')
+
+    def drop_old(self, ct, keep):
+        self.calls.append('limpiar')
+
+    def save_patch(self, ct, result):
+        self.saved = result
+
+    def patch_status(self, ct):
+        return None
+
+
+class Patching(unittest.TestCase):
+    def run_patch(self, node, **kwargs):
+        with contextlib.redirect_stdout(io.StringIO()):
+            central.patch(node, 100, **kwargs)
+        return node
+
+    def test_only_security_updates_are_chosen(self):
+        self.assertEqual(central.security_updates(SIMULATION), ['openssl', 'libc6'])
+
+    def test_it_snapshots_before_installing(self):
+        node = self.run_patch(PatchNode())
+        self.assertEqual(node.calls, ['snapshot', ('install', ('openssl', 'libc6')), 'limpiar'])
+        self.assertEqual(node.saved['estado'], 'Actualizado')
+
+    def test_without_snapshot_nothing_is_installed(self):
+        node = self.run_patch(PatchNode(snapshot=False))
+        self.assertEqual(node.calls, [])
+        self.assertIn('Sin snapshot', node.saved['estado'])
+
+    def test_a_broken_service_rolls_back(self):
+        node = self.run_patch(PatchNode(after=({'x.service', 'nginx.service'}, {'web'}, {'80'})))
+        self.assertIn('rollback', node.calls)
+        self.assertIn('nginx.service', node.saved['estado'])
+
+    def test_a_missing_container_or_port_rolls_back(self):
+        for after in (({'x.service'}, set(), {'80'}), ({'x.service'}, {'web'}, set())):
+            self.assertIn('rollback', self.run_patch(PatchNode(after=after)).calls)
+
+    def test_it_restarts_when_processes_keep_old_libraries(self):
+        node = self.run_patch(PatchNode(old_libs=True))
+        self.assertEqual(node.calls, ['snapshot', ('install', ('openssl', 'libc6')), 'reiniciar', 'limpiar'])
+        self.assertEqual(node.saved['estado'], 'Actualizado y reiniciado')
+
+    def test_it_does_not_restart_without_need(self):
+        self.assertNotIn('reiniciar', self.run_patch(PatchNode()).calls)
+
+    def test_something_lost_after_restarting_rolls_back(self):
+        node = self.run_patch(PatchNode(old_libs=True, after=({'x.service'}, set(), {'80'})))
+        self.assertIn('rollback', node.calls)
+
+    def test_if_undoing_does_not_bring_it_back_the_snapshot_is_kept(self):
+        down = ({'x.service'}, set(), {'80'})
+        node = self.run_patch(PatchNode(old_libs=True, after=down, restored=down))
+        self.assertIn('REVISAR A MANO', node.saved['estado'])
+        self.assertNotIn('limpiar', node.calls)
+
+    def test_enrolling_agents_and_upgrading_packages_are_different_methods(self):
+        self.assertEqual(list(inspect.signature(central.Node.install).parameters), ['self', 'ct'])
+
+    def test_a_failed_install_rolls_back(self):
+        self.assertIn('rollback', self.run_patch(PatchNode(install=False)).calls)
+
+    def test_the_same_failed_update_is_not_retried_every_night(self):
+        node = self.run_patch(PatchNode(install=False))
+        again = PatchNode()
+        again.patched = node.saved
+        again.patch_status = lambda ct: node.saved
+        self.assertEqual(self.run_patch(again).calls, [])
+
+    def test_the_snapshot_is_removed_after_undoing(self):
+        node = self.run_patch(PatchNode(install=False))
+        self.assertEqual(node.calls[-2:], ['rollback', 'limpiar'])
+
+    def test_old_snapshots_expire_every_night_even_without_updates(self):
+        node = PatchNode()
+        node.simulation = lambda ct: ''
+        self.assertEqual(self.run_patch(node).expired, [100])
+
+    def test_a_snapshot_still_needed_by_hand_is_kept(self):
+        node = PatchNode()
+        node.patch_status = lambda ct: {'estado': 'REVISAR A MANO, no se pudo volver'}
+        self.assertEqual(self.run_patch(node).expired, [])
+
+    def test_only_our_snapshots_older_than_two_days_are_stale(self):
+        listing = ('`-> antes_parches_202612150400 x\n `-> antes_parches_202612190400\n'
+                   '  `-> mi_copia_202601010000\n   `-> current')
+        now = central.datetime.datetime(2026, 12, 20, 4, 0)
+        self.assertEqual(central.stale(listing, now), ['antes_parches_202612150400'])
+
+    def test_a_full_disk_is_left_alone(self):
+        node = self.run_patch(PatchNode(free=100))
+        self.assertEqual(node.calls, [])
+
+    def test_simulating_changes_nothing(self):
+        node = self.run_patch(PatchNode(), simulate=True)
+        self.assertEqual((node.calls, node.saved), ([], None))
+
+    def test_trading_passwords_and_reservas_are_never_patched(self):
+        self.assertTrue({102, 103, 108} <= central.NEVER_PATCH)
+        chosen = central.patchable([(100, 'a'), (102, 'b'), (103, 'c'), (108, 'd'), (109, 'e')], {109})
+        self.assertEqual(chosen, [(100, 'a')])
+
+    def test_the_result_reaches_the_panel(self):
+        node = FakeNode(docker=False)
+        node.patched = dict(fecha='2026-12-19', estado='Actualizado', paquetes=2)
+        central.analyze(node, 100)
+        rows = [r for r in json.loads(node.written[100, central.APPS]) if r['nombre'] == 'Parches']
+        self.assertEqual([(r['dependencia'], r['version'], r['declarada']) for r in rows],
+                         [('Actualizado', '2', '2026-12-19')])
+
+    def test_patches_run_before_the_daily_analysis(self):
+        units = central.units('/root/analisis-central.py')
+        self.assertIn('OnCalendar=*-*-* 04:00', units['analisis-cve-parches.timer'])
+        self.assertIn('analisis-central.py parchear\n', units['analisis-cve-parches.service'])
+
+
+if __name__ == '__main__':
+    unittest.main()

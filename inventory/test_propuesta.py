@@ -1,0 +1,614 @@
+"""Pruebas de propuesta.py con git, npm, GitHub y modelo simulados."""
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(root))
+spec = importlib.util.spec_from_file_location('propuesta', root / 'propuesta.py')
+p = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(p)
+
+NOW = 1797715200
+
+
+def lock(versions, extra=None):
+    packages = {'': {}}
+    packages.update({'node_modules/' + n: {'version': v} for n, v in versions.items()})
+    packages.update(extra or {})
+    return json.dumps({'packages': packages})
+
+
+class World:
+    """Un repositorio, su npm, su GitHub y su modelo, todo de mentira."""
+
+    def __init__(self, scripts=None, new=None, broken=(), pulls=(), model=None, vulns=None):
+        self.vulns = vulns or {}
+        self.scripts = scripts or {'typecheck': 't', 'test': 't', 'build:docker': 'b', 'build': 'b'}
+        self.old = {'kysely': '0.28.18', 'zod': '3.0.0'}
+        self.new = {'kysely': '0.28.21', 'zod': '3.0.0'} if new is None else new
+        self.broken = broken          # función(carpeta, paso) -> texto del fallo o None
+        self.pulls = list(pulls)
+        self.model = model
+        self.ran, self.sent, self.published = [], [], None
+        self.declared = {}
+        self.outdated = {}
+
+    def clone(self, repo, target):
+        target = Path(target)
+        (target / 'src').mkdir(parents=True)
+        (target / 'src/a.ts').write_text('viejo', encoding='utf-8')
+        (target / 'package.json').write_text(json.dumps(
+            {'scripts': self.scripts,
+             'dependencies': {'kysely': '^0.28.18', 'zod': '^3', **self.declared}}),
+            encoding='utf-8')
+        (target / 'package-lock.json').write_text(lock(self.old), encoding='utf-8')
+
+    def run(self, folder, *args):
+        step = ' '.join(a for a in args if not a.startswith('--'))
+        self.ran.append(step)
+        if args[0] == 'outdated':
+            return 1, json.dumps(self.outdated)
+        if args[0] == 'audit':
+            return 1, json.dumps({'vulnerabilities': self.vulns})
+        if args[0] == 'install':
+            name, _, version = args[1].rpartition('@')
+            manifest, locked = Path(folder) / 'package.json', Path(folder) / 'package-lock.json'
+            data, packages = json.loads(manifest.read_text()), json.loads(locked.read_text())
+            data['dependencies'][name] = version
+            packages['packages']['node_modules/' + name] = {'version': version.lstrip('^~')}
+            manifest.write_text(json.dumps(data), encoding='utf-8')
+            locked.write_text(json.dumps(packages), encoding='utf-8')
+            return 0, ''
+        if args[0] == 'update':
+            (Path(folder) / 'package-lock.json').write_text(lock(self.new), encoding='utf-8')
+            manifest = Path(folder) / 'package.json'
+            text = manifest.read_text(encoding='utf-8')
+            if self.new.get('kysely') != self.old['kysely']:
+                manifest.write_text(text.replace('^0.28.18', '^' + self.new['kysely']),
+                                    encoding='utf-8')
+            return 0, ''
+        failure = self.broken and self.broken(Path(folder), step)
+        return (1, failure) if failure else (0, '')
+
+    def api(self, method, path, body=None):
+        self.sent.append((method, path, body))
+        if method == 'GET' and '/pulls' in path:
+            return self.pulls
+        if method == 'GET':
+            return {'default_branch': 'main'}
+        return {'html_url': 'https://github.com/yo/app/pull/7'}
+
+    def publish(self, folder, branch, files, message):
+        self.published = dict(branch=branch, files={
+            f: (Path(folder) / f).read_text(encoding='utf-8') for f in files})
+
+    def propose(self, send=True):
+        return p.propose('yo/app', self, now=NOW, send=send)
+
+    def body(self):
+        return next(b['body'] for m, path, b in self.sent if m == 'POST')
+
+
+class Proposing(unittest.TestCase):
+    def test_a_working_update_becomes_a_pull_request(self):
+        world = World()
+        event = world.propose()
+        self.assertEqual((event['estado'], event['url']), ('pr', 'https://github.com/yo/app/pull/7'))
+        self.assertEqual(sorted(world.published['files']), ['package-lock.json', 'package.json'])
+        self.assertIn('0.28.21', world.published['files']['package-lock.json'])
+        self.assertTrue(world.published['branch'].startswith('agente/'))
+        self.assertIn('kysely 0.28.18 → 0.28.21', world.body())
+        self.assertNotIn('zod', world.body())          # no ha cambiado
+
+    def test_it_runs_types_tests_and_the_docker_build(self):
+        world = World()
+        world.propose()
+        self.assertIn('run typecheck', world.ran)
+        self.assertIn('run test', world.ran)
+        self.assertIn('run build:docker', world.ran)
+        self.assertNotIn('run build', world.ran)       # build migra la base de datos
+
+    def test_manifests_are_computed_without_running_anything(self):
+        calls = []
+        world = World()
+        real = world.run
+        world.run = lambda folder, *args: (calls.append(args), real(folder, *args))[1]
+        world.propose()
+        update = next(a for a in calls if a[0] == 'update')
+        self.assertIn('--package-lock-only', update)
+        self.assertIn('--ignore-scripts', update)
+
+    def test_nothing_new_opens_nothing(self):
+        world = World(new={'kysely': '0.28.18', 'zod': '3.0.0'})
+        self.assertEqual(world.propose()['estado'], 'nada')
+        self.assertIsNone(world.published)
+
+    def test_an_update_that_breaks_the_tests_is_not_proposed(self):
+        world = World(broken=lambda folder, step: step == 'run test'
+                      and '0.28.21' in (folder / 'package-lock.json').read_text()
+                      and 'falla la prueba de ventas')
+        event = world.propose()
+        self.assertEqual(event['estado'], 'fallo')
+        self.assertIn('falla la prueba de ventas', event['motivo'])
+        self.assertIsNone(world.published)
+
+    def test_what_already_failed_before_is_said_and_does_not_block(self):
+        world = World(broken=lambda folder, step: step == 'run typecheck' and 'tipos mal')
+        self.assertEqual(world.propose()['estado'], 'pr')
+        self.assertIn('Ya fallaba antes: typecheck', world.body())
+
+    def test_if_it_cannot_even_install_nothing_is_touched(self):
+        world = World(broken=lambda folder, step: step == 'ci' and 'sin red')
+        event = world.propose()
+        self.assertEqual(event['estado'], 'fallo')
+        self.assertNotIn('update', world.ran)
+
+    def test_without_tests_the_pull_request_says_so(self):
+        world = World(scripts={'build': 'vite build'})
+        world.propose()
+        self.assertIn('solo compila, sin probar', world.body())
+
+    def test_an_open_proposal_is_not_duplicated(self):
+        world = World(pulls=[{'head': {'ref': 'agente/dependencias-20261201'},
+                              'html_url': 'https://github.com/yo/app/pull/3'}])
+        event = world.propose()
+        self.assertEqual((event['estado'], event['url']),
+                         ('pendiente', 'https://github.com/yo/app/pull/3'))
+        self.assertEqual(world.ran, [])
+
+    def test_a_rehearsal_sends_nothing_to_github(self):
+        world = World()
+        event = world.propose(send=False)
+        self.assertEqual(event['estado'], 'ensayo')
+        self.assertIsNone(world.published)
+        self.assertEqual([m for m, _, _ in world.sent if m != 'GET'], [])
+
+    def test_a_local_package_keeps_its_original_entry(self):
+        old = json.loads(lock({'a': '1.0.0'}, {'node_modules/s': {'version': '2', 'resolved':
+                                                   'file:../opt/s.tgz', 'integrity': 'X'}}))
+        new = json.loads(lock({'a': '1.0.1'}, {'node_modules/s': {'version': '2', 'resolved':
+                                                   'file:../../opt/s.tgz', 'integrity': 'Y'}}))
+        self.assertEqual(p.keep_local(old, new)['packages']['node_modules/s']['integrity'], 'X')
+
+
+class AlreadyFailing(unittest.TestCase):
+    """Que algo fallase antes no puede tapar lo que rompa la actualización."""
+
+    def world(self, before, after):
+        def broken(folder, step):
+            updated = '0.28.21' in (folder / 'package-lock.json').read_text()
+            return step == 'run test' and (after if updated else before)
+        return World(broken=broken)
+
+    def test_one_more_failing_test_stops_the_update(self):
+        event = self.world('✖ fechas (1.2ms)', '✖ fechas (9.9ms)\n✖ ventas (3ms)').propose()
+        self.assertEqual(event['estado'], 'fallo')
+        self.assertIn('ventas', event['motivo'])
+
+    def test_the_same_failures_as_before_let_it_through_and_are_said(self):
+        world = self.world('✖ fechas (1.2ms)', '✖ fechas (9.9ms)')
+        self.assertEqual(world.propose()['estado'], 'pr')
+        self.assertIn('mismas pruebas que antes', world.body())
+        self.assertIn('fechas', world.body())
+
+    def test_the_tap_format_of_node_22_is_read_too(self):
+        event = self.world('not ok 1 - fechas', 'not ok 1 - fechas\nnot ok 2 - ventas').propose()
+        self.assertEqual(event['estado'], 'fallo')
+
+    def test_a_crash_is_not_taken_for_the_old_failures(self):
+        self.assertEqual(self.world('✖ fechas', 'SyntaxError').propose()['estado'], 'fallo')
+
+    def test_a_test_that_fails_only_once_does_not_block(self):
+        seen = []
+
+        def broken(folder, step):
+            if step == 'run test' and '0.28.21' in (folder / 'package-lock.json').read_text():
+                seen.append(step)
+                return len(seen) == 1 and '✖ puerto ocupado'
+        self.assertEqual(World(broken=broken).propose()['estado'], 'pr')
+
+    def test_the_body_says_what_passed_and_keeps_both_lists_apart(self):
+        world = self.world('✖ 9. fechas', '✖ 9. fechas')
+        world.propose()
+        body = world.body()
+        self.assertIn('Comprobado y pasa: typecheck, build:docker', body)
+        self.assertIn('  - 9\\. fechas', body)          # «9.» no abre una lista numerada
+        self.assertIn('\n\n**Cambios**\n', body)
+
+
+def flaw(name, fix, severity='critical'):
+    return {'severity': severity, 'fixAvailable':
+            {'name': name, 'version': fix, 'isSemVerMajor': True} if fix else False}
+
+
+class Security(unittest.TestCase):
+    """Lo que la subida normal no arregla porque el límite no lo permite."""
+
+    def test_a_flaw_behind_the_limit_is_fixed_keeping_the_style_of_the_limit(self):
+        world = World(vulns={'kysely': flaw('kysely', '1.7.31')})
+        event = world.propose()
+        self.assertEqual(event['estado'], 'pr')
+        self.assertIn('install kysely@^1.7.31', world.ran)
+        self.assertIn('1.7.31', world.published['files']['package.json'])
+        self.assertIn('✅ kysely', world.body())
+        self.assertIn('salto de versión mayor', world.body())
+        self.assertEqual(event['arreglados'], 'kysely')
+
+    def test_a_fix_that_breaks_the_tests_is_left_out_and_the_rest_goes(self):
+        def broken(folder, step):
+            return step == 'run test' and '2.0.0' in (folder / 'package.json').read_text() \
+                and '✖ ventas'
+        world = World(broken=broken, vulns={'zod': flaw('zod', '2.0.0'),
+                                            'kysely': flaw('kysely', '1.7.31')})
+        event = world.propose()
+        self.assertEqual(event['estado'], 'pr')
+        self.assertIn('1.7.31', world.published['files']['package.json'])
+        self.assertNotIn('2.0.0', world.published['files']['package.json'])
+        self.assertIn('❌ zod', world.body())
+        self.assertIn('zod', event['sin_arreglar'])
+
+    def test_security_is_fixed_even_if_there_is_nothing_else_to_update(self):
+        world = World(new={'kysely': '0.28.18', 'zod': '3.0.0'},
+                      vulns={'zod': flaw('zod', '4.0.0')})
+        self.assertEqual(world.propose()['estado'], 'pr')
+
+    def test_warnings_around_the_audit_report_do_not_hide_it(self):
+        report = json.dumps({'vulnerabilities': {'zod': 1}}, indent=2)
+        for noise in ('npm warn config {algo} en desuso\n' + report,
+                      report + '\nnpm notice hay una versión nueva de npm\n'):
+            self.assertEqual(p.audit_report(noise), {'zod': 1})
+        with self.assertRaises(RuntimeError):
+            p.audit_report('npm error code ENOTFOUND')
+
+    def test_a_second_proposal_the_same_day_uses_another_branch(self):
+        # La rama de la anterior sigue en GitHub aunque el PR ya esté integrado.
+        branches = []
+        for hour in (0, 2):
+            world = World()
+            p.propose('yo/tienda', world, now=1797771000 + hour * 3600)
+            branches.append(world.published['branch'])
+        self.assertNotEqual(*branches)
+
+    def test_when_the_only_fix_breaks_the_reason_is_kept(self):
+        def broken(folder, step):
+            return step == 'run test' and '2.0.0' in (folder / 'package.json').read_text() \
+                and '✖ ventas ' + 'x' * 280
+        world = World(new={'kysely': '0.28.18', 'zod': '3.0.0'}, broken=broken,
+                      vulns={'zod': flaw('zod', '2.0.0')})
+        event = world.propose()
+        self.assertEqual(event['estado'], 'fallo')
+        self.assertIn('zod 2.0.0: Al actualizar falla test: ventas', event['motivo'])
+
+    def test_a_flaw_without_fix_is_said(self):
+        world = World(vulns={'zod': flaw('zod', None)})
+        event = world.propose()
+        self.assertIn('Sin arreglo publicado: zod', world.body())
+        self.assertIn('zod', event['sin_arreglar'])
+
+
+def use(name, **inputs):
+    return {'content': [{'type': 'tool_use', 'id': name, 'name': name, 'input': inputs}],
+            'stop_reason': 'tool_use'}
+
+
+class Model:
+    def __init__(self, *replies):
+        self.replies, self.asked = list(replies), []
+
+    def __call__(self, messages, tools):
+        self.asked.append((json.loads(json.dumps(messages)), tools))
+        return self.replies.pop(0) if self.replies else {
+            'content': [{'type': 'text', 'text': 'Cambios menores.'}]}
+
+
+class Fixing(unittest.TestCase):
+    def broken(self, folder, step):
+        if step == 'run test' and '0.28.21' in (folder / 'package-lock.json').read_text() \
+                and (folder / 'src/a.ts').read_text() != 'nuevo':
+            return 'cambió la función'
+
+    def test_the_model_fixes_the_code_and_the_pull_request_warns(self):
+        model = Model(use('leer', ruta='src/a.ts'),
+                      use('escribir', ruta='src/a.ts', contenido='nuevo'),
+                      use('terminar', explicacion='He adaptado la llamada.'))
+        world = World(broken=self.broken, model=model)
+        self.assertEqual(world.propose()['estado'], 'pr')
+        self.assertEqual(world.published['files']['src/a.ts'], 'nuevo')
+        self.assertIn('La IA ha cambiado código', world.body())
+        self.assertIn('src/a.ts', world.body())
+        self.assertIn('viejo', json.dumps(model.asked[1][0]))     # leyó el fichero de verdad
+
+    def test_a_fix_that_does_not_work_is_not_proposed(self):
+        model = Model(use('escribir', ruta='src/a.ts', contenido='otra cosa'),
+                      use('terminar', explicacion='Creo que ya está.'))
+        world = World(broken=self.broken, model=model)
+        self.assertEqual(world.propose()['estado'], 'fallo')
+
+    def test_it_stops_if_the_model_never_finishes(self):
+        model = Model(*[use('listar')] * 100)
+        World(broken=self.broken, model=model).propose()
+        self.assertLessEqual(len(model.asked), p.TURNS)
+        self.assertGreaterEqual(p.TURNS, 40)
+
+    def test_a_model_that_does_not_answer_is_noted(self):
+        def down(messages, tools):
+            raise RuntimeError('sin respuesta')
+        event = World(broken=self.broken, model=down).propose()
+        self.assertEqual(event['estado'], 'fallo')
+        self.assertIn('sin respuesta', event['motivo'])
+
+    def test_the_explanation_is_told_what_was_checked_and_carries_no_tool_calls(self):
+        model = Model({'content': [{'type': 'text', 'text':
+                       'Riesgo bajo.\n\n<invoke name="terminar">\n<parameter name="x">y'}]})
+        world = World(model=model)
+        world.propose()
+        self.assertIn('Riesgo bajo.', world.body())
+        self.assertNotIn('<invoke', world.body())
+        self.assertNotIn('parameter', world.body())
+        self.assertIn('pasa las pruebas', model.asked[0][0][0]['content'])
+
+    def library(self, folder, step):
+        target = folder / 'node_modules/kit/index.d.ts'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('export declare function oauthNuevo(): void\n', encoding='utf-8')
+        return self.broken(folder, step)
+
+    def answers(self, model):
+        return [r['content'] for m in model.asked[-1][0] if m['role'] == 'user'
+                and isinstance(m['content'], list) for r in m['content']]
+
+    def test_the_model_can_search_and_read_the_new_library(self):
+        model = Model(use('buscar', texto='oauthnuevo', carpeta='node_modules/kit'),
+                      use('leer', ruta='node_modules/kit/index.d.ts'),
+                      use('terminar', explicacion='visto'))
+        World(broken=self.library, model=model).propose()
+        found, content = self.answers(model)[:2]
+        self.assertIn('node_modules/kit/index.d.ts:1: export declare function oauthNuevo', found)
+        self.assertIn('oauthNuevo', content)
+
+    def test_the_model_checks_its_change_before_finishing(self):
+        model = Model(use('comprobar'),
+                      use('escribir', ruta='src/a.ts', contenido='nuevo'),
+                      use('comprobar'),
+                      use('terminar', explicacion='Adaptado.'))
+        world = World(broken=self.broken, model=model)
+        self.assertEqual(world.propose()['estado'], 'pr')
+        before, _, after = self.answers(model)[:3]
+        self.assertIn('cambió la función', before)
+        self.assertIn('Todo pasa', after)
+
+    def test_the_model_is_told_what_was_upgraded(self):
+        model = Model()
+        World(broken=self.broken, model=model).propose()
+        self.assertIn('npm update', model.asked[0][0][0]['content'])
+
+    def test_a_change_that_touches_the_login_says_so(self):
+        world = World(vulns={'kit-auth': flaw('kit-auth', '2.0.0')})
+        world.declared = {'kit-auth': '^1.0.0'}
+        world.propose()
+        self.assertIn('inicio de sesión', world.body())
+        plain = World()
+        plain.propose()
+        self.assertNotIn('inicio de sesión', plain.body())
+
+    def test_the_instructions_to_use_tools_go_only_with_tools(self):
+        self.assertNotIn('system', p.request_body('m', [], []))
+        self.assertIn('terminar', p.request_body('m', [], p.TOOLS)['system'])
+
+
+class Limits(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+
+    def test_reading_never_leaves_the_project(self):
+        (self.folder / 'node_modules/a').mkdir(parents=True)
+        (self.folder / 'node_modules/a/index.js').write_text('x', encoding='utf-8')
+        self.assertTrue(p.readable(self.folder, 'node_modules/a/index.js'))
+        self.assertTrue(p.readable(self.folder, 'node_modules/a/package.json'))
+        for path in ('../fuera.ts', '/etc/passwd', 'C:/x.ts', '.env', 'node_modules/a/.npmrc',
+                     'node_modules/../../x.js', 'clave.pem', ''):
+            self.assertFalse(p.readable(self.folder, path), path)
+        self.assertEqual(p.search(self.folder, 'x', '..'), 'No permitido o no existe.')
+
+    def test_the_model_only_touches_source_code(self):
+        for path in ('src/a.ts', 'scripts/b.mjs', 'src/c.tsx'):
+            self.assertTrue(p.allowed(self.folder, path), path)
+        for path in ('../fuera.ts', '/etc/passwd', 'C:/x.ts', '.env', '.github/workflows/x.yml',
+                     'src/.oculto.ts', 'node_modules/a/index.js', 'package.json',
+                     'package-lock.json', 'secretos.json', 'clave.pem', 'Dockerfile',
+                     'src/../../x.ts'):
+            self.assertFalse(p.allowed(self.folder, path), path)
+
+    def test_the_build_gets_no_tokens_or_keys(self):
+        env = p.clean_env('/tmp/casa')
+        self.assertEqual(env['HOME'], '/tmp/casa')
+        self.assertEqual([k for k in env if 'TOKEN' in k or 'KEY' in k or 'GIT_CONFIG' in k], [])
+
+    def test_only_agent_branches_are_ever_pushed(self):
+        with self.assertRaises(ValueError):
+            p.push_command('main')
+        self.assertEqual(p.push_command('agente/x')[-1], 'agente/x:refs/heads/agente/x')
+
+
+class LocalPackages(unittest.TestCase):
+    """Reservas: libsignal no está en npm; su Dockerfile lo empaqueta en /opt/vendor."""
+
+    lock = {'packages': {
+        'node_modules/libsignal': {'version': '6.0.0', 'integrity': 'sha512-x',
+                                   'resolved': 'file:../../opt/vendor/libsignal.tgz'},
+        'node_modules/zod': {'version': '3.0.0', 'integrity': 'sha512-z',
+                             'resolved': 'https://registry/zod.tgz'}}}
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        (self.folder / 'package.json').write_text('{}', encoding='utf-8')
+        (self.folder / 'package-lock.json').write_text(json.dumps(self.lock), encoding='utf-8')
+
+    def test_the_rebuilt_package_does_not_fail_the_check(self):
+        p.verify(World(), self.folder)
+        packages = json.loads((self.folder / 'package-lock.json').read_text())['packages']
+        self.assertNotIn('integrity', packages['node_modules/libsignal'])
+        self.assertIn('integrity', packages['node_modules/zod'])
+
+    def test_it_is_packaged_only_when_missing(self):
+        self.assertEqual(p.missing_vendor(self.folder, self.folder / 'vendor'), ['libsignal.tgz'])
+        (self.folder / 'vendor').mkdir()
+        (self.folder / 'vendor/libsignal.tgz').write_text('x')
+        self.assertEqual(p.missing_vendor(self.folder, self.folder / 'vendor'), [])
+        self.assertIn('WhiskeySockets/libsignal-node', p.VENDOR['libsignal.tgz'])
+
+
+class Majors(unittest.TestCase):
+    """Los saltos mayores van aparte, cuando lo seguro ya no tiene nada que proponer."""
+
+    def world(self, **options):
+        world = World(new={'kysely': '0.28.18', 'zod': '3.0.0'}, **options)
+        world.outdated = {'zod': {'latest': '4.0.0'}, 'kysely': {'latest': '0.28.18'}}
+        return world
+
+    def test_a_major_jump_gets_its_own_pull_request(self):
+        world = self.world()
+        event = world.propose()
+        self.assertEqual(event['estado'], 'pr')
+        self.assertIn('install zod@^4.0.0', world.ran)
+        self.assertTrue(world.published['branch'].startswith('agente/mayores-'))
+        self.assertIn('salto de versión mayor', world.body())
+
+    def test_it_waits_while_the_safe_update_has_something(self):
+        world = World()
+        world.outdated = {'zod': {'latest': '4.0.0'}}
+        world.propose()
+        self.assertTrue(world.published['branch'].startswith('agente/dependencias-'))
+        self.assertNotIn('install zod@^4.0.0', world.ran)
+
+    def test_a_jump_that_fails_is_not_retried_until_there_is_a_new_version(self):
+        def broken(folder, step):
+            return step == 'run test' and '4.0.0' in (folder / 'package.json').read_text() \
+                and '✖ ventas'
+        failed = {}
+        first = self.world(broken=broken)
+        event = p.propose('yo/app', first, now=NOW, failed=failed)
+        self.assertEqual(event['estado'], 'fallo')
+        self.assertEqual(failed, {'zod': '4.0.0'})
+        second = self.world(broken=broken)
+        self.assertEqual(p.propose('yo/app', second, now=NOW, failed=failed)['estado'], 'nada')
+        self.assertNotIn('install zod@^4.0.0', second.ran)
+
+
+PINS = {'flask/json': {'info': {'version': '3.1.0'},
+                       'releases': {'2.0.0': [{}], '2.3.0': [{}], '3.1.0': [{}]}},
+        'flask/2.0.0/json': {'vulnerabilities': [{'fixed_in': ['2.3.0']}]}}
+
+
+class PyWorld(World):
+    def __init__(self, requirements='flask==2.0.0\n', bad=(), model=None):
+        super().__init__(model=model)
+        self.requirements, self.bad, self.checked = requirements, bad, []
+        self.pypi = PINS.__getitem__
+
+    def clone(self, repo, target):
+        Path(target, 'requirements.txt').write_text(self.requirements, encoding='utf-8')
+        Path(target, 'app.py').write_text('viejo', encoding='utf-8')
+
+    def pycheck(self, folder):
+        text = (Path(folder) / 'requirements.txt').read_text()
+        self.checked.append(text)
+        broken = [v for v in self.bad if v in text
+                  and (Path(folder) / 'app.py').read_text() != 'nuevo']
+        return {'import': 'ImportError: ' + broken[0]} if broken else {}
+
+
+class Python(unittest.TestCase):
+    def test_pinned_versions_are_raised_without_jumping(self):
+        world = PyWorld()
+        event = world.propose()
+        self.assertEqual((event['estado'], event['arreglados']), ('pr', 'flask'))
+        self.assertEqual(world.published['files']['requirements.txt'], 'flask==2.3.0\n')
+        self.assertIn('flask 2.0.0 → 2.3.0', world.body())
+
+    def test_what_breaks_is_not_proposed_and_the_reason_is_kept(self):
+        world = PyWorld(bad=('flask==2.3.0', 'flask==3.1.0'))
+        event = world.propose()
+        self.assertEqual(event['estado'], 'fallo')
+        self.assertIn('ImportError', event['motivo'])
+        self.assertIsNone(world.published)
+
+    def test_the_model_can_fix_the_python_code(self):
+        model = Model(use('escribir', ruta='app.py', contenido='nuevo'), use('comprobar'),
+                      use('terminar', explicacion='Adaptado.'))
+        world = PyWorld(bad=('flask==2.3.0',), model=model)
+        self.assertEqual(world.propose()['estado'], 'pr')
+        self.assertEqual(world.published['files']['app.py'], 'nuevo')
+
+    def test_the_major_jump_of_a_python_project_goes_apart(self):
+        world = PyWorld(requirements='flask==2.3.0\n')
+        PINS['flask/2.3.0/json'] = {'vulnerabilities': []}
+        event = world.propose()
+        self.assertEqual(event['estado'], 'pr')
+        self.assertEqual(world.published['files']['requirements.txt'], 'flask==3.1.0\n')
+        self.assertTrue(world.published['branch'].startswith('agente/mayores-'))
+
+
+class Refused(unittest.TestCase):
+    """Un «400 Bad Request» sin el motivo no se puede corregir."""
+
+    def test_the_reason_the_model_gives_is_kept(self):
+        import io as streams
+        import urllib.error
+        from unittest import mock
+
+        def refuse(request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 400, 'Bad Request', {},
+                                         streams.BytesIO(b'{"error": "prompt is too long"}'))
+        real = p.Real('', {'url': 'http://ia', 'key': 'k', 'model': 'm'})
+        with mock.patch('urllib.request.urlopen', refuse):
+            with self.assertRaises(RuntimeError) as raised:
+                real.model([{'role': 'user', 'content': 'hola'}], [])
+        self.assertIn('400', str(raised.exception))
+        self.assertIn('prompt is too long', str(raised.exception))
+
+    def test_empty_text_is_never_sent_back(self):
+        sent = []
+        replies = [{'content': [{'type': 'text', 'text': ''},
+                                {'type': 'tool_use', 'id': '1', 'name': 'listar', 'input': {}}]},
+                   {'content': [{'type': 'text', 'text': 'listo'}]}]
+
+        class Fake:
+            def model(self, messages, tools):
+                sent.append(json.loads(json.dumps(messages)))
+                return replies[len(sent) - 1]
+        with tempfile.TemporaryDirectory() as folder:
+            p.fix(Fake(), Path(folder), {'build': 'x'})
+        self.assertEqual([b['type'] for b in sent[1][1]['content']], ['tool_use'])
+
+
+class Installing(unittest.TestCase):
+    def test_the_model_already_configured_is_kept_without_asking_the_server(self):
+        self.assertEqual(p.pick_model('mio', lambda: self.fail('no hacía falta')), 'mio')
+
+    def test_without_one_the_combination_of_omniroute_is_used(self):
+        listing = {'data': [{'id': 'nvidia/x', 'owned_by': 'nvidia'},
+                            {'id': 'agente', 'owned_by': 'combo'}]}
+        self.assertEqual(p.pick_model('', lambda: listing), 'agente')
+        self.assertEqual(p.pick_model('', lambda: {'data': listing['data'][:1]}), 'nvidia/x')
+
+    def test_a_server_without_models_stops_the_installation(self):
+        with self.assertRaises(SystemExit):
+            p.pick_model('', lambda: {'data': []})
+
+    def test_it_proposes_every_day_after_the_review(self):
+        units = p.units('/opt/agente/propuesta.py')
+        self.assertIn('propuesta.py proponer', units['agente-propuestas.service'])
+        self.assertIn('07:30', units['agente-propuestas.timer'])
+
+
+if __name__ == '__main__':
+    unittest.main()

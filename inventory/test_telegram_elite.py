@@ -1,0 +1,350 @@
+"""Pruebas de telegram-elite.py con Prometheus y Telegram simulados."""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+import urllib.error
+import urllib.parse
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location('avisos', root / 'telegram-elite.py')
+avisos = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(avisos)
+os.environ['ATALAYA_CONFIG'] = str(Path(__file__).with_name('config-pruebas.json'))
+avisos.GRAFANA = 'https://192.168.1.14'      # lo que la instalación escribe en la copia
+avisos.MONITORING = '192.168.1.14'
+
+NOW = 1797715200  # 2026-12-19 22:20 en Madrid (21:20 UTC)
+NAMES = {'ct-102': 'Tienda', 'ct-100': 'adguard'}
+
+
+def alert(name, state='firing', value='1', **labels):
+    return {'labels': dict(labels, alertname=name), 'state': state, 'value': value,
+            'activeAt': '2026-12-19T21:14:00.123456789Z'}
+
+
+def down(route='NPM'):
+    return alert('ServicioInaccesible', web='academia.ejemplo.es',
+                 instance='academia.ejemplo.es', ruta=route)
+
+
+class Bot:
+    def __init__(self):
+        self.sent = []
+        self.broken = False
+
+    def __call__(self, message):
+        if self.broken:
+            raise OSError('sin red')
+        self.sent.append(message)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.state, self.bot = {}, Bot()
+
+    def cycle(self, alerts=(), patches=(), minute=0):
+        avisos.cycle(self.state, list(alerts), list(patches), NAMES, self.bot, NOW + 60 * minute)
+        return self.bot.sent
+
+
+class Selection(Base):
+    def test_minor_alerts_are_ignored(self):
+        noise = [alert(n, equipo='ct-102') for n in
+                 ('AvisoCritico', 'ActualizacionesDeSeguridad', 'CPUAlta',
+                  'CloudflareDesactualizado', 'NginxSinEstado')]
+        self.assertEqual(self.cycle(noise), [])
+
+    def test_pending_alerts_are_not_announced(self):
+        self.assertEqual(self.cycle([alert('AgenteSinDatos', 'pending', equipo='ct-102')]), [])
+
+    def test_a_successful_patch_is_not_news(self):
+        patch = {'equipo': 'ct-100', 'dependencia': 'Actualizado', 'version': '21',
+                 'declarada': '2026-12-19'}
+        self.assertEqual(self.cycle(patches=[patch]), [])
+
+    def test_patch_problems_are_graded_and_sent_only_once(self):
+        bad = {'equipo': 'ct-100', 'dependencia': 'REVISAR A MANO, falta nginx', 'version': '0',
+               'declarada': '2026-12-19'}
+        undone = dict(bad, equipo='ct-102', dependencia='Deshecho: puerto 80')
+        self.cycle(patches=[bad, undone])
+        self.cycle(minute=1)
+        for minute in range(2, 8):
+            self.cycle(patches=[bad, undone], minute=minute)
+        self.assertEqual(len(self.bot.sent), 2)
+        texts = {m['text'].split('\n')[0] for m in self.bot.sent}
+        self.assertEqual(texts, {'🔴 <b>CRÍTICO · Parche para revisar a mano</b>',
+                                 '🟠 <b>ATENCIÓN · Parche no aplicado</b>'})
+
+
+class Internet(Base):
+    def test_a_link_down_is_critical_and_recovers(self):
+        avisos.cycle(self.state, [], [], NAMES, self.bot, NOW, [{'nombre': 'WAN_DHCP'}])
+        self.assertEqual(self.bot.sent[0]['text'].split('\n')[:2],
+                         ['🔴 <b>CRÍTICO · Salida a Internet caída</b>', 'WAN_DHCP'])
+        for minute in range(1, 4):
+            self.cycle(minute=minute)
+        self.assertIn('RESUELTO', self.bot.sent[1]['text'])
+
+    def test_it_waits_three_minutes_before_calling_a_link_down(self):
+        asked = []
+
+        def get(url):
+            asked.append(urllib.parse.unquote_plus(url))
+            return {'alerts': []} if url.endswith('alerts') else {'result': []}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            avisos.run(Path(tmp) / 'state.json', get, self.bot, NOW)
+        self.assertTrue(any('max_over_time(infra_gateway[3m]) == 0' in url for url in asked))
+
+
+class Cards(Base):
+    def test_web_down_on_both_routes_is_one_card_with_buttons(self):
+        sent = self.cycle([down('NPM'), down('DNS local')])
+        self.assertEqual(len(sent), 1)
+        text = sent[0]['text']
+        self.assertTrue(text.startswith('🔴 <b>CRÍTICO · Web caída</b>\nacademia.ejemplo.es'))
+        self.assertIn('<blockquote>', text)
+        self.assertNotIn('<pre>', text)  # Telegram le pone un recuadro «copiar»
+        self.assertIn('<b>Desde:</b> 22:14 · hace 6 min', text)
+        self.assertIn('DNS local, NPM', text)
+        self.assertEqual([(b['text'], b['url']) for b in sent[0]['buttons']],
+                         [('Abrir panel', 'https://192.168.1.14/d/infra-inicio'),
+                          ('Abrir web', 'https://academia.ejemplo.es')])
+
+    def test_machines_use_their_names_and_share_a_card(self):
+        sent = self.cycle([alert('ContenedorDetenido', equipo='ct-102', contenedor='tienda-db-1'),
+                           alert('ServicioFallido', equipo='ct-102', servicio='ssh.service')])
+        self.assertEqual(len(sent), 1)
+        self.assertIn('\nTienda\n', sent[0]['text'])
+        self.assertIn('tienda-db-1', sent[0]['text'])
+        self.assertIn('ssh.service', sent[0]['text'])
+        self.assertNotIn('ct-102', sent[0]['text'])
+
+    def test_disk_shows_how_full_it_is(self):
+        sent = self.cycle([alert('RecursosElevados', value='9.13e+01', equipo='ct-100')])
+        self.assertIn('ATENCIÓN', sent[0]['text'])
+        self.assertIn('91 %', sent[0]['text'])
+
+    def test_text_from_labels_is_escaped(self):
+        sent = self.cycle([alert('ServicioFallido', equipo='x', servicio='<b>&')])
+        self.assertIn('&lt;b&gt;&amp;', sent[0]['text'])
+
+
+class Lifecycle(Base):
+    def test_no_repeats_while_it_lasts(self):
+        for minute in range(300):
+            self.cycle([down()], minute=minute)
+        self.assertEqual(len(self.bot.sent), 1)
+
+    def test_resolved_after_three_quiet_cycles_with_duration(self):
+        self.cycle([down()])
+        self.cycle(minute=10)
+        self.cycle(minute=11)
+        self.assertEqual(len(self.bot.sent), 1)
+        self.cycle(minute=12)
+        self.assertEqual(len(self.bot.sent), 2)
+        self.assertTrue(self.bot.sent[1]['text'].startswith('🟢 <b>RESUELTO · Web caída</b>'))
+        self.assertIn('<b>Duración:</b> 16 min', self.bot.sent[1]['text'])
+
+    def test_a_blink_does_not_announce_anything(self):
+        self.cycle([down()])
+        self.cycle(minute=1)
+        self.cycle([down()], minute=2)
+        self.assertEqual(len(self.bot.sent), 1)
+
+    def test_a_failed_send_is_retried_in_order(self):
+        self.bot.broken = True
+        self.cycle([down()])
+        self.bot.broken = False
+        self.assertEqual(len(self.cycle([down()], minute=1)), 1)
+
+    def test_nothing_is_resolved_when_prometheus_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'avisos/state.json'
+
+            def broken(url):
+                raise OSError('caído')
+
+            avisos.save(path, {'open': {'x': {}}, 'queue': []})
+            for _ in range(5):
+                with self.assertRaises(OSError):
+                    avisos.run(path, broken, self.bot, NOW)
+            self.assertIn('x', json.loads(path.read_text(encoding='utf-8'))['open'])
+
+
+def reader(incidents=(), attacks=(), secrets=(), guard=1, broken=False, webs=(), blocks=(),
+           pending=()):
+    """Loki y Prometheus simulados: cada consulta contesta según lo que pide."""
+    def rows(items):
+        return {'result': [{'metric': labels, 'value': [0, str(value)]} for labels, value in items]}
+
+    def get(url):
+        text = urllib.parse.unquote_plus(url)
+        if url.endswith('alerts'):
+            return {'alerts': []}
+        if 'loki' in url and broken:
+            raise OSError('sin Loki')
+        if 'infra_incident' in text:
+            return rows(incidents)
+        if 'infra_guard' in text:
+            return rows([({}, guard)] if guard else [])
+        if 'infra_waf' in text:
+            return rows(blocks if '[24h]' in text else attacks)
+        if 'job="npm"' in text:
+            return rows(secrets)
+        if 'probe_success' in text:
+            return rows(webs)
+        if 'infra_seguridad' in text:
+            return rows(pending)
+        return {'result': []}
+    return get
+
+
+class Events(unittest.TestCase):
+    """Lo que pasa en las webs y en Cloudflare."""
+
+    def setUp(self):
+        self.bot = Bot()
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = Path(self.folder.name) / 'state.json'
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def run_at(self, minute=0, **data):
+        avisos.run(self.path, reader(**data), self.bot, NOW + 60 * minute)
+        return [m['text'] for m in self.bot.sent]
+
+    def test_a_traffic_peak_is_a_warning_with_the_figure(self):
+        sent = self.run_at(incidents=[({'tipo': 'Pico de tráfico', 'web': 'a.es',
+                                        'cantidad': '420'}, 1)])
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0].startswith('🟠 <b>ATENCIÓN · Muchas peticiones</b>\na.es'))
+        self.assertIn('420 en 1 min', sent[0])
+
+    def test_tried_passwords_name_the_address_and_the_webs(self):
+        sent = self.run_at(incidents=[({'tipo': 'Accesos denegados', 'ip': '8.8.8.8',
+                                        'web': 'v.es', 'cantidad': '25'}, 1)])
+        self.assertIn('Contraseñas probadas', sent[0])
+        self.assertIn('8.8.8.8', sent[0])
+        self.assertIn('25 rechazos en 5 min en v.es', sent[0])
+
+    def test_monitoring_itself_is_not_an_attacker(self):
+        self.assertEqual(self.run_at(incidents=[({'tipo': 'Accesos denegados', 'ip': '192.168.1.14',
+                                                  'web': 'v.es', 'cantidad': '25'}, 1)]), [])
+
+    def test_an_attack_and_an_answered_secret(self):
+        sent = self.run_at(attacks=[({'web': 'm.es'}, 63)],
+                           secrets=[({'web': 's.es', 'ip': '1.1.1.1', 'ruta': '/.env',
+                                      'estado': '200'}, 1)])
+        text = '\n'.join(sent)
+        self.assertIn('Ataque en Cloudflare', text)
+        self.assertIn('63 bloqueos en 10 min', text)
+        self.assertIn('🔴 <b>CRÍTICO · Secretos respondidos</b>', text)
+        self.assertIn('/.env', text)
+
+    def test_an_attack_on_a_web_that_is_not_live_is_not_announced(self):
+        attacks = [({'web': 'viva.es'}, 63), ({'web': 'apagada.es'}, 63),
+                   ({'web': 'sin-publicar.es'}, 63)]
+        sent = self.run_at(attacks=attacks,
+                           webs=[({'web': 'viva.es'}, 1), ({'web': 'apagada.es'}, 0)])
+        self.assertEqual(len(sent), 1)
+        self.assertIn('viva.es', sent[0])
+
+    def test_an_attack_is_said_once_a_day(self):
+        attack = [({'web': 'm.es'}, 63)]
+        self.run_at(attacks=attack)
+        self.run_at(5 * 60, attacks=attack)
+        self.assertEqual(len(self.bot.sent), 1)
+        self.run_at(25 * 60, attacks=attack)
+        self.assertEqual(len([m for m in self.bot.sent if 'Ataque' in m['text']]), 2)
+
+    def test_blind_collection_is_announced(self):
+        self.assertIn('Cloudflare sin recogida', self.run_at(guard=0)[0])
+
+    def test_not_repeated_for_four_hours_and_never_resolved(self):
+        secret = [({'web': 's.es', 'ip': '1.1.1.1', 'ruta': '/.env', 'estado': '200'}, 1)]
+        for minute in range(0, 239, 7):
+            self.run_at(minute, secrets=secret)
+        self.run_at(239)
+        self.assertEqual(len(self.bot.sent), 1)
+        self.run_at(241, secrets=secret)
+        self.assertEqual(len(self.bot.sent), 2)
+
+    def test_the_queries_say_what_counts(self):
+        asked = []
+        real = reader()
+
+        def get(url):
+            asked.append(urllib.parse.unquote_plus(url))
+            return real(url)
+
+        avisos.run(self.path, get, self.bot, NOW)
+        text = '\n'.join(asked)
+        for part in ('estado="Nueva"', '>= 50', 'estado=~"2.."', 'ip!="192.168.1.14"', '.env',
+                     'cloudflare="OK"'):
+            self.assertIn(part, text)
+
+    def test_without_loki_the_rest_still_works(self):
+        self.assertEqual(self.run_at(broken=True, attacks=[({'web': 'm.es'}, 63)]), [])
+
+    def test_daily_summary_once_at_nine(self):
+        nine = 11 * 60 - 20  # de las 22:20 a las 09:00 del día siguiente
+        data = dict(webs=[({'web': 'a.es'}, 1), ({'web': 'b.es'}, 0)],
+                    blocks=[({'web': 'm.es'}, 63), ({'web': 'o.es'}, 26)],
+                    pending=[({'equipo': 'ct-102'}, 3)])
+        self.run_at(nine - 1, **data)
+        self.assertEqual(self.bot.sent, [])
+        self.run_at(nine, **data)
+        self.run_at(nine + 1, **data)
+        self.assertEqual(len(self.bot.sent), 1)
+        text = self.bot.sent[0]['text']
+        for part in ('Resumen diario', '1 de 2', 'b.es', '89', 'm.es', '3'):
+            self.assertIn(part, text)
+
+
+class Update(unittest.TestCase):
+    def test_updating_the_script_asks_for_nothing(self):
+        copied = []
+        original = avisos.copy
+        avisos.copy = lambda path, text: copied.append(path)
+        try:
+            self.assertEqual(avisos.node('actualizar'), 0)
+        finally:
+            avisos.copy = original
+        self.assertEqual(copied, [avisos.SCRIPT])
+
+
+class Telegram(unittest.TestCase):
+    def test_buttons_rejected_by_telegram_become_links(self):
+        calls = []
+
+        def post(method, body):
+            calls.append(body)
+            if 'reply_markup' in body:
+                raise urllib.error.HTTPError('u', 400, 'BUTTON_URL_INVALID', {}, None)
+
+        avisos.send(post, '1', {'text': 'hola', 'buttons': [{'text': 'Abrir panel',
+                                                            'url': 'https://192.168.1.14/d/x'}]})
+        self.assertEqual(calls[-1]['parse_mode'], 'HTML')
+        self.assertNotIn('reply_markup', calls[-1])
+        self.assertIn('https://192.168.1.14/d/x', calls[-1]['text'])
+
+
+class Install(unittest.TestCase):
+    def test_refuses_when_another_telegram_sender_is_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            self.assertEqual(avisos.conflicts(base), [])
+            (base / 'runtime/alerts').mkdir(parents=True)
+            (base / 'runtime/alerts/alert.yml').write_text('{"telegram_configs": []}')
+            (base / 'runtime/collector').mkdir()
+            (base / 'runtime/collector/guard.json').write_text('{"tg": {"chat": "1"}}')
+            self.assertEqual(len(avisos.conflicts(base)), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

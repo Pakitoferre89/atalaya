@@ -1,0 +1,13 @@
+[Unit]
+Description=Preparar Grafana y Docker Compose
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/opt/monitor-compose/runtime/installed
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/monitor-compose
+ExecStart=/bin/bash /opt/monitor-compose/install.sh
+TimeoutStartSec=45min
+Restart=on-failure
+RestartSec=120s

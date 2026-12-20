@@ -1,0 +1,8 @@
+modules:
+  web:
+    prober: http
+    timeout: 8s
+    http:
+      preferred_ip_protocol: ip4
+      follow_redirects: false
+      valid_status_codes: [200,201,202,204,301,302,303,307,308,401,403]

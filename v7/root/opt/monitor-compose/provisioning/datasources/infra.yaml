@@ -1,0 +1,13 @@
+apiVersion: 1
+datasources:
+  - name: Infra Prometheus
+    uid: infra-prom
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+  - name: Infra Loki
+    uid: infra-loki
+    type: loki
+    access: proxy
+    url: http://loki:3100

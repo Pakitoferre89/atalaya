@@ -1,0 +1,11 @@
+#!/bin/bash
+cd /opt/monitor-compose || exit 1
+if [[ ! -e runtime/installed ]]; then
+ journalctl -u grafana-inicial -n 20 --no-pager
+ exit 1
+fi
+source .env
+docker compose ps
+echo "https://$BIND_IP · usuario admin"
+openssl x509 -in runtime/tls/monitor.crt -noout -fingerprint -sha256
+echo 'Contraseña inicial: cat /opt/monitor-compose/runtime/admin'

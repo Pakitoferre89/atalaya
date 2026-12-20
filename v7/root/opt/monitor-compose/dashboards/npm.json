@@ -1,0 +1,3314 @@
+{
+  "uid": "infra-npm",
+  "title": "05 · NPM | Tráfico, seguridad y Cloudflare",
+  "schemaVersion": 39,
+  "refresh": "1m",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "title": "Peticiones",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [$__range]))",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "cyan"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 2,
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "title": "IP únicas",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "count(sum by (ip) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | ip!=\"\" | __error__=\"\" [$__range])))",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 3,
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "title": "Vía Cloudflare",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "100 * (sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | cf=\"1\" | __error__=\"\" [$__range])) or vector(0)) / sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [$__range]))",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 4,
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "title": "Respuestas 4xx",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=~\"4..\" | __error__=\"\" [$__range])) or vector(0)",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "orange"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 5,
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "title": "Respuestas 5xx",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=~\"5..\" | __error__=\"\" [$__range])) or vector(0)",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "red"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 6,
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "title": "Conexiones · global",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-prom",
+        "type": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "infra_nginx_activas",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-prom",
+            "type": "prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 7,
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 15,
+        "h": 8
+      },
+      "title": "Tráfico  /  Peticiones por minuto",
+      "type": "timeseries",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "sum by (web) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [1m]))",
+          "legendFormat": "{{web}}",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "queryType": "range",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "showPoints": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "gridPos": {
+        "x": 15,
+        "y": 4,
+        "w": 9,
+        "h": 8
+      },
+      "title": "Dominios  /  Más peticiones",
+      "type": "bargauge",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "topk(5,sum by (web) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [$__range])))",
+          "legendFormat": "{{web}}",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "cyan"
+          },
+          "min": 0,
+          "displayName": "${__data.fields.web}"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [],
+          "values": true,
+          "limit": 5,
+          "fields": ""
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "minVizHeight": 14,
+        "minVizWidth": 4
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {}
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Value",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Incidencias · estado global",
+      "id": 9,
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 10,
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "title": "Activas ahora",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "last_over_time({job=\"infra_guard\"} | json activas=\"activas\" | unwrap activas | __error__=\"\" [3m])",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 11,
+      "gridPos": {
+        "x": 4,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "title": "Nuevas",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "sum  (count_over_time({job=\"infra_incident\"} | json | estado=\"Nueva\" | __error__=\"\" [$__range])) or vector(0)",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "yellow"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 12,
+      "gridPos": {
+        "x": 8,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "title": "Resueltas",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "sum  (count_over_time({job=\"infra_incident\"} | json | estado=\"Resuelta\" | __error__=\"\" [$__range])) or vector(0)",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 13,
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "title": "Nuevas · varios dominios",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "sum  (count_over_time({job=\"infra_incident\"} | json | estado=\"Nueva\" | tipo=\"Varios dominios\" | __error__=\"\" [$__range])) or vector(0)",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 14,
+      "gridPos": {
+        "x": 16,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "title": "Eventos Cloudflare",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "sum  (count_over_time({job=\"infra_waf\"} | json  | __error__=\"\" [$__range])) or vector(0)",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 15,
+      "gridPos": {
+        "x": 20,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "title": "En cola · Telegram",
+      "type": "stat",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "last_over_time({job=\"infra_guard\"} | json pendientes=\"pendientes\" | unwrap pendientes | __error__=\"\" [3m])",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "cyan"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "type": "row",
+      "title": "Seguridad web · errores, dominios y rutas",
+      "id": 16,
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 17,
+          "gridPos": {
+            "x": 0,
+            "y": 18,
+            "w": 4,
+            "h": 4
+          },
+          "title": "Peticiones",
+          "type": "stat",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [$__range]))",
+              "legendFormat": "",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "cyan"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "textMode": "value",
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 18,
+          "gridPos": {
+            "x": 4,
+            "y": 18,
+            "w": 4,
+            "h": 4
+          },
+          "title": "401 · Sin autenticar",
+          "type": "stat",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "(sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=~\"401\" | __error__=\"\" [$__range])) or 0 * sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [$__range])))",
+              "legendFormat": "",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "green"
+                  },
+                  {
+                    "value": 1,
+                    "color": "yellow"
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "textMode": "value",
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 19,
+          "gridPos": {
+            "x": 8,
+            "y": 18,
+            "w": 4,
+            "h": 4
+          },
+          "title": "403 · Denegadas",
+          "type": "stat",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "(sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=~\"403\" | __error__=\"\" [$__range])) or 0 * sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [$__range])))",
+              "legendFormat": "",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "green"
+                  },
+                  {
+                    "value": 1,
+                    "color": "orange"
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "textMode": "value",
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 20,
+          "gridPos": {
+            "x": 12,
+            "y": 18,
+            "w": 4,
+            "h": 4
+          },
+          "title": "404 · No encontrado",
+          "type": "stat",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "(sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=~\"404\" | __error__=\"\" [$__range])) or 0 * sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [$__range])))",
+              "legendFormat": "",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "green"
+                  },
+                  {
+                    "value": 1,
+                    "color": "yellow"
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "textMode": "value",
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 21,
+          "gridPos": {
+            "x": 16,
+            "y": 18,
+            "w": 4,
+            "h": 4
+          },
+          "title": "429 · Limitadas",
+          "type": "stat",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "(sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=~\"429\" | __error__=\"\" [$__range])) or 0 * sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [$__range])))",
+              "legendFormat": "",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "green"
+                  },
+                  {
+                    "value": 1,
+                    "color": "red"
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "textMode": "value",
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 22,
+          "gridPos": {
+            "x": 20,
+            "y": 18,
+            "w": 4,
+            "h": 4
+          },
+          "title": "5xx · Servidor",
+          "type": "stat",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "(sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=~\"5..\" | __error__=\"\" [$__range])) or 0 * sum  (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [$__range])))",
+              "legendFormat": "",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "value": null,
+                    "color": "green"
+                  },
+                  {
+                    "value": 1,
+                    "color": "red"
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "textMode": "value",
+            "colorMode": "value",
+            "graphMode": "none",
+            "justifyMode": "center"
+          }
+        },
+        {
+          "id": 23,
+          "gridPos": {
+            "x": 0,
+            "y": 22,
+            "w": 14,
+            "h": 8
+          },
+          "title": "Respuestas 4xx y 5xx  /  Por minuto",
+          "type": "timeseries",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "sum by (estado) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=~\"[45]..\" | __error__=\"\" [1m]))",
+              "legendFormat": "HTTP {{estado}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": false,
+              "range": true,
+              "format": "time_series",
+              "queryType": "range",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "min": 0,
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 15,
+                "gradientMode": "opacity",
+                "showPoints": "auto"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "placement": "bottom",
+              "displayMode": "list"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 24,
+          "gridPos": {
+            "x": 14,
+            "y": 22,
+            "w": 10,
+            "h": 8
+          },
+          "title": "IP  /  Más respuestas 401, 403 y 429",
+          "type": "bargauge",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "topk(5,sum by (ip) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=~\"401|403|429\" | ip!=\"\" | __error__=\"\" [$__range])))",
+              "legendFormat": "{{ip}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "orange"
+              },
+              "min": 0,
+              "displayName": "${__data.fields.ip}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [],
+              "values": true,
+              "limit": 5,
+              "fields": ""
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "left",
+            "sizing": "auto",
+            "minVizHeight": 14,
+            "minVizWidth": 4,
+            "text": {
+              "titleSize": 14,
+              "valueSize": 20
+            }
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": 25,
+          "gridPos": {
+            "x": 0,
+            "y": 30,
+            "w": 12,
+            "h": 8
+          },
+          "title": "Dominios  /  Respuestas 4xx y 5xx",
+          "type": "bargauge",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "topk(5,sum by (web) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=~\"[45]..\" | web!=\"\" | __error__=\"\" [$__range])))",
+              "legendFormat": "{{web}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "orange"
+              },
+              "min": 0,
+              "displayName": "${__data.fields.web}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [],
+              "values": true,
+              "limit": 5,
+              "fields": ""
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "left",
+            "sizing": "auto",
+            "minVizHeight": 14,
+            "minVizWidth": 4
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": 26,
+          "gridPos": {
+            "x": 12,
+            "y": 30,
+            "w": 12,
+            "h": 8
+          },
+          "title": "Rutas  /  Respuestas 404",
+          "type": "bargauge",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "topk(5,sum by (ruta) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | estado=\"404\" | ruta!=\"-\" | ruta!=\"\" | __error__=\"\" [$__range])))",
+              "legendFormat": "{{ruta}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "yellow"
+              },
+              "min": 0,
+              "displayName": "${__data.fields.ruta}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [],
+              "values": true,
+              "limit": 5,
+              "fields": ""
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "left",
+            "sizing": "auto",
+            "minVizHeight": 14,
+            "minVizWidth": 4
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "type": "row",
+      "title": "Cloudflare · mapa, IP y tiempos de respuesta",
+      "id": 27,
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 28,
+          "gridPos": {
+            "x": 0,
+            "y": 19,
+            "w": 15,
+            "h": 13
+          },
+          "title": "Origen Cloudflare  /  Peticiones por país",
+          "type": "geomap",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "sum by (pais) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | cf=\"1\" | pais=~\"[A-Z]{2}\" | __error__=\"\" [$__range]))",
+              "legendFormat": "{{pais}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "cyan"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "view": {
+              "id": "zero",
+              "zoom": 1.5,
+              "lat": 20,
+              "lon": 0
+            },
+            "basemap": {
+              "type": "geojson",
+              "name": "Mapa",
+              "config": {
+                "src": "public/maps/countries.geojson",
+                "style": {
+                  "color": {
+                    "fixed": "#506481"
+                  },
+                  "opacity": 0.5,
+                  "lineWidth": 0.5
+                }
+              }
+            },
+            "layers": [
+              {
+                "type": "markers",
+                "name": "Países",
+                "location": {
+                  "mode": "lookup",
+                  "lookup": "pais",
+                  "gazetteer": "public/gazetteer/countries.json"
+                },
+                "config": {
+                  "style": {
+                    "size": {
+                      "fixed": 7,
+                      "field": "Value",
+                      "min": 4,
+                      "max": 21
+                    },
+                    "color": {
+                      "fixed": "cyan"
+                    },
+                    "opacity": 0.75
+                  }
+                }
+              }
+            ]
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            }
+          ]
+        },
+        {
+          "id": 29,
+          "gridPos": {
+            "x": 15,
+            "y": 19,
+            "w": 9,
+            "h": 7
+          },
+          "title": "Visitantes  /  IP con más peticiones",
+          "type": "bargauge",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "topk(5,sum by (ip) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | ip!=\"\" | __error__=\"\" [$__range])))",
+              "legendFormat": "{{ip}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "purple"
+              },
+              "min": 0,
+              "displayName": "${__data.fields.ip}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [],
+              "values": true,
+              "limit": 5,
+              "fields": ""
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "left",
+            "sizing": "auto",
+            "minVizHeight": 14,
+            "minVizWidth": 4
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": 30,
+          "gridPos": {
+            "x": 15,
+            "y": 26,
+            "w": 9,
+            "h": 6
+          },
+          "title": "Tiempo medio de respuesta  /  Por dominio",
+          "type": "bargauge",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "topk(5,1000 * avg_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | unwrap duracion | __error__=\"\" [$__range]) by (web))",
+              "legendFormat": "{{web}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ms",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "orange"
+              },
+              "min": 0,
+              "displayName": "${__data.fields.web}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [],
+              "values": true,
+              "limit": 5,
+              "fields": ""
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "left",
+            "sizing": "auto",
+            "minVizHeight": 14,
+            "minVizWidth": 4
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "type": "row",
+      "title": "Incidencias · historial global y WAF",
+      "id": 31,
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 32,
+          "gridPos": {
+            "x": 0,
+            "y": 20,
+            "w": 12,
+            "h": 7
+          },
+          "title": "Incidencias nuevas por motivo",
+          "type": "bargauge",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "topk(5,sum by (tipo) (count_over_time({job=\"infra_incident\"} | json | estado=\"Nueva\" | __error__=\"\" [$__range])))",
+              "legendFormat": "{{tipo}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "orange"
+              },
+              "min": 0,
+              "displayName": "${__data.fields.tipo}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [],
+              "values": true,
+              "limit": 5,
+              "fields": ""
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "left",
+            "sizing": "auto",
+            "minVizHeight": 14,
+            "minVizWidth": 4
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": 33,
+          "gridPos": {
+            "x": 12,
+            "y": 20,
+            "w": 12,
+            "h": 7
+          },
+          "title": "Cloudflare  /  Acciones observadas",
+          "type": "bargauge",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "topk(5,sum by (accion) (count_over_time({job=\"infra_waf\"} | json  | __error__=\"\" [$__range])))",
+              "legendFormat": "{{accion}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "min": 0,
+              "displayName": "${__data.fields.accion}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [],
+              "values": true,
+              "limit": 5,
+              "fields": ""
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "left",
+            "sizing": "auto",
+            "minVizHeight": 14,
+            "minVizWidth": 4
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": 34,
+          "gridPos": {
+            "x": 0,
+            "y": 27,
+            "w": 24,
+            "h": 8
+          },
+          "title": "Historial  /  Estado · señal · dominio · IP · volumen",
+          "type": "logs",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "{job=\"infra_incident\"} | json | line_format `{{.estado}}  │  {{.tipo}}  ·  {{.web}}  {{.ip}}  │  {{.cantidad}} en {{.ventana}}`",
+              "legendFormat": "",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": false,
+              "range": true,
+              "format": "time_series",
+              "queryType": "range",
+              "editorMode": "code",
+              "maxLines": 100
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "cyan"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "showTime": true,
+            "showLabels": false,
+            "wrapLogMessage": true,
+            "sortOrder": "Descending",
+            "enableLogDetails": true
+          }
+        },
+        {
+          "id": 35,
+          "gridPos": {
+            "x": 0,
+            "y": 35,
+            "w": 24,
+            "h": 7
+          },
+          "title": "Cloudflare  /  Hora UTC del evento · acción · dominio · país · fuente · Ray ID",
+          "type": "logs",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "{job=\"infra_waf\"} | json | line_format `{{.fecha}}  │  {{.accion}}  ·  {{.web}}  ·  {{.pais}}  │  {{.fuente}}  ·  {{.ray}}`",
+              "legendFormat": "",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": false,
+              "range": true,
+              "format": "time_series",
+              "queryType": "range",
+              "editorMode": "code",
+              "maxLines": 100
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "cyan"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "showTime": true,
+            "showLabels": false,
+            "wrapLogMessage": true,
+            "sortOrder": "Descending",
+            "enableLogDetails": true
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "type": "row",
+      "title": "Diagnóstico · motor de seguridad",
+      "id": 36,
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 38,
+          "gridPos": {
+            "x": 0,
+            "y": 21,
+            "w": 24,
+            "h": 5
+          },
+          "title": "Diagnóstico  /  Últimos ciclos",
+          "type": "logs",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "{job=\"infra_guard\"} | json | line_format `Motor {{.motor}}  │  Cloudflare {{.cloudflare}}  │  Telegram {{.telegram}}  │  Muestras {{.muestras}}`",
+              "legendFormat": "",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": false,
+              "range": true,
+              "format": "time_series",
+              "queryType": "range",
+              "editorMode": "code",
+              "maxLines": 3
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "cyan"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "showTime": true,
+            "showLabels": false,
+            "wrapLogMessage": true,
+            "sortOrder": "Descending",
+            "enableLogDetails": true
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "type": "row",
+      "title": "Tendencias · ventanas de cinco minutos y ancho de banda",
+      "id": 39,
+      "collapsed": true,
+      "panels": [
+        {
+          "title": "Peticiones cada 5 min",
+          "id": 40,
+          "type": "timeseries",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (web) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | __error__=\"\" [5m]))",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "legendFormat": "{{web}}"
+            }
+          ],
+          "gridPos": {
+            "x": 0,
+            "y": 22,
+            "w": 12,
+            "h": 10
+          },
+          "options": {}
+        },
+        {
+          "title": "Respuestas",
+          "id": 41,
+          "type": "timeseries",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (estado) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | __error__=\"\" [5m]))",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "legendFormat": "{{estado}}"
+            }
+          ],
+          "gridPos": {
+            "x": 12,
+            "y": 22,
+            "w": 12,
+            "h": 10
+          },
+          "options": {}
+        },
+        {
+          "title": "IP únicas cada 5 min",
+          "id": 42,
+          "type": "timeseries",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "count(sum by (ip) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | __error__=\"\" [5m])))",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              }
+            }
+          ],
+          "gridPos": {
+            "x": 0,
+            "y": 32,
+            "w": 12,
+            "h": 10
+          },
+          "options": {}
+        },
+        {
+          "title": "Bytes/s",
+          "id": 43,
+          "type": "timeseries",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (web) (rate({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via` | unwrap bytes | __error__=\"\" [5m]))",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "legendFormat": "{{web}}"
+            }
+          ],
+          "gridPos": {
+            "x": 12,
+            "y": 32,
+            "w": 12,
+            "h": 10
+          },
+          "options": {}
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "type": "row",
+      "title": "Peticiones · detalle por IP y dominio",
+      "id": 44,
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 45,
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 24,
+        "h": 10
+      },
+      "title": "Peticiones recientes  /  Últimas 500 · desplázate para ver el detalle técnico",
+      "type": "table",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "{job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" | keep job",
+          "legendFormat": "",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "queryType": "range",
+          "editorMode": "code",
+          "maxLines": 500
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true,
+            "inspect": true
+          },
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Hora"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "IP cliente"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 165
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "País"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 73
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Dominio"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 255
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "HTTP"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 86
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds",
+                  "fixedColor": "blue"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "value": null,
+                      "color": "green"
+                    },
+                    {
+                      "value": 300,
+                      "color": "blue"
+                    },
+                    {
+                      "value": 400,
+                      "color": "orange"
+                    },
+                    {
+                      "value": 500,
+                      "color": "red"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Método"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 98
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Ruta"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 195
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agente"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sistema"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Vía"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 128
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "Cloudflare"
+                      },
+                      "0": {
+                        "text": "Directo"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Duración"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 112
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Enviados"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "User-Agent"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 460
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "IP de conexión"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 180
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Protocolo"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "TLS"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 115
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Ray ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 220
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ID local"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 305
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "HTTP origen"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tiempo origen (s)"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 165
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Entrada (B)"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "frozenColumns": 2,
+        "sortBy": [
+          {
+            "displayName": "Hora",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Time",
+                "ip",
+                "pais",
+                "web",
+                "estado",
+                "metodo",
+                "ruta",
+                "agente",
+                "so",
+                "cf",
+                "duracion",
+                "bytes",
+                "ua",
+                "peer",
+                "http",
+                "tls",
+                "ray",
+                "id",
+                "origen_estado",
+                "origen_s",
+                "entrada"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Time": 0,
+              "ip": 1,
+              "pais": 2,
+              "web": 3,
+              "estado": 4,
+              "metodo": 5,
+              "ruta": 6,
+              "agente": 7,
+              "so": 8,
+              "cf": 9,
+              "duracion": 10,
+              "bytes": 11,
+              "ua": 12,
+              "peer": 13,
+              "http": 14,
+              "tls": 15,
+              "ray": 16,
+              "id": 17,
+              "origen_estado": 18,
+              "origen_s": 19,
+              "entrada": 20
+            },
+            "renameByName": {
+              "Time": "Hora",
+              "ip": "IP cliente",
+              "pais": "País",
+              "web": "Dominio",
+              "estado": "HTTP",
+              "metodo": "Método",
+              "ruta": "Ruta",
+              "agente": "Agente",
+              "so": "Sistema",
+              "cf": "Vía",
+              "duracion": "Duración",
+              "bytes": "Enviados",
+              "ua": "User-Agent",
+              "peer": "IP de conexión",
+              "http": "Protocolo",
+              "tls": "TLS",
+              "ray": "Ray ID",
+              "id": "ID local",
+              "origen_estado": "HTTP origen",
+              "origen_s": "Tiempo origen (s)",
+              "entrada": "Entrada (B)"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "IP · ranking de peticiones",
+      "id": 46,
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 47,
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 10
+      },
+      "title": "Origen  /  Las 100 IP con más peticiones",
+      "type": "table",
+      "datasource": {
+        "uid": "infra-loki",
+        "type": "loki"
+      },
+      "targets": [
+        {
+          "expr": "topk(100,sum by(ip) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json ip=\"ip\",pais=\"pais\",web=\"web\",cf=\"cf\",estado=\"estado\" | estado=~`$codigo` | cf=~`$via`  | __error__=\"\" [$__range])))",
+          "legendFormat": "{{ip}}",
+          "refId": "A",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "queryType": "instant",
+          "editorMode": "code",
+          "maxLines": 300
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true,
+            "inspect": true
+          },
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "IP cliente"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 390
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Peticiones"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 870
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "value": null,
+                      "color": "green"
+                    },
+                    {
+                      "value": 300,
+                      "color": "blue"
+                    },
+                    {
+                      "value": 400,
+                      "color": "orange"
+                    },
+                    {
+                      "value": 500,
+                      "color": "red"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "frozenColumns": 2,
+        "sortBy": [
+          {
+            "displayName": "Peticiones",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "ip": 0,
+              "Value #A": 1
+            },
+            "renameByName": {
+              "ip": "IP cliente",
+              "Value #A": "Peticiones"
+            },
+            "excludeByName": {
+              "Time": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Agentes · sistemas y métodos HTTP",
+      "id": 48,
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 49,
+          "gridPos": {
+            "x": 0,
+            "y": 45,
+            "w": 8,
+            "h": 8
+          },
+          "title": "Agente declarado  /  Peticiones",
+          "type": "bargauge",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "topk(5,sum by (agente) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | agente!=\"\" | __error__=\"\" [$__range])))",
+              "legendFormat": "{{agente}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "cyan"
+              },
+              "min": 0,
+              "displayName": "${__data.fields.agente}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [],
+              "values": true,
+              "limit": 5,
+              "fields": ""
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "left",
+            "sizing": "auto",
+            "minVizHeight": 14,
+            "minVizWidth": 4,
+            "text": {
+              "titleSize": 14,
+              "valueSize": 20
+            }
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": 50,
+          "gridPos": {
+            "x": 8,
+            "y": 45,
+            "w": 8,
+            "h": 8
+          },
+          "title": "Sistema estimado  /  Peticiones",
+          "type": "bargauge",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "topk(5,sum by (so) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | so!=\"\" | __error__=\"\" [$__range])))",
+              "legendFormat": "{{so}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "purple"
+              },
+              "min": 0,
+              "displayName": "${__data.fields.so}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [],
+              "values": true,
+              "limit": 5,
+              "fields": ""
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "left",
+            "sizing": "auto",
+            "minVizHeight": 14,
+            "minVizWidth": 4,
+            "text": {
+              "titleSize": 14,
+              "valueSize": 20
+            }
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": 51,
+          "gridPos": {
+            "x": 16,
+            "y": 45,
+            "w": 8,
+            "h": 8
+          },
+          "title": "Método HTTP  /  Peticiones",
+          "type": "bargauge",
+          "datasource": {
+            "uid": "infra-loki",
+            "type": "loki"
+          },
+          "targets": [
+            {
+              "expr": "topk(5,sum by (metodo) (count_over_time({job=\"npm\"} !~ `$sonda` |= `${buscar:raw}` | json | estado=~`$codigo` | cf=~`$via`  | metodo!=\"\" | __error__=\"\" [$__range])))",
+              "legendFormat": "{{metodo}}",
+              "refId": "A",
+              "datasource": {
+                "uid": "infra-loki",
+                "type": "loki"
+              },
+              "instant": true,
+              "range": false,
+              "format": "time_series",
+              "queryType": "instant",
+              "editorMode": "code"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "—",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "min": 0,
+              "displayName": "${__data.fields.metodo}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [],
+              "values": true,
+              "limit": 5,
+              "fields": ""
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "color",
+            "namePlacement": "left",
+            "sizing": "auto",
+            "minVizHeight": 14,
+            "minVizWidth": 4,
+            "text": {
+              "titleSize": 14,
+              "valueSize": 20
+            }
+          },
+          "transformations": [
+            {
+              "id": "labelsToFields",
+              "options": {}
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 1
+      }
+    }
+  ],
+  "tags": [
+    "Infraestructura",
+    "NPM",
+    "Seguridad"
+  ],
+  "templating": {
+    "list": [
+      {
+        "type": "textbox",
+        "name": "buscar",
+        "label": "IP, dominio, ruta, agente o Ray ID",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      },
+      {
+        "type": "custom",
+        "name": "codigo",
+        "label": "Estado HTTP",
+        "query": "Todos : .*, Errores : [45].., Denegados : 401|403|429, 404 : 404, 5xx : 5.., 2xx : 2..",
+        "options": [
+          {
+            "text": "Todos",
+            "value": ".*",
+            "selected": true
+          },
+          {
+            "text": "Errores",
+            "value": "[45]..",
+            "selected": false
+          },
+          {
+            "text": "Denegados",
+            "value": "401|403|429",
+            "selected": false
+          },
+          {
+            "text": "404",
+            "value": "404",
+            "selected": false
+          },
+          {
+            "text": "5xx",
+            "value": "5..",
+            "selected": false
+          },
+          {
+            "text": "2xx",
+            "value": "2..",
+            "selected": false
+          }
+        ],
+        "current": {
+          "text": "Todos",
+          "value": ".*",
+          "selected": true
+        },
+        "multi": false,
+        "includeAll": false
+      },
+      {
+        "type": "custom",
+        "name": "via",
+        "label": "Origen",
+        "query": "Todos : .*, Cloudflare : 1, Directo : 0",
+        "options": [
+          {
+            "text": "Todos",
+            "value": ".*",
+            "selected": true
+          },
+          {
+            "text": "Cloudflare",
+            "value": "1",
+            "selected": false
+          },
+          {
+            "text": "Directo",
+            "value": "0",
+            "selected": false
+          }
+        ],
+        "current": {
+          "text": "Todos",
+          "value": ".*",
+          "selected": true
+        },
+        "multi": false,
+        "includeAll": false
+      },
+      {
+        "type": "custom",
+        "name": "sonda",
+        "label": "Blackbox",
+        "query": "Mostrar todo : ^$, Ocultar sondas : (?i)blackbox[ _-]exporter",
+        "options": [
+          {
+            "text": "Mostrar todo",
+            "value": "^$",
+            "selected": true
+          },
+          {
+            "text": "Ocultar sondas",
+            "value": "(?i)blackbox[ _-]exporter",
+            "selected": false
+          }
+        ],
+        "current": {
+          "text": "Mostrar todo",
+          "value": "^$"
+        },
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  }
+}

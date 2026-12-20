@@ -1,0 +1,948 @@
+"""Pruebas de aprobaciones.py con el nodo, los CT, GitHub y Telegram simulados."""
+import base64
+import contextlib
+import datetime
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ['ATALAYA_CONFIG'] = str(Path(__file__).with_name('config-pruebas.json'))
+root = Path(__file__).resolve().parent.parent
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+app = load('aprobaciones', root / 'aprobaciones.py')
+central = load('central', root / 'inventory/analisis-central.py')
+
+ME, NOW = 111, 1797715200
+
+
+class Node:
+    """CT con una versión instalada y un registro de lo que se les hace."""
+
+    def __init__(self):
+        self.log = []
+        self.cts = [(100, 'adguard'), (101, 'nginxproxymanager'), (102, 'Tienda'),
+                    (103, 'vaultwarden'), (107, 'ServiciosDocker')]
+        self.versions = {100: '0.107.1', 101: '2.17.1', 103: '1.37.0', 107: '3.8.55'}
+        self.after = {}           # versión que queda tras actualizar
+        self.packages = {}
+        self.fail = None          # orden que falla
+        self.broken_rollback = False
+        self.space = 50000
+        self.listing = ''
+        self.status = {}
+
+    def eligible(self):
+        return self.cts
+
+    def free_mb(self, ct):
+        return self.space
+
+    def run(self, ct, *args, timeout=120, input=None):
+        command = ' '.join(args)
+        if '--version' in command or 'package.json' in command or 'omniroute/package' in command:
+            if self.versions.get(ct) is None:
+                raise RuntimeError('no existe')
+            return f'version v{self.versions[ct]}\n'
+        if 'is-active' in command:
+            return 'active\n'
+        self.log.append(('orden', ct, command))
+        if self.fail and self.fail in command:
+            raise RuntimeError('salió con error')
+        if ct in self.after:
+            self.versions[ct] = self.after[ct]
+        return ''
+
+    def health(self, ct):
+        return set(), set(), {80}
+
+    def snapshot(self, ct, name):
+        self.log.append(('snapshot', ct, name))
+
+    def rollback(self, ct, name):
+        if self.broken_rollback:
+            raise RuntimeError('no se pudo')
+        self.log.append(('rollback', ct, name))
+
+    def pct(self, *args):
+        if args[0] == 'listsnapshot':
+            return self.listing
+        self.log.append(('pct', *args))
+        return ''
+
+    def refresh(self, ct):
+        pass
+
+    def simulation(self, ct):
+        return ''.join(f'Inst {p} [1] (2 Debian-Security:13 [amd64])\n'
+                       for p in self.packages.get(ct, []))
+
+    def patch_status(self, ct):
+        return self.status.get(ct)
+
+    def kinds(self):
+        return [row[0] for row in self.log]
+
+
+class Telegram:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, method, body):
+        self.calls.append((method, body))
+        return {'message_id': len(self.calls)}
+
+    def texts(self):
+        return [body.get('text', '') for method, body in self.calls
+                if method in ('sendMessage', 'editMessageText')]
+
+    def results(self):
+        return '\n'.join(body['text'] for method, body in self.calls if method == 'sendMessage'
+                         and 'reply_markup' not in body)
+
+    def buttons(self):
+        for method, body in reversed(self.calls):
+            keys = body.get('reply_markup', {}).get('inline_keyboard')
+            if keys:
+                return [button['callback_data'] for button in keys[0]]
+        return []
+
+
+class Base(unittest.TestCase):
+    latest = {'adguard': '0.107.1', 'npm': '2.17.1', 'vaultwarden': '1.37.0',
+              'omniroute': '3.8.55'}
+
+    def setUp(self):
+        self.node, self.bot, self.state = Node(), Telegram(), {}
+        self.published = dict(self.latest)
+        self.done = []
+        patched, analyzed = central.patch, central.analyze
+        self.addCleanup(lambda: (setattr(central, 'patch', patched),
+                                 setattr(central, 'analyze', analyzed)))
+
+        def patch(node, ct):
+            self.done.append(('parche', ct))
+            node.status[ct] = {'estado': 'Actualizado', 'paquetes': 2}
+            return True
+
+        central.patch = patch
+        central.analyze = lambda node, ct: self.done.append(('analisis', ct))
+        self.service = app.Service(central, self.node, self.bot, ME, self.state,
+                                   latest=lambda name: self.published[name],
+                                   lock=contextlib.nullcontext, sleep=lambda s: None,
+                                   save=lambda: None)
+
+    def press(self, data, now=NOW, user=ME, chat=ME):
+        self.service.pressed({'id': 'q', 'data': data, 'from': {'id': user},
+                              'message': {'message_id': 7, 'chat': {'id': chat}}}, now)
+
+    def offer_adguard(self, after='0.108.0'):
+        self.published['adguard'] = '0.108.0'
+        if after:
+            self.node.after[100] = after
+        self.service.scan(NOW)
+        return self.bot.buttons()[0]
+
+    def accept(self, data, now=NOW):
+        self.press(data, now)
+        self.press(self.bot.buttons()[0], now)
+
+
+class Permissions(Base):
+    def test_a_stranger_is_ignored_in_silence(self):
+        data = self.offer_adguard()
+        sent = len(self.bot.calls)
+        self.press(data, user=999)
+        self.press(data, chat=999)
+        self.assertEqual(len(self.bot.calls), sent)
+        self.assertEqual(self.node.log, [])
+
+    def test_the_first_press_only_asks_to_confirm(self):
+        data = self.offer_adguard()
+        self.press(data)
+        self.assertEqual(self.node.log, [])
+        self.assertIn('Confirma', self.bot.texts()[-1])
+        self.assertEqual([b[0] for b in self.bot.buttons()], ['c', 'x'])
+
+    def test_confirming_twice_only_runs_once(self):
+        data = self.offer_adguard()
+        self.press(data)
+        confirm = self.bot.buttons()[0]
+        self.press(confirm)
+        done = len(self.node.log)
+        self.press(confirm)
+        self.press(data)
+        self.assertEqual(len(self.node.log), done)
+        self.assertGreater(done, 0)
+
+    def test_old_unknown_or_skipped_buttons_do_nothing(self):
+        data = self.offer_adguard()
+        self.press('c:' + data[2:])                  # sin pasar por «Actualizar»
+        self.press('a:inventado')
+        self.press(data, now=NOW + 25 * 3600)
+        self.press('c:' + data[2:], now=NOW + 25 * 3600)
+        self.assertEqual(self.node.log, [])
+
+    def test_cancel(self):
+        data = self.offer_adguard()
+        self.press(data)
+        cancel = self.bot.buttons()[1]
+        self.press(cancel)
+        self.press('c:' + data[2:])
+        self.assertEqual(self.node.log, [])
+
+    def test_only_listed_apps_and_running_containers(self):
+        data = self.offer_adguard()
+        self.state['offers'][data[2:]]['target'] = 'otra'
+        self.accept(data)
+        self.node.packages[102] = ['openssl']
+        self.service.scan(NOW)
+        data = self.bot.buttons()[0]
+        self.node.cts = []
+        self.accept(data)
+        self.assertEqual((self.node.log, self.done), ([], []))
+
+
+class Scan(Base):
+    def test_patches_are_offered_even_on_the_protected_containers(self):
+        self.node.packages = {102: ['openssl', 'curl'], 103: ['openssl']}
+        self.service.scan(NOW)
+        text = '\n'.join(self.bot.texts())
+        for part in ('Tienda', 'vaultwarden', 'openssl', '2 parches'):
+            self.assertIn(part, text)
+        self.assertEqual(len(self.bot.calls), 2)
+
+    def test_the_trading_confirmation_mentions_the_market(self):
+        self.node.packages = {102: ['openssl']}
+        self.service.scan(NOW)
+        self.press(self.bot.buttons()[0])
+        self.assertIn('mercado', self.bot.texts()[-1])
+
+    def test_not_repeated_until_something_changes_or_a_week_passes(self):
+        self.node.packages = {100: ['openssl']}
+        for hours in (0, 6, 12, 48):
+            self.service.scan(NOW + hours * 3600)
+        self.assertEqual(len(self.bot.calls), 1)
+        self.node.packages = {100: ['openssl', 'curl']}
+        self.service.scan(NOW + 54 * 3600)
+        self.service.scan(NOW + 54 * 3600 + 7 * 86400)
+        self.assertEqual(len(self.bot.calls), 3)
+
+    def test_an_app_is_offered_only_when_a_newer_version_exists(self):
+        self.service.scan(NOW)
+        self.assertEqual(self.bot.calls, [])
+        self.published['vaultwarden'] = '1.37.5'
+        self.service.scan(NOW + 6 * 3600)
+        self.assertIn('1.37.0 → 1.37.5', self.bot.texts()[0])
+
+    def test_an_unreadable_version_is_said_and_has_no_button(self):
+        self.node.versions[107] = None
+        self.service.scan(NOW)
+        self.assertIn('No puedo leer la versión', self.bot.texts()[0])
+        self.assertEqual(self.bot.buttons(), [])
+
+    def test_one_container_failing_does_not_stop_the_rest(self):
+        original = self.node.simulation
+
+        def simulation(ct):
+            if ct == 100:
+                raise RuntimeError('apt ocupado')
+            return original(ct)
+
+        self.node.simulation = simulation
+        self.node.packages = {102: ['openssl']}
+        self.service.scan(NOW)
+        self.assertEqual(len(self.bot.calls), 1)
+
+    def test_a_card_that_could_not_be_sent_is_sent_next_time(self):
+        self.node.packages = {100: ['openssl']}
+        working = self.service.post
+
+        def broken(method, body):
+            raise OSError('sin red')
+
+        self.service.post = broken
+        with self.assertRaises(OSError):
+            self.service.scan(NOW)
+        self.service.post = working
+        self.service.scan(NOW + 3600)
+        self.assertEqual(len(self.bot.calls), 1)
+
+    def test_a_failed_patch_is_not_offered_again_right_away(self):
+        self.node.packages = {100: ['openssl']}
+        central.patch = lambda node, ct: None
+        self.service.scan(NOW)
+        self.accept(self.bot.buttons()[0])
+        sent = len(self.bot.calls)
+        self.service.scan(NOW + 6 * 3600)
+        self.assertEqual(len(self.bot.calls), sent)
+
+    def test_the_result_arrives_even_if_the_new_analysis_fails(self):
+        self.node.packages = {100: ['openssl']}
+
+        def analyze(node, ct):
+            raise RuntimeError('trivy')
+
+        central.analyze = analyze
+        self.service.scan(NOW)
+        self.accept(self.bot.buttons()[0])
+        self.assertIn('Actualizado', self.bot.results())
+
+    def test_the_time_of_the_scan_is_saved(self):
+        saved = []
+        self.service.save = lambda: saved.append(self.service.state.get('scanned'))
+        self.service.scan(NOW)
+        self.assertEqual(saved[-1], NOW)
+
+    def test_old_update_snapshots_are_removed(self):
+        stamp = datetime.datetime.fromtimestamp(NOW - 49 * 3600).strftime('%Y%m%d%H%M')
+        fresh = datetime.datetime.fromtimestamp(NOW - 3600).strftime('%Y%m%d%H%M')
+        self.node.cts = [(100, 'adguard')]
+        self.node.listing = f'`-> antes_app_{stamp}\n`-> antes_app_{fresh}\n`-> mio\n'
+        self.service.scan(NOW)
+        self.assertEqual(self.node.log, [('pct', 'delsnapshot', '100', 'antes_app_' + stamp)])
+
+
+class Updating(Base):
+    def test_snapshot_first_then_update_then_the_new_version(self):
+        self.accept(self.offer_adguard())
+        self.assertEqual(self.node.kinds()[:2], ['snapshot', 'orden'])
+        self.assertIn('AdGuardHome --update', self.node.log[1][2])
+        self.assertIn('0.108.0', self.bot.results())
+        self.assertIn('Actualizado', self.bot.results())
+        self.assertNotIn('rollback', self.node.kinds())
+
+    def test_if_the_version_does_not_change_it_goes_back(self):
+        self.accept(self.offer_adguard(after=None))
+        self.assertIn('rollback', self.node.kinds())
+        self.assertIn('Deshecho', self.bot.results())
+
+    def test_if_the_command_fails_it_goes_back(self):
+        self.node.fail = 'AdGuardHome --update'
+        self.accept(self.offer_adguard())
+        self.assertIn('rollback', self.node.kinds())
+
+    def test_if_it_cannot_go_back_the_snapshot_stays(self):
+        self.node.fail, self.node.broken_rollback = 'AdGuardHome --update', True
+        self.accept(self.offer_adguard())
+        self.assertIn('REVISAR A MANO', self.bot.results())
+        self.assertNotIn('pct', self.node.kinds())
+        self.node.listing = self.node.log[0][2]
+        self.service.scan(NOW + 72 * 3600)
+        self.assertNotIn('pct', self.node.kinds())
+
+    def test_without_room_nothing_is_touched(self):
+        data = self.offer_adguard()
+        self.node.space = 100
+        self.accept(data)
+        self.assertEqual(self.node.log, [])
+        self.assertIn('espacio', self.bot.results())
+
+    def test_the_community_updaters_run_without_questions(self):
+        for name in ('npm', 'vaultwarden'):
+            command = app.APPS[name]['update']
+            for part in ('PHS_SILENT=1', 'HOME=/root', '/usr/bin/update', '</dev/null'):
+                self.assertIn(part, command)
+        self.assertIn('docker compose pull', app.APPS['omniroute']['update'])
+
+    def test_vaultwarden_warns_about_new_passwords(self):
+        self.published['vaultwarden'] = '1.37.5'
+        self.service.scan(NOW)
+        self.press(self.bot.buttons()[0])
+        self.assertIn('no guardes contraseñas', self.bot.texts()[-1])
+
+    def test_the_patch_button_uses_the_same_patcher(self):
+        self.node.packages = {102: ['openssl', 'curl']}
+        self.service.scan(NOW)
+        self.accept(self.bot.buttons()[0])
+        self.assertEqual(self.done, [('parche', 102), ('analisis', 102)])
+        self.assertIn('Actualizado', self.bot.results())
+
+    def last_edit(self):
+        return [b for m, b in self.bot.calls if m == 'editMessageText'][-1]
+
+    def test_the_card_stops_saying_it_is_running(self):
+        self.accept(self.offer_adguard())
+        card = self.last_edit()
+        self.assertEqual(card['message_id'], 7)
+        self.assertIn('✅ Terminado', card['text'])
+        self.assertNotIn('En marcha', card['text'])
+        self.assertIn('Versión nueva', card['text'])
+
+    def test_the_card_says_when_it_went_wrong(self):
+        self.node.fail = 'AdGuardHome --update'
+        self.accept(self.offer_adguard())
+        self.assertIn('⚠️ Terminado con problemas', self.last_edit()['text'])
+
+
+class Delayed(Base):
+    """Telegram rechaza contestar una pulsación que esperó mientras corría otra."""
+
+    def refuse(self, refused):
+        working = self.service.post
+
+        def post(method, body):
+            if method == refused:
+                raise OSError('HTTP Error 400: query is too old')
+            return working(method, body)
+
+        self.service.post = post
+
+    def test_a_press_answered_late_is_not_lost(self):
+        button = self.offer_adguard()
+        self.refuse('answerCallbackQuery')
+        self.accept(button)
+        self.assertIn('snapshot', self.node.kinds())
+
+    def test_a_card_that_cannot_be_edited_does_not_cancel_the_update(self):
+        button = self.offer_adguard()
+        self.press(button)
+        confirm = self.bot.buttons()[0]
+        self.refuse('editMessageText')
+        self.press(confirm)
+        self.assertIn('snapshot', self.node.kinds())
+
+
+class Relay(Base):
+    """El repaso del CT de agentes llega a Loki pasando por el nodo."""
+
+    def setUp(self):
+        super().setUp()
+        self.node.cts.append((120, 'agentes'))
+        self.report = '[{"tipo": "repaso", "repo": "reservas", "hora": 500}]'
+        self.pushed = []
+
+        def run(ct, *args, timeout=120, input=None):
+            if ct == 120:
+                if self.report is None or not args[-1].endswith('ultimo.json'):
+                    raise RuntimeError('cat: no existe')
+                return self.report
+            self.pushed.append((ct, args, input))
+            return ''
+
+        self.node.run = run
+
+    def test_a_new_report_is_sent_once(self):
+        self.service.relay(NOW)
+        self.service.relay(NOW + 600)
+        self.assertEqual(len(self.pushed), 1)
+        ct, args, payload = self.pushed[0]
+        stream = json.loads(payload)['streams'][0]
+        self.assertEqual((ct, stream['stream']), (110, {'job': 'infra_agente'}))
+        self.assertEqual(json.loads(stream['values'][0][1])['repo'], 'reservas')
+        self.assertEqual(stream['values'][0][0], str(NOW * 10 ** 9))
+
+    def test_no_report_or_no_container_is_not_an_error(self):
+        self.report = None
+        self.service.relay(NOW)
+        self.node.cts = [(100, 'adguard')]
+        self.service.relay(NOW)
+        self.assertEqual(self.pushed, [])
+
+    def test_what_could_not_be_stored_is_sent_later(self):
+        working = self.node.run
+
+        def broken(ct, *args, **kwargs):
+            if ct == 110:
+                raise RuntimeError('Loki no contesta')
+            return working(ct, *args, **kwargs)
+
+        self.node.run = broken
+        with self.assertRaises(RuntimeError):
+            self.service.relay(NOW)
+        self.node.run = working
+        self.service.relay(NOW)
+        self.assertEqual(len(self.pushed), 1)
+
+    def proposals(self, text):
+        previous = self.node.run
+
+        def run(ct, *args, **kwargs):
+            if ct == 120 and args[-1].endswith('propuestas.json'):
+                return text
+            return previous(ct, *args, **kwargs)
+
+        self.node.run = run
+        said = []
+        self.service.say = lambda text, markup=None: said.append(text)
+        return said
+
+    def test_a_new_pull_request_is_announced_once(self):
+        said = self.proposals('[{"tipo": "propuesta", "repo": "tienda", "estado": "pr", '
+                              '"url": "https://github.com/yo/tienda/pull/7", "hora": 700}]')
+        self.service.say = lambda text, markup=None: said.append(text + str(markup))
+        self.service.relay(NOW)
+        self.service.relay(NOW + 600)
+        self.assertEqual(len(said), 1)
+        self.assertIn('/pull/7', said[0])
+        self.assertIn('mercado', said[0])
+        self.assertEqual(len(self.pushed), 2)          # repaso y propuestas, una vez cada uno
+
+    def test_the_summary_tells_what_was_done_and_what_is_left(self):
+        self.report = json.dumps([
+            dict(tipo='repaso', repo='club_reservas', carpeta=c, estado='ok', pendientes=5,
+                 criticos=1, altos=2, hora=500) for c in ('back', 'front')]
+            + [dict(tipo='repaso', repo='Quiniela', carpeta='', estado='fallo', pendientes=0,
+                    criticos=0, altos=0, hora=500)])
+        said = self.proposals(json.dumps([dict(
+            tipo='propuesta', repo='tienda', estado='fallo', url='', motivo='<roto>', hora=700,
+            arreglados='', sin_arreglar='better-auth')]))
+        self.service.relay(NOW)
+        text = said[0]
+        for part in ('<b>reservas</b>', '2 críticas · 4 altas · 10 pendientes', '<b>Quiniela</b>',
+                     'Sin revisar', 'No se pudo preparar la propuesta', 'better-auth',
+                     '&lt;roto&gt;'):
+            self.assertIn(part, text)
+
+    def test_a_long_technical_error_is_one_readable_line(self):
+        dump = '.: npm audit no contestó: ,\n      "critical": 1,\n    },\n    "total": 496\n}'
+        self.assertEqual(app.reason(dump), 'npm audit no contestó')
+        self.assertEqual(app.reason('.: Al actualizar falla test: ventas · back: sin git'),
+                         'Al actualizar falla test: ventas')
+        self.assertLessEqual(len(app.reason('x' * 900)), 120)
+        self.assertEqual(app.reason(''), '')
+
+    def test_the_report_links_the_panel_and_each_proposal(self):
+        self.proposals('[{"tipo": "propuesta", "repo": "tienda", "estado": "pr", '
+                       '"url": "https://github.com/yo/tienda/pull/7", "hora": 700}]')
+        sent = []
+        self.service.say = lambda text, markup=None: sent.append(markup)
+        self.service.relay(NOW)
+        urls = [row[0]['url'] for row in sent[0]['inline_keyboard']]
+        self.assertEqual(urls, ['https://github.com/yo/tienda/pull/7', app.PANEL])
+
+
+class Project(Node):
+    """CT 102 con su clon de git y su docker compose."""
+
+    def __init__(self):
+        super().__init__()
+        self.head, self.remote = 'aaa1111', 'aaa1111'
+        self.broken, self.dirty, self.state_of_app = None, '', 'running healthy'
+
+    def run(self, ct, *args, timeout=120, input=None):
+        command = args[-1]
+        if 'loki' in str(args):
+            self.log.append(('loki', ct, json.loads(input)['streams'][0]['values'][0][1]))
+            return ''
+        if 'status --porcelain' in command:
+            return self.dirty
+        if 'fetch' in command:
+            return f'{self.head} {self.remote}\n'
+        if 'log --format' in command:
+            return 'Actualizar dependencias\n'
+        if 'docker inspect' in command:
+            return (self.state_of_app if self.head != 'aaa1111' else 'running healthy') + '\n'
+        self.log.append(('orden', ct, command))
+        if self.broken and self.broken in command and self.head != 'aaa1111':
+            raise RuntimeError('salió con error')
+        if 'merge --ff-only' in command:
+            self.head = self.remote
+        if 'reset --hard' in command:
+            self.head = command.split('reset --hard ')[1].split()[0]
+        return ''
+
+    def orders(self):
+        return [row[2] for row in self.log if row[0] == 'orden']
+
+    def kinds(self):
+        return [row[0] for row in self.log if row[0] != 'loki']
+
+
+class Hub:
+    """GitHub: una propuesta del agente y si se ha integrado."""
+
+    body = ('### Proyecto: falla en las mismas pruebas que antes, sin ninguna nueva\n'
+            '✅ Comprobado y pasa: typecheck, build:docker\n⚠️ Ya fallaba antes: test\n'
+            '  - 9\\. fechas\n\n**Fallos de seguridad**\n- ✅ better-auth → ~1.7.31\n'
+            '- ❌ zod 4.0.0: <roto>\n\n**Cambios**\n- kysely 1.0.0 → 1.1.0\n'
+            '- zustand 5.0.0 → 5.1.0\n- y 180 dependencias indirectas\nNo se integra solo.')
+
+    def __init__(self, node, state='open', ref='agente/dependencias-1', sha='f00'):
+        self.node, self.state, self.ref, self.sha, self.merged = node, state, ref, sha, []
+
+    def pull(self):
+        done = bool(self.merged) or self.state == 'merged'
+        return dict(number=7, state='closed' if done else self.state, merged=done,
+                    merged_at='2026-12-20T10:00:00Z' if done else None,
+                    html_url='https://github.com/x/tienda/pull/7', title='Actualizar dependencias',
+                    head=dict(ref=self.ref, sha=self.sha), body=self.body)
+
+    def __call__(self, method, path, body=None):
+        if method == 'PUT':
+            self.merged.append(body['sha'])
+            self.node.remote = 'bbb2222'
+            return {'merged': True}
+        if '/pulls?state=all' in path:
+            return [self.pull()]
+        return self.pull()
+
+
+class DeployBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.node = Project()
+        self.hub = Hub(self.node)
+        self.service.node, self.service.hub = self.node, self.hub
+
+    def card(self):
+        self.service.projects(NOW)
+        return self.bot.buttons()[0]
+
+
+class Deploying(DeployBase):
+    def test_an_open_pull_request_of_the_agent_gets_a_button_once(self):
+        self.card()
+        self.service.projects(NOW + 600)
+        self.assertEqual(len(self.bot.calls), 1)
+        self.assertIn('/pull/7', str(self.bot.calls[0]))
+        self.assertIn('Integrar y desplegar', str(self.bot.calls[0]))
+
+    def test_the_card_sums_up_the_proposal(self):
+        self.card()
+        text = self.bot.texts()[0]
+        for part in ('TIENDA · ACTUALIZACIÓN LISTA', 'Propuesta #7', '2 directas y 180 indirectas',
+                     'typecheck, build:docker', 'Ya fallaba antes:</b> test', 'better-auth → ~1.7.31',
+                     'zod 4.0.0', 'mercado cerrado'):
+            self.assertIn(part, text)
+        self.assertNotIn('inicio de sesión', text)
+        self.assertNotIn('<roto>', text)
+        rows = self.bot.calls[0][1]['reply_markup']['inline_keyboard']
+        self.assertTrue(rows[1][0]['url'].endswith('/pull/7'))
+
+    def test_the_card_says_when_the_login_has_to_be_tried(self):
+        self.hub.body += '\n⚠️ Toca el inicio de sesión: pruébalo a mano antes.'
+        self.card()
+        self.assertIn('Prueba el inicio de sesión', self.bot.texts()[0])
+
+    def test_it_warns_about_the_market_and_waits_for_the_confirmation(self):
+        self.press(self.card())
+        self.assertIn('mercado', self.bot.texts()[-1])
+        self.assertEqual((self.hub.merged, self.node.kinds()), ([], []))
+
+    def test_confirmed_it_merges_takes_a_snapshot_pulls_and_rebuilds(self):
+        self.accept(self.card())
+        self.assertEqual(self.hub.merged, ['f00'])
+        self.assertEqual(self.node.kinds()[0], 'snapshot')
+        orders = ' ; '.join(self.node.orders())
+        self.assertLess(orders.index('merge --ff-only'), orders.index('docker compose build app'))
+        self.assertLess(orders.index('build app'), orders.index('docker compose up -d app'))
+        self.assertIn('🟢', self.bot.results())
+        self.assertIn('"desplegado"', ' '.join(r[2] for r in self.node.log if r[0] == 'loki'))
+
+    def test_someone_elses_pull_request_is_never_offered(self):
+        self.hub.ref = 'claude/otra-cosa'
+        self.service.projects(NOW)
+        self.assertEqual(self.bot.calls, [])
+
+    def test_if_the_proposal_changed_after_the_card_nothing_is_merged(self):
+        data = self.card()
+        self.hub.sha = 'otro'
+        self.accept(data)
+        self.assertEqual((self.hub.merged, self.node.orders()), ([], []))
+        self.assertIn('ha cambiado', self.bot.results())
+
+    def test_merged_by_hand_it_offers_only_to_deploy(self):
+        self.hub.state, self.node.remote = 'merged', 'bbb2222'
+        self.accept(self.card())
+        self.assertIn('Desplegar', str(self.bot.calls[0]))
+        self.assertEqual(self.hub.merged, [])
+        self.assertEqual(self.node.head, 'bbb2222')
+
+    def test_without_a_token_new_code_can_still_be_deployed(self):
+        self.service.hub, self.node.remote = None, 'bbb2222'
+        self.accept(self.card())
+        self.assertEqual(self.node.head, 'bbb2222')
+
+    def test_nothing_new_means_no_card(self):
+        self.service.hub = None
+        self.service.projects(NOW)
+        self.assertEqual(self.bot.calls, [])
+
+    def test_if_it_does_not_build_the_running_app_is_not_touched(self):
+        self.node.broken = 'build app'
+        self.accept(self.card())
+        self.assertEqual(self.node.head, 'aaa1111')
+        self.assertNotIn('up -d', ' '.join(self.node.orders()))
+        self.assertIn('sigue como estaba', self.bot.results())
+
+    def test_if_the_app_does_not_start_the_previous_code_comes_back(self):
+        self.node.state_of_app = 'restarting '
+        self.accept(self.card())
+        self.assertEqual(self.node.head, 'aaa1111')
+        self.assertEqual(' ; '.join(self.node.orders()).count('up -d app'), 2)
+        self.assertNotIn('rollback', self.node.kinds())      # la base de datos no retrocede
+        self.assertIn('🟠', self.bot.results())
+        self.assertTrue(self.state['keep'])                  # el snapshot se queda
+
+    def test_local_changes_stop_everything(self):
+        data = self.card()
+        self.node.dirty = ' M docker-compose.yml\n'
+        self.accept(data)
+        self.assertEqual((self.hub.merged, self.node.orders()), ([], []))
+        self.assertNotIn('snapshot', self.node.kinds())
+        self.assertIn('cambios', self.bot.results())
+
+
+class Cycle(DeployBase):
+    """El panel sabe en qué punto está cada propuesta, la toques tú o el bot."""
+
+    def events(self, kind='ciclo'):
+        found = [json.loads(r[2]) for r in self.node.log if r[0] == 'loki']
+        return [e for e in found if e['tipo'] == kind]
+
+    def test_an_open_proposal_is_recorded_once_a_day(self):
+        for later in (0, 600, 1200):
+            self.service.projects(NOW + later)
+        self.assertEqual([(e['paso'], e['abierta']) for e in self.events()], [(1, 1)])
+        self.service.projects(NOW + 25 * 3600)
+        self.assertEqual(len(self.events()), 2)
+        self.assertEqual(self.events()[1]['desde'], NOW)
+
+    def test_merged_by_hand_and_then_deployed_by_hand(self):
+        self.service.projects(NOW)
+        self.hub.state, self.node.remote = 'merged', 'bbb2222'
+        self.service.projects(NOW + 600)
+        self.node.head = 'bbb2222'
+        self.service.projects(NOW + 1200)
+        self.assertEqual([e['paso'] for e in self.events()], [1, 2, 3])
+        self.assertEqual(self.events()[-1]['abierta'], 0)
+
+    def test_new_commits_later_do_not_undo_deployed(self):
+        self.hub.state = 'merged'
+        self.service.projects(NOW)
+        self.node.remote = 'ccc3333'
+        self.service.projects(NOW + 600)
+        self.assertEqual([e['paso'] for e in self.events()], [3])
+
+    def test_closed_without_merging_is_discarded(self):
+        self.hub.state = 'closed'
+        self.service.projects(NOW)
+        self.assertEqual(self.events()[0]['paso'], 4)
+
+    def test_code_waiting_is_counted_and_goes_to_zero(self):
+        self.service.hub, self.node.remote = None, 'bbb2222'
+        self.service.projects(NOW)
+        self.node.head = 'bbb2222'
+        self.service.projects(NOW + 600)
+        self.assertEqual([e['sin_desplegar'] for e in self.events('codigo')], [1, 0])
+
+
+class Closing(DeployBase):
+    """Una sola tarjeta cuando ya no queda nada en marcha ni esperando tu botón."""
+
+    def closing(self, later):
+        sent = len(self.bot.calls)
+        self.service.closing(NOW + later)
+        return [b['text'] for m, b in self.bot.calls[sent:]]
+
+    def review(self, criticals, hour):
+        self.state['review'] = {'tienda': dict(pendientes=20, criticos=criticals, altos=1,
+                                              revisado=True)}
+        self.state['reviewed'] = hour
+
+    def test_after_a_deploy_it_says_what_was_done_with_fresh_figures(self):
+        self.node.cts.append((111, 'agentes'))
+        self.review(3, NOW - 100)
+        self.accept(self.card())
+        self.assertIn('agente.service', ' '.join(self.node.orders()))
+        self.assertEqual(self.closing(60), [])                 # recién hecho
+        self.assertEqual(self.closing(900), [])                # aún sin repaso nuevo
+        self.review(1, NOW + 300)
+        text = self.closing(960)[0]
+        self.assertIn('tienda', text)
+        self.assertIn('críticas 3 → 1', text)
+        self.assertEqual(self.closing(1800), [])
+
+    def test_it_waits_while_a_button_is_still_unanswered(self):
+        self.accept(self.card())
+        self.node.packages = {100: ['openssl']}
+        self.service.scan(NOW)
+        self.assertEqual(self.closing(4000), [])
+        self.assertIn('RESUMEN', self.closing(25 * 3600)[0])
+
+    def test_nothing_done_nothing_said(self):
+        self.assertEqual(self.closing(4000), [])
+
+    def test_patches_and_failures_are_counted_too(self):
+        self.node.packages = {100: ['openssl']}
+        self.service.scan(NOW)
+        self.accept(self.bot.buttons()[0])
+        self.node.broken = 'build app'
+        self.accept(self.card())
+        self.state['left'] = {'tienda': 'zod'}
+        text = self.closing(4000)[0]
+        for part in ('Parches', 'adguard', 'tienda', 'Sin arreglar', 'zod', '⚠️'):
+            self.assertIn(part, text)
+
+
+class OtherProjects(DeployBase):
+    """Reservas: tres servicios. Quiniela: la carpeta es de un usuario, no de root."""
+
+    def deploy(self, name):
+        spec = app.DEPLOY[name]
+        self.node.eligible = lambda: [(spec['ct'], name)]
+        self.node.free_mb = lambda ct: 10 ** 6
+        self.node.head, self.node.remote = 'aaa1111', 'bbb2222'
+        self.service.deploy(dict(target=name), NOW)
+        return spec
+
+    def test_reservas_rebuilds_its_three_services(self):
+        self.deploy('club_reservas')
+        build = next(o for o in self.node.orders() if 'compose build' in o)
+        self.assertIn('reservas-back whatsapp-bot front', build)
+
+    def test_one_unhealthy_service_brings_the_old_version_back(self):
+        self.node.state_of_app = 'running healthy\nrunning healthy\nrestarting '
+        self.deploy('club_reservas')
+        self.assertEqual(self.node.head, 'aaa1111')
+
+    def test_several_healthy_services_are_fine(self):
+        self.node.state_of_app = 'running healthy\nrunning \nrunning healthy'
+        self.deploy('club_reservas')
+        self.assertEqual(self.node.head, 'bbb2222')
+
+    def test_the_quiniela_folder_is_trusted_only_in_each_command(self):
+        spec = self.deploy('quiniela_2026')
+        merge = next(o for o in self.node.orders() if 'merge --ff-only' in o)
+        self.assertIn(f"-c safe.directory={spec['folder']}", merge)
+        self.assertNotIn('--global', ' '.join(self.node.orders()))
+
+
+class PrivateRepos(DeployBase):
+    """Los CT no tienen credenciales: el nodo presta las suyas solo para consultar."""
+
+    def test_the_token_goes_by_standard_input_and_is_never_in_a_command(self):
+        seen = []
+        real = self.node.run
+
+        def run(ct, *args, **options):
+            seen.append((args, options.get('input')))
+            return real(ct, *args, **options)
+        self.node.run = run
+        self.service.token = 'secreto'
+        self.service.heads(app.DEPLOY['tienda'])
+        args, given = seen[-1]
+        header = base64.b64encode(b'x-access-token:secreto').decode()
+        self.assertEqual(given, header + '\n')
+        self.assertIn('read -r t', args[-1])
+        self.assertNotIn(header, str(args))
+        self.assertNotIn('secreto', str(args))
+
+    def test_without_a_token_it_fetches_as_before(self):
+        self.assertEqual(self.service.heads(app.DEPLOY['tienda']), ['aaa1111', 'aaa1111'])
+
+
+class Token(unittest.TestCase):
+    """Un solo token: se pide una vez y el agente recibe el mismo."""
+
+    def test_the_agent_gets_the_same_token_by_standard_input(self):
+        seen = []
+
+        class Node:
+            def eligible(self):
+                return [(111, 'agentes')]
+
+            def run(self, ct, *args, **options):
+                seen.append((ct, str(args), options.get('input')))
+
+        self.assertTrue(app.share_token(Node(), 'secreto'))
+        ct, command, given = seen[0]
+        self.assertEqual((ct, given), (111, 'secreto'))
+        self.assertIn('/etc/agente/token', command)
+        self.assertIn('/etc/agente/escritura', command)
+        self.assertNotIn('secreto', command)
+
+    def test_without_the_agents_container_it_says_so(self):
+        class Node:
+            def eligible(self):
+                return []
+        self.assertFalse(app.share_token(Node(), 'x'))
+
+
+class Explained(DeployBase):
+    """«Hay código sin desplegar» no basta: hay que decir qué trae."""
+
+    def card_for(self, subjects):
+        real = self.node.run
+
+        def run(ct, *args, **options):
+            return subjects if 'log --format' in args[-1] else real(ct, *args, **options)
+        self.node.run = run
+        self.node.remote, self.hub.state = 'bbb2222', 'merged'
+        self.card()
+        return self.bot.texts()[0]
+
+    def test_the_merged_proposal_is_explained(self):
+        text = self.card_for('Merge pull request #7 from yo/agente/x\nActualizar dependencias\n')
+        for part in ('Qué trae', 'Actualizar dependencias', 'kysely 1.0.0 → 1.1.0',
+                     'better-auth → ~1.7.31', 'snapshot'):
+            self.assertIn(part, text)
+        self.assertNotIn('Merge pull request', text)
+
+    def test_commits_of_your_own_are_listed_as_they_are(self):
+        text = self.card_for('arreglo del marcador\n')
+        self.assertIn('arreglo del marcador', text)
+        self.assertNotIn('kysely', text)
+
+
+class Restarting(DeployBase):
+    def test_what_was_announced_is_on_disk_before_any_restart(self):
+        saved = []
+        self.service.save = lambda: saved.append(json.dumps(self.service.state.get('seen', {})))
+        self.service.due('codigo-x', 'abc', NOW)
+        self.service.mark('codigo-x', 'abc', NOW)
+        self.assertIn('codigo-x', saved[-1] if saved else '')
+
+
+class Singular(DeployBase):
+    def test_one_change_is_not_written_in_plural(self):
+        self.hub.body = '**Cambios**\n- react-resizable-panels 4.27.5 → 4.27.6\n'
+        self.card()
+        self.assertIn('1 directa', self.bot.texts()[0])
+        self.assertNotIn('1 directas', self.bot.texts()[0])
+
+
+class Setup(unittest.TestCase):
+    def test_versions_compare_as_numbers(self):
+        self.assertTrue(app.newer('1.10.0', '1.9.9'))
+        self.assertTrue(app.newer('v2.0', '1.99'))
+        self.assertFalse(app.newer('1.2.3', 'v1.2.3'))
+
+    def test_the_declared_version_wins_over_other_figures(self):
+        text = '{"description": "Compatible with 9.9 APIs", "version": "3.8.55"}'
+        self.assertEqual(app.number(text), '3.8.55')
+        self.assertEqual(app.number('AdGuard Home, version v0.107.57\n'), '0.107.57')
+        self.assertEqual(app.number('Vaultwarden 1.37.0\nWeb-Vault 2026.1.0\n'), '1.37.0')
+
+    def test_the_updates_are_saved_before_running_anything(self):
+        order = []
+        service = app.Service(central, Node(), lambda m, b: order.append(('telegram', m)) or
+                              ([{'update_id': 5, 'callback_query': {'data': 'a:x'}}]
+                               if m == 'getUpdates' else {}), ME, {}, lock=contextlib.nullcontext,
+                              save=lambda: order.append(('guardar',)))
+        service.pressed = lambda query, now: order.append(('pulsado',))
+        service.poll(NOW)
+        self.assertEqual([o[0] for o in order], ['telegram', 'guardar', 'pulsado'])
+        self.assertEqual(service.state['offset'], 6)
+
+    def test_config_is_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'c.json'
+            app.write_private(path, {'token': 't'})
+            self.assertIn('"token"', path.read_text(encoding='utf-8'))
+        self.assertIn('aprobaciones.py servicio', app.unit('/root/aprobaciones.py'))
+
+
+if __name__ == '__main__':
+    unittest.main()

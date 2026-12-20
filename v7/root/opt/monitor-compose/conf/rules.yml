@@ -1,0 +1,39 @@
+groups:
+- name: plataforma
+  rules:
+  - alert: ServicioInaccesible
+    expr: probe_success == 0 or up == 0 or infra_api == 0
+    for: 2m
+  - alert: AgenteSinDatos
+    expr: time() - infra_ultimo > 180
+    for: 1m
+  - alert: RecursosElevados
+    expr: infra_disk > 85 or infra_memory > 90
+    for: 10m
+  - alert: CertificadoProximoACaducar
+    expr: probe_ssl_earliest_cert_expiry - time() < 1296000
+    for: 5m
+  - alert: ActualizacionesDeSeguridad
+    expr: infra_seguridad > 0
+    for: 1h
+  - alert: CloudflareDesactualizado
+    expr: time() - infra_cloudflare > 172800
+    for: 5m
+  - alert: NginxSinEstado
+    expr: absent(infra_nginx_activas) and on() infra_registrado{equipo="npm"}
+    for: 5m
+  - alert: DockerNoSaludable
+    expr: infra_docker{salud="unhealthy"} == 1
+    for: 3m
+  - alert: CPUAlta
+    expr: 100*(1-rate(infra_cpu_idle[5m])/rate(infra_cpu_total[5m])) > 90
+    for: 10m
+  - alert: AvisoCritico
+    expr: infra_aviso{prioridad="critica"} == 1
+    for: 5m
+  - alert: ServicioFallido
+    expr: infra_servicio{estado="failed"} == 0
+    for: 5m
+  - alert: ContenedorDetenido
+    expr: (infra_docker == 0) and on(equipo,contenedor) (max by(equipo,contenedor) (max_over_time(infra_docker[24h])) > 0)
+    for: 3m

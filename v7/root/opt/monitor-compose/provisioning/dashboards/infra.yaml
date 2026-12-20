@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: Infra
+    folder: Infraestructura
+    type: file
+    options:
+      path: /opt/infra/dashboards

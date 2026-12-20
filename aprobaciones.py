@@ -1,0 +1,971 @@
+#!/usr/bin/env python3
+"""Avisa de parches y versiones nuevas y los aplica cuando lo confirmas desde Telegram.
+
+En el nodo Proxmox, junto a analisis-central.py:
+    python3 /root/aprobaciones.py instalar | github | estado | revertir
+
+Puede ser el mismo bot de los avisos (es el único que escucha pulsaciones) o uno propio.
+"""
+import base64
+import argparse
+import contextlib
+import datetime as dt
+import getpass
+import html
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ajustes
+
+CONFIG = Path('/root/.aprobaciones.json')
+STATE = Path('/var/lib/aprobaciones/estado.json')
+UNIT = Path('/etc/systemd/system/aprobaciones.service')
+VALID = 24 * 3600          # un botón caduca
+REMIND = 7 * 86400         # lo ignorado se vuelve a ofrecer
+SCAN_EVERY = 6 * 3600
+KEEP = 48 * 3600           # vida del snapshot de una actualización
+RELAY_EVERY = 600
+CFG = ajustes.load()
+PANEL = CFG['monitoring_ip'] and ajustes.grafana(CFG) + '/d/infra-agentes'
+AGENTS = CFG['agentes_nombre']         # nombre del CT donde corre agente.py
+MONITOR = CFG['monitoring_ct']
+# Loki solo se alcanza desde dentro de los contenedores de Monitoring.
+PUSH = ("import sys,urllib.request;urllib.request.urlopen(urllib.request.Request("
+        "'http://loki:3100/loki/api/v1/push',sys.stdin.buffer.read(),"
+        "{'Content-Type':'application/json'}),timeout=30)")
+
+# Los actualizadores de Community Scripts descargan código y preguntan: PHS_SILENT elige solo.
+COMMUNITY = ('export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; '
+             'PHS_SILENT=1 TERM=dumb /usr/bin/update </dev/null')
+
+CATALOG = {      # aplicaciones que sabe actualizar; en qué CT están lo dice la configuración
+    'adguard': dict(
+        title='AdGuard', repo='AdguardTeam/AdGuardHome', space=1000,
+        version='/opt/AdGuardHome/AdGuardHome --version',
+        update='/opt/AdGuardHome/AdGuardHome --update && systemctl restart AdGuardHome',
+        services=['AdGuardHome'], warning='La resolución de nombres se corta unos segundos.'),
+    'npm': dict(
+        title='Nginx Proxy Manager', repo='NginxProxyManager/nginx-proxy-manager',
+        space=2000, version='cat /app/package.json', update=COMMUNITY,
+        services=['npm', 'openresty'],
+        warning='Tarda varios minutos y las webs publicadas se caen mientras.'),
+    'vaultwarden': dict(
+        title='Vaultwarden', repo='dani-garcia/vaultwarden', space=5000,
+        version='/opt/vaultwarden/bin/vaultwarden --version', update=COMMUNITY,
+        services=['vaultwarden'],
+        warning='Compila durante mucho rato. Hasta que acabe no guardes contraseñas nuevas: '
+                'si hay que deshacer, se perderían.'),
+    'omniroute': dict(
+        title='OmniRoute', repo='diegosouzapw/OmniRoute', space=2000,
+        version='docker exec "$(docker ps --format "{{.Names}} {{.Image}}" | grep -i omniroute '
+                "| head -1 | cut -d' ' -f1)\" cat /app/package.json",
+        update='cd /opt/omniroute && docker compose pull && docker compose up -d',
+        services=[], warning='OmniRoute se reinicia.'),
+}
+
+APPS = {key: dict(CATALOG[key], ct=ct) for key, ct in CFG['apps'].items() if key in CATALOG}
+
+# Proyectos propios desplegados con docker compose: git pull y reconstruir.
+DEPLOY = CFG['despliegues']
+
+
+def market(ct):
+    """¿Ese CT lleva algo que solo se toca con el mercado cerrado?"""
+    return any(spec['ct'] == ct and spec.get('market') for spec in DEPLOY.values())
+
+
+def totals(events):
+    """El repaso, sumado por proyecto."""
+    result = {}
+    for event in events:
+        if event.get('tipo') != 'repaso':
+            continue
+        row = result.setdefault(str(event.get('repo')), dict(pendientes=0, criticos=0, altos=0,
+                                                              revisado=False))
+        if event.get('estado') == 'ok':
+            row['revisado'] = True
+            for key in ('pendientes', 'criticos', 'altos'):
+                row[key] += event.get(key, 0)
+    return result
+
+
+STEPS = dict(pr=1, integrado=2, desplegado=3, descartado=4)
+
+
+def closing_card(done, before, review, left):
+    """Todo lo hecho desde el último resumen, en una sola tarjeta."""
+    safe = lambda value: html.escape(str(value))
+    bad = any(not item['ok'] for item in done)
+    title = '⚠️ <b>ACTUALIZACIONES · RESUMEN CON FALLOS</b>' if bad else \
+        '🏁 <b>TODO ACTUALIZADO · RESUMEN</b>'
+    rows = [f"{'✅' if i['ok'] else '❌'} <b>{safe(i['name'])}:</b> {safe(i['text'][:160])}"
+            for i in done]
+    text = title + '\n\n<blockquote>' + '\n'.join(rows) + '</blockquote>'
+    for repo, row in review.items():
+        if not row.get('revisado'):
+            continue
+        old = before.get(repo, row)
+        text += (f"\n🛡 <b>{safe(repo)}</b>: críticas {old['criticos']} → {row['criticos']} · "
+                 f"altas {old['altos']} → {row['altos']} · {row['pendientes']} pendientes")
+    for repo, names in left.items():
+        if names:
+            text += f'\n❌ <b>Sin arreglar en {safe(repo)}:</b> {safe(names)}'
+    return text[:3900]
+
+
+RESULTS = dict(pr='Propuesta abierta', pendiente='Propuesta esperándote',
+               integrado='Propuesta ya integrada', nada='Al día, sin propuesta',
+               fallo='No se pudo preparar la propuesta')
+
+
+def reason(text):
+    """El motivo en una línea legible; el volcado técnico se queda en el registro."""
+    line = (str(text or '').strip().splitlines() or [''])[0]
+    line = re.sub(r'^\.: ', '', line.split(' · ')[0])
+    line = re.split(r'[{}\[\]]|: *,? *$', line)[0]
+    return line.strip(' ,:')[:120]
+
+
+def short(repo):
+    name = str(repo)
+    for extra in CFG['acortar']:
+        name = name.replace(extra, '')
+    return name
+
+
+def digest(review, proposals):
+    """El informe del agente: una ficha por proyecto."""
+    safe = lambda value: html.escape(str(value or ''))
+    done = {event.get('repo'): event for event in proposals}
+    cards = []
+    for repo in list(review) + [r for r in done if r not in review]:
+        row, event = review.get(repo), done.get(repo, {})
+        state = event.get('estado')
+        lines = []
+        if row and row['revisado']:
+            dot = '🔴' if row['criticos'] else '🟠' if row['altos'] else '🟢'
+            lines.append(f"{row['criticos']} críticas · {row['altos']} altas · "
+                         f"{row['pendientes']} pendientes")
+        else:
+            dot = '⚪'
+            if row:
+                lines.append('Sin revisar')
+        if state:
+            lines.append(f"<i>{RESULTS.get(state, safe(state))}</i>")
+        if event.get('arreglados'):
+            lines.append('🛡 Arregla: ' + safe(event['arreglados'][:150]))
+        if event.get('sin_arreglar'):
+            lines.append('❌ Sin arreglar: ' + safe(event['sin_arreglar'][:150]))
+        if state == 'fallo' and reason(event.get('motivo')):
+            lines.append('Motivo: ' + safe(reason(event['motivo'])))
+        if state == 'pr' and DEPLOY.get(repo, {}).get('market'):
+            lines.append('➜ Intégrala con el mercado cerrado.')
+        cards.append(f'{dot} <b>{safe(short(repo))}</b>\n<blockquote>'
+                     + '\n'.join(lines) + '</blockquote>')
+    return ('🤖 <b>DEPENDENCIAS · INFORME</b>\n\n' + '\n'.join(cards))[:3900]
+
+
+def links(proposals):
+    rows = [[{'text': f"Ver propuesta · {short(e.get('repo'))}", 'url': e['url']}]
+            for e in proposals if e.get('url')]
+    return {'inline_keyboard': rows + ([[{'text': 'Abrir panel', 'url': PANEL}]] if PANEL else [])}
+
+
+def undeployed(name, ct, commits, pulls):
+    """La tarjeta de lo ya integrado: qué trae y qué pasa al pulsar."""
+    numbers = {int(n) for c in commits for n in re.findall(r'(?:pull request |\()#(\d+)', c)}
+    rows = []
+    for pull in pulls:
+        if pull['number'] not in numbers or not pull.get('merged_at'):
+            continue
+        body = pull.get('body') or ''
+        rows.append(f"📌 <b>{html.escape(pull.get('title', ''))}</b>")
+        for title in ('Fallos de seguridad', 'Cambios'):
+            found = re.findall(r'^- (.+)$', (body.split(f'**{title}**', 1) + [''])[1]
+                               .split('\n\n', 1)[0], re.M)
+            rows += [f'• {html.escape(line[:120])}' for line in found[:5]]
+            if len(found) > 5:
+                rows.append(f'• y {len(found) - 5} más')
+    if not rows:
+        rows = [f'• {html.escape(c)}' for c in commits
+                if not c.startswith('Merge pull request')][:8]
+    return (f'🔵 <b>{html.escape(name)}: listo para desplegar</b>\nCT {ct} · ya está en GitHub, '
+            'todavía no en marcha\n\n<b>Qué trae</b>\n<blockquote>' + '\n'.join(rows)[:1500]
+            + '</blockquote>\nAl desplegar: snapshot, reconstrucción y un corte corto. Si algo '
+              'falla, vuelve la versión anterior.')
+
+
+def proposal(name, pull, market):
+    """La tarjeta de una propuesta, resumida de su descripción."""
+    body = pull.get('body') or ''
+    safe = html.escape
+    section = lambda title: re.findall(
+        r'^- (.+)$', (body.split(f'**{title}**', 1) + [''])[1].split('\n\n', 1)[0], re.M)
+    rows = []
+
+    def field(icon, label, value):
+        rows.append(f'{icon} <b>{label}:</b> {safe(value)}')
+
+    changes = section('Cambios')
+    indirect = re.search(r'y (\d+) dependencias indirectas', body)
+    if changes:
+        direct = sum(not c.startswith('y ') for c in changes)
+        field('📦', 'Cambios', f"{direct} {'directa' if direct == 1 else 'directas'}" + (f' y {indirect[1]} indirectas'
+                                                       if indirect else ''))
+    for line in section('Fallos de seguridad')[:6]:
+        if line.startswith('✅'):
+            field('🛡', 'Arregla', line.lstrip('✅ ')[:80])
+        else:
+            field('❌', 'No arregla', line.lstrip('❌ ')[:80])
+    for icon, label, prefix in (('✅', 'Pasa', '✅ Comprobado y pasa: '),
+                                ('⚠️', 'Ya fallaba antes', '⚠️ Ya fallaba antes: ')):
+        found = re.search('^' + prefix + '(.+)$', body, re.M)
+        if found:
+            field(icon, label, found[1])
+    text = (f'🟣 <b>{safe(name.upper())} · ACTUALIZACIÓN LISTA</b>\n'
+            f"Propuesta #{pull['number']} · {safe(pull['title'])}")
+    if rows:
+        text += '\n\n<blockquote>' + '\n'.join(rows) + '</blockquote>'
+    if 'Toca el inicio de sesión' in body:
+        text += '\n⚠️ Prueba el inicio de sesión después de desplegar.'
+    if market:
+        text += '\n➜ Intégrala con el mercado cerrado.'
+    return text
+
+
+def number(text):
+    for pattern in (r'"version"\s*:\s*"v?', r'version v?', r'(?:^|\s)v?'):
+        found = re.search(pattern + r'(\d+(?:\.\d+)+)', text)
+        if found:
+            return found.group(1)
+    return None
+
+
+def parts(version):
+    return tuple(int(x) for x in re.findall(r'\d+', version))
+
+
+def newer(latest, installed):
+    return parts(latest) > parts(installed)
+
+
+def github(name):
+    url = f"https://api.github.com/repos/{APPS[name]['repo']}/releases/latest"
+    request = urllib.request.Request(url, headers={'User-Agent': 'monitoring'})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)['tag_name'].lstrip('v')
+
+
+@contextlib.contextmanager
+def shared_lock():
+    """El mismo cerrojo que el análisis y los parches de las 04:00: nunca a la vez."""
+    import fcntl  # solo existe en Linux
+    with open('/run/analisis-cve.lock', 'w') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def keyboard(*buttons):
+    return {'inline_keyboard': [[{'text': text, 'callback_data': data} for text, data in buttons]]}
+
+
+class Service:
+    def __init__(self, central, node, post, user, state, latest=github, lock=shared_lock,
+                 sleep=time.sleep, save=lambda: None, hub=None, token=''):
+        self.central, self.node, self.post, self.user = central, node, post, user
+        self.state, self.latest, self.lock, self.sleep, self.save = state, latest, lock, sleep, save
+        self.hub, self.token = hub, token
+        self.said = []
+        self.pushed = 0
+
+    # --- Telegram ---------------------------------------------------------
+
+    def say(self, text, markup=None):
+        self.said.append(text)
+        body = dict(chat_id=self.user, text=text, parse_mode='HTML',
+                    disable_web_page_preview=True)
+        if markup:
+            body['reply_markup'] = markup
+        self.post('sendMessage', body)
+
+    def edit(self, message, text, markup=None):
+        body = dict(chat_id=self.user, message_id=message, text=text, parse_mode='HTML')
+        if markup:
+            body['reply_markup'] = markup
+        # La tarjeta es solo informativa: si Telegram la rechaza, la orden sigue.
+        with contextlib.suppress(OSError):
+            self.post('editMessageText', body)
+
+    def offer(self, kind, target, text, now, button='Actualizar', link='', **extra):
+        ident = secrets.token_urlsafe(9)
+        self.state.setdefault('offers', {})[ident] = dict(kind=kind, target=target, text=text,
+                                                          made=now, confirm=False, **extra)
+        self.save()
+        markup = keyboard((button, 'a:' + ident))
+        if link:
+            markup['inline_keyboard'].append([{'text': 'Ver cambios en GitHub', 'url': link}])
+        self.say(text, markup)
+
+    def due(self, key, value, now):
+        """Cada cosa se avisa una vez; vuelve si cambia o pasa una semana.
+
+        Solo se apunta con mark(), cuando la tarjeta ha salido de verdad.
+        """
+        seen = self.state.setdefault('seen', {})
+        if value is None:
+            seen.pop(key, None)
+            return False
+        return key not in seen or seen[key][0] != value or now - seen[key][1] >= REMIND
+
+    def mark(self, key, value, now):
+        self.state['seen'][key] = [value, now]
+        self.save()     # si no, un reinicio repite la tarjeta
+
+    # --- Qué hay pendiente --------------------------------------------------
+
+    def installed(self, name):
+        spec = APPS[name]
+        return number(self.node.run(spec['ct'], 'sh', '-c', spec['version']))
+
+    def pending(self, ct):
+        self.node.refresh(ct)
+        return self.central.security_updates(self.node.simulation(ct))
+
+    def scan(self, now):
+        errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
+        offers = self.state.setdefault('offers', {})
+        for ident in [i for i, o in offers.items() if now - o['made'] > VALID]:
+            del offers[ident]
+        cts = dict(self.node.eligible())
+        for ct, machine in cts.items():
+            try:
+                with self.lock():
+                    packages = self.pending(ct)
+                    self.expire(ct, now)
+            except errors as exc:
+                print(f'CT {ct}: {exc}', file=sys.stderr, flush=True)
+                continue
+            value = ' '.join(sorted(packages)) or None
+            if self.due(f'parches-{ct}', value, now):
+                names = ', '.join(packages[:12]) + (' …' if len(packages) > 12 else '')
+                count = '1 parche' if len(packages) == 1 else f'{len(packages)} parches'
+                self.offer('parches', ct, f'🟠 <b>{count} de seguridad</b>\n{html.escape(machine)}'
+                                          f' (CT {ct})\n\n<blockquote>{html.escape(names)}'
+                                          '</blockquote>', now)
+                self.mark(f'parches-{ct}', value, now)
+        for name, spec in APPS.items():
+            if spec['ct'] not in cts:
+                continue
+            try:
+                have = self.installed(name)
+            except errors:
+                have = None
+            if not have:
+                if self.due('ciega-' + name, 'si', now):
+                    self.say(f"⚪ <b>{spec['title']}</b>\nNo puedo leer la versión instalada "
+                             f"en el CT {spec['ct']}; no sé si está al día.")
+                    self.mark('ciega-' + name, 'si', now)
+                continue
+            try:
+                published = self.latest(name)
+            except errors as exc:
+                print(f'{name}: GitHub no contesta: {exc}', file=sys.stderr, flush=True)
+                continue
+            if self.due('app-' + name, published if newer(published, have) else None, now):
+                self.offer('app', name, f"🔵 <b>Versión nueva · {spec['title']}</b>\n"
+                                        f"CT {spec['ct']}\n\n<blockquote>{have} → {published}"
+                                        '</blockquote>', now)
+                self.mark('app-' + name, published, now)
+        self.state['scanned'] = now
+        self.save()
+
+    def expire(self, ct, now):
+        limit = dt.datetime.fromtimestamp(now - KEEP).strftime('%Y%m%d%H%M')
+        for name, made in re.findall(r'(antes_app_(\d{12}))', self.node.pct('listsnapshot', str(ct))):
+            if made < limit and name not in self.state.get('keep', []):
+                self.node.pct('delsnapshot', str(ct), name)
+
+    # --- Resumen de cierre ---------------------------------------------------
+
+    def record(self, name, ok, text, now):
+        if not self.state.get('done'):
+            self.state['before'] = dict(self.state.get('review', {}))
+        self.state.setdefault('done', []).append(dict(name=name, ok=ok, text=text, at=now))
+        self.save()
+
+    def review_again(self, now):
+        """Tras desplegar, las cifras del repaso ya no valen: se pide otro."""
+        ct = next((ct for ct, name in self.node.eligible() if name == AGENTS), None)
+        if ct is None:
+            return
+        with contextlib.suppress(RuntimeError, OSError, subprocess.TimeoutExpired):
+            self.node.run(ct, 'systemctl', 'start', '--no-block', 'agente.service')
+            self.state['awaiting'] = now
+
+    def closing(self, now):
+        done = self.state.get('done')
+        if not done or now - done[-1]['at'] < 600:
+            return
+        if any(now - o['made'] <= VALID for o in self.state.get('offers', {}).values()):
+            return
+        since = self.state.get('awaiting')
+        if since and self.state.get('reviewed', 0) <= since and now - since < 1800:
+            return
+        self.say(closing_card(done, self.state.get('before', {}), self.state.get('review', {}),
+                              self.state.get('left', {})))
+        for key in ('done', 'before', 'awaiting'):
+            self.state.pop(key, None)
+        self.save()
+
+    # --- Agente de dependencias ---------------------------------------------
+
+    def relay(self, now):
+        """Recoge lo que ha hecho el CT de agentes y lo guarda en Loki, una sola vez."""
+        ct = next((ct for ct, name in self.node.eligible() if name == AGENTS), None)
+        if ct is None:
+            return
+        reviewed = self.forward(ct, now, 'ultimo.json', 'relayed')
+        if reviewed:
+            self.state['review'] = totals(reviewed)
+            self.state['reviewed'] = max(e.get('hora', 0) for e in reviewed)
+            self.save()
+        done = self.forward(ct, now, 'propuestas.json', 'proposed')
+        done = [e for e in done if e.get('tipo') == 'propuesta']
+        if done:
+            self.state.setdefault('left', {}).update(
+                {e.get('repo'): e.get('sin_arreglar', '') for e in done})
+            self.save()
+            done = [self.current(e) for e in done]
+            self.say(digest(self.state.get('review', {}), done), links(done))
+
+    def current(self, event):
+        """Si la propuesta ya se integró a mano, que no pida revisarla."""
+        spec = DEPLOY.get(event.get('repo'))
+        found = re.search(r'/pull/(\d+)$', str(event.get('url')))
+        if spec and found and self.hub:
+            with contextlib.suppress(OSError, ValueError, KeyError):
+                if self.hub('GET', f"/repos/{spec['repo']}/pulls/{found[1]}").get('merged'):
+                    return dict(event, estado='integrado')
+        return event
+
+    def push(self, events, start):
+        values = [[str(start + i), json.dumps(event, ensure_ascii=False)]
+                  for i, event in enumerate(events)]
+        self.node.run(MONITOR, 'sh', '-c',
+                      'cd /opt/monitor-compose && exec docker compose exec -T collector '
+                      'python -c "$1"', 'sh', PUSH,
+                      input=json.dumps({'streams': [{'stream': {'job': 'infra_agente'},
+                                                     'values': values}]}))
+
+    # --- Proyectos propios con Docker ---------------------------------------
+
+    def git(self, spec, command, timeout=300, **options):
+        trust = ''
+        if spec.get('foreign'):     # carpeta de otro usuario: se confía solo en esta orden
+            trust = f'git() {{ command git -c safe.directory={spec["folder"]} "$@"; }}; '
+        return self.node.run(spec['ct'], 'sh', '-c', f"cd {spec['folder']} && {trust}{command}",
+                             timeout=timeout, **options)
+
+    def heads(self, spec):
+        """Lo que hay en el CT y lo que hay en GitHub."""
+        command = 'git fetch -q && echo $(git rev-parse HEAD) $(git rev-parse @{u})'
+        if not self.token:
+            return self.git(spec, command).split()
+        # Por la entrada: no queda en el CT ni se ve en la lista de procesos.
+        header = base64.b64encode(f'x-access-token:{self.token}'.encode()).decode()
+        auth = ('read -r t && export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 '
+                'GIT_CONFIG_KEY_0=http.https://github.com/.extraheader '
+                'GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic $t" && ')
+        return self.git(spec, auth + command, input=header + '\n').split()
+
+    def projects(self, now):
+        """Ofrece integrar lo que propone el agente o desplegar lo ya integrado."""
+        errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
+        cts = dict(self.node.eligible())
+        for name, spec in DEPLOY.items():
+            if spec['ct'] not in cts:
+                continue
+            try:
+                self.project(name, spec, now)
+            except errors as exc:
+                print(f'{name}: {exc}', file=sys.stderr, flush=True)
+
+    def project(self, name, spec, now):
+        pulls = self.hub('GET', f"/repos/{spec['repo']}/pulls?state=all&sort=created"
+                                '&direction=desc&per_page=30') if self.hub else []
+        ours = [p for p in pulls if p['head']['ref'].startswith('agente/')]
+        have, published = self.heads(spec)
+        changes = []
+        if have != published:
+            changes = [c for c in self.git(spec, f'git log --format=%s {have}..{published}')
+                       .split('\n') if c]     # vacío: el CT va por delante
+        waiting = [p for p in ours if p['state'] == 'open']
+        for pull in waiting + [p for p in ours[:1] if p not in waiting]:
+            self.track(name, pull, have == published, now)
+        self.note('codigo:' + name, len(changes), now,
+                  dict(tipo='codigo', repo=name, sin_desplegar=len(changes),
+                       url=f"https://github.com/{spec['repo']}/commits"))   # fija: una serie
+        if waiting:
+            pull = waiting[0]
+            sha = pull['head']['sha']
+            if self.due('pr-' + name, sha, now):
+                self.offer('desplegar', name, proposal(name, pull, spec.get('market')), now,
+                           'Integrar y desplegar', pull['html_url'], pull=pull['number'], sha=sha)
+                self.mark('pr-' + name, sha, now)
+            return
+        if self.due('codigo-' + name, published if changes else None, now):
+            self.offer('desplegar', name, undeployed(name, spec['ct'], changes, ours),
+                       now, 'Desplegar')
+            self.mark('codigo-' + name, published, now)
+
+    def track(self, name, pull, current, now):
+        url = pull['html_url']
+        state = 'pr' if pull['state'] == 'open' else \
+            'integrado' if pull.get('merged_at') else 'descartado'
+        before = self.state.get('tracked', {}).get(url, [None])[0]
+        if state == 'integrado' and (current or before == STEPS['desplegado']):
+            state = 'desplegado'
+        step = STEPS[state]
+        self.note(url, step, now, dict(tipo='ciclo', repo=name, url=url, paso=step,
+                                       titulo=pull.get('title', ''),
+                                       abierta=int(state == 'pr')))
+
+    def note(self, key, value, now, event):
+        """Se anota al cambiar y una vez al día, para que el panel no lo pierda."""
+        tracked = self.state.setdefault('tracked', {})
+        old = tracked.get(key)
+        if old and old[0] == value and now - old[2] < 86400:
+            return
+        since = old[1] if old and old[0] == value else int(now)
+        self.pushed += 1
+        self.push([dict(event, desde=since, hora=int(now))],
+                  int(now) * 10 ** 9 + 3000 + self.pushed)
+        tracked[key] = [value, since, int(now)]
+        self.save()
+
+    def started(self, spec):
+        """Espera hasta cinco minutos a que el contenedor quede sano."""
+        command = (f"docker inspect --format '{{{{.State.Status}}}} "
+                   f"{{{{if .State.Health}}}}{{{{.State.Health.Status}}}}{{{{end}}}}' "
+                   f"$(docker compose ps -q {spec['service']})")
+        state = ''
+        for _ in range(20):
+            self.sleep(15)
+            states = [x.strip() for x in self.git(spec, command).strip().split('\n')]
+            if all(x in ('running', 'running healthy') for x in states):
+                return []
+            state = ', '.join(states)
+        return [f'el contenedor queda «{state}»']
+
+    def deploy(self, offer, now):
+        name = offer['target']
+        spec, errors = DEPLOY[name], (RuntimeError, OSError, subprocess.TimeoutExpired)
+        ct, service = spec['ct'], spec['service']
+
+        def result(dot, text, state):
+            self.say(f'{dot} <b>{name}</b>\n{html.escape(text)}')
+            self.record(name, dot == '🟢', text, now)
+            if state == 'desplegado':
+                self.review_again(now)
+            url = f"https://github.com/{spec['repo']}/pull/{offer['pull']}" \
+                if offer.get('pull') else ''
+            try:
+                self.push([dict(tipo='propuesta', repo=name, estado=state, url=url,
+                                motivo='' if state == 'desplegado' else text, hora=int(now))],
+                          int(now) * 10 ** 9 + 2000)
+            except errors as exc:       # el aviso ya salió; el panel es secundario
+                print(f'panel: {exc}', file=sys.stderr, flush=True)
+
+        with self.lock():
+            if self.node.free_mb(ct) < spec['space']:
+                return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
+                                    f'CT {ct}. No se ha tocado.', 'fallo')
+            if self.git(spec, 'git status --porcelain --untracked-files=no').strip():
+                return result('🟠', f"Hay cambios hechos a mano en {spec['folder']}. No se ha "
+                                    'tocado.', 'fallo')
+            if offer.get('pull'):
+                path = f"/repos/{spec['repo']}/pulls/{offer['pull']}"
+                pull = self.hub('GET', path)
+                if not pull.get('merged'):
+                    if pull['state'] != 'open' or pull['head']['sha'] != offer['sha']:
+                        return result('🟠', 'La propuesta ha cambiado desde el aviso. No se ha '
+                                            'integrado nada.', 'fallo')
+                    self.hub('PUT', path + '/merge', {'sha': offer['sha']})
+            have, published = self.heads(spec)
+            if have == published:
+                return result('🟢', 'Ya estaba desplegado. No se ha tocado.', 'desplegado')
+            before = self.node.health(ct)
+            snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
+            self.node.snapshot(ct, snapshot)
+            build = f'docker compose build {service}'
+            up = f'docker compose up -d {service}'
+            try:
+                self.git(spec, 'git merge --ff-only @{u}')
+                self.git(spec, build, timeout=3600)
+            except errors as exc:
+                self.git(spec, f'git reset --hard {have}')
+                return result('🟠', f'No compila; {name} sigue como estaba. '
+                                    f'{str(exc)[-200:]}', 'fallo')
+            try:
+                self.git(spec, up, timeout=900)
+                reasons = self.started(spec) or self.central.worse(before, self.node.health(ct))
+            except errors as exc:
+                reasons = [str(exc)[-200:]]
+            if not reasons:
+                return result('🟢', f'Desplegado y en marcha. El snapshot {snapshot} se borra en '
+                                    '48 horas.', 'desplegado')
+            # Se vuelve al código anterior; restaurar el CT perdería lo guardado desde entonces.
+            self.state.setdefault('keep', []).append(snapshot)
+            try:
+                self.git(spec, f'git reset --hard {have}')
+                self.git(spec, build, timeout=3600)
+                self.git(spec, up, timeout=900)
+                missing = self.started(spec)
+            except errors as exc:
+                missing = [str(exc)[-200:]]
+            if missing:
+                return result('🔴', f"REVISAR A MANO: {'; '.join(missing)}. Snapshot guardado: "
+                                    f'{snapshot}.', 'fallo')
+            return result('🟠', f"Ha vuelto la versión anterior: {'; '.join(reasons)}. Snapshot "
+                                f'guardado: {snapshot}.', 'fallo')
+
+    def forward(self, ct, now, name, key):
+        """Envía un fichero de sucesos si es nuevo. Devuelve lo enviado."""
+        try:
+            events = json.loads(self.node.run(ct, 'cat', '/var/lib/agente/' + name))
+            made = max(event['hora'] for event in events)
+        except (RuntimeError, ValueError, KeyError, TypeError):
+            return []                   # aún no ha hecho nada
+        if made <= self.state.get(key, 0):
+            return []
+        start = int(now) * 10 ** 9 + (1000 if key == 'proposed' else 0)
+        self.push(events, start)
+        self.state[key] = made          # solo si llegó: si falla, se reintenta
+        self.save()
+        return events
+
+    # --- Pulsaciones --------------------------------------------------------
+
+    def poll(self, now):
+        updates = self.post('getUpdates', {'offset': self.state.get('offset', 0), 'timeout': 50,
+                                           'allowed_updates': ['callback_query']})
+        for update in updates:
+            # Se guarda antes de actuar: un reinicio no repite la orden.
+            self.state['offset'] = update['update_id'] + 1
+            self.save()
+            if 'callback_query' in update:
+                self.pressed(update['callback_query'], now)
+
+    def pressed(self, query, now):
+        message = query.get('message', {})
+        if query.get('from', {}).get('id') != self.user \
+                or message.get('chat', {}).get('id') != self.user:
+            return
+        # Una pulsación que esperó a que acabara otra ya no admite respuesta (HTTP 400),
+        # pero sigue valiendo.
+        with contextlib.suppress(OSError):
+            self.post('answerCallbackQuery', {'callback_query_id': query['id']})
+        action, _, ident = query.get('data', '').partition(':')
+        offer = self.state.get('offers', {}).get(ident)
+        where = message.get('message_id')
+        if not offer or now - offer['made'] > VALID:
+            self.edit(where, 'Este botón ya no vale. Si sigue pendiente, se volverá a avisar.')
+            return
+        if action == 'x':
+            del self.state['offers'][ident]
+            self.save()
+            self.edit(where, offer['text'] + '\n\nCancelado.')
+        elif action == 'a':
+            offer['confirm'] = True
+            self.save()
+            self.edit(where, offer['text'] + '\n\n⚠️ ' + self.warning(offer) + '\n<b>Confirma.</b>',
+                      keyboard(('Confirmar', 'c:' + ident), ('Cancelar', 'x:' + ident)))
+        elif action == 'c' and offer['confirm']:
+            del self.state['offers'][ident]     # de un solo uso, antes de ejecutar
+            self.save()
+            self.edit(where, offer['text'] + '\n\n⏳ En marcha…')
+            self.said = []
+            self.execute(offer, now)
+            # El primer mensaje es el resultado; la tarjeta deja de decir «En marcha».
+            good = bool(self.said) and self.said[0].startswith('🟢')
+            end = '✅ Terminado.' if good else '⚠️ Terminado con problemas: mira el resultado.'
+            self.edit(where, offer['text'] + '\n\n' + end)
+
+    def warning(self, offer):
+        if offer['kind'] == 'desplegar':
+            spec = DEPLOY.get(offer['target'], {})
+            merge = 'Se integra la propuesta, se' if offer.get('pull') else 'Se'
+            text = f'{merge} hace un snapshot y se reconstruye con Docker. La web se corta un momento.'
+            if spec.get('market'):
+                text += ' Comprueba que el mercado esté cerrado.'
+        elif offer['kind'] == 'app':
+            text = APPS.get(offer['target'], {}).get('warning', '')
+        else:
+            text = 'Se hace un snapshot antes y puede reiniciar el equipo.'
+            if market(offer['target']):
+                text += ' Comprueba que el mercado esté cerrado.'
+        return text
+
+    def execute(self, offer, now):
+        try:
+            cts = dict(self.node.eligible())
+            if offer['kind'] == 'desplegar' and offer['target'] in DEPLOY \
+                    and DEPLOY[offer['target']]['ct'] in cts:
+                self.deploy(offer, now)
+            elif offer['kind'] == 'parches' and offer['target'] in cts:
+                self.patch(offer['target'], cts[offer['target']])
+            elif offer['kind'] == 'app' and offer['target'] in APPS \
+                    and APPS[offer['target']]['ct'] in cts:
+                self.update(offer['target'], now)
+            else:
+                self.say('No se ha hecho nada: ese equipo no está disponible.')
+        except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
+            self.say('🔴 <b>Ha fallado</b>\n' + html.escape(str(exc)[-300:])
+                     + '\nRevisa el equipo.')
+
+    def patch(self, ct, machine):
+        with self.lock():
+            done = self.central.patch(self.node, ct)
+            state = (self.node.patch_status(ct) or {}).get('estado', '')
+            if not done:
+                state = 'No había nada que instalar, o esos mismos parches ya fallaron antes.'
+            dot = '🟢' if state.startswith('Actualizado') else '🔴'
+            self.say(f'{dot} <b>Parches · {html.escape(machine)}</b>\n{html.escape(state)}')
+            self.record(f'Parches · {machine}', dot == '🟢', state, time.time())
+            if done:     # después de avisar: si el análisis falla, el resultado ya llegó
+                self.central.analyze(self.node, ct)
+
+    def active(self, spec):
+        stopped = []
+        for service in spec['services']:
+            state = self.node.run(spec['ct'], 'sh', '-c', f'systemctl is-active {service} || true')
+            if state.strip() != 'active':
+                stopped.append(f'el servicio {service} no está activo')
+        return stopped
+
+    def update(self, name, now):
+        spec, errors = APPS[name], (RuntimeError, subprocess.TimeoutExpired)
+        ct, title = spec['ct'], spec['title']
+
+        def result(dot, text):
+            self.say(f'{dot} <b>{title}</b>\n{html.escape(text)}')
+            self.record(title, dot == '🟢', text, now)
+
+        with self.lock():
+            if self.node.free_mb(ct) < spec['space']:
+                return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
+                                    f'CT {ct}. No se ha tocado.')
+            before, old = self.node.health(ct), self.installed(name)
+            snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
+            self.node.snapshot(ct, snapshot)
+            try:
+                self.node.run(ct, 'sh', '-c', spec['update'], timeout=3 * 3600)
+                self.sleep(60)      # que vuelvan a arrancar
+                reasons = self.central.worse(before, self.node.health(ct)) + self.active(spec)
+                new = self.installed(name)
+                if not new or not newer(new, old or '0'):
+                    reasons.append(f'la versión sigue en {old}')
+            except errors as exc:
+                reasons = [str(exc)[-200:]]
+            if not reasons:
+                return result('🟢', f'Actualizado de {old} a {new}. El snapshot {snapshot} se '
+                                    'borra en 48 horas.')
+            try:
+                self.node.rollback(ct, snapshot)
+                self.sleep(60)
+                missing = self.central.worse(before, self.node.health(ct))
+            except errors as exc:
+                missing = [str(exc)[-200:]]
+            if missing:
+                self.state.setdefault('keep', []).append(snapshot)
+                return result('🔴', f"REVISAR A MANO: {'; '.join(missing)}. Se conserva el "
+                                    f'snapshot {snapshot}.')
+            self.node.pct('delsnapshot', str(ct), snapshot)
+            return result('🟠', 'Deshecho, todo como antes: ' + '; '.join(reasons))
+
+
+# --- Instalación y servicio ---------------------------------------------
+
+def load_central():
+    here = Path(__file__).resolve().parent
+    path = next((p for p in (here / 'analisis-central.py', here / 'inventory/analisis-central.py')
+                 if p.is_file()), None)
+    if not path:
+        raise SystemExit('Falta analisis-central.py junto a este script.')
+    spec = importlib.util.spec_from_file_location('central', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def bot(token):
+    def post(method, body):
+        request = urllib.request.Request(f'https://api.telegram.org/bot{token}/{method}',
+                                         json.dumps(body).encode(),
+                                         {'Content-Type': 'application/json'})
+        with urllib.request.urlopen(request, timeout=65) as response:
+            return json.load(response)['result']
+    return post
+
+
+def write_private(path, data):
+    temporary = path.with_suffix('.tmp')
+    with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w',
+              encoding='utf-8') as out:
+        json.dump(data, out, ensure_ascii=False)
+    temporary.replace(path)
+
+
+def unit(script):
+    return ('[Unit]\nDescription=Actualizar desde Telegram\nAfter=network-online.target\n'
+            f'Wants=network-online.target\n\n[Service]\nExecStart=/usr/bin/python3 {script} servicio\n'
+            'Restart=always\nRestartSec=30\n\n[Install]\nWantedBy=multi-user.target\n')
+
+
+def github_api(token):
+    def call(method, path, body=None):
+        request = urllib.request.Request(
+            'https://api.github.com' + path, None if body is None else json.dumps(body).encode(),
+            {'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
+             'User-Agent': 'monitoring'}, method=method)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    return call
+
+
+def share_token(node, token):
+    """El CT de agentes usa el mismo: por la entrada, sin pasar por la línea de órdenes."""
+    ct = next((ct for ct, name in node.eligible() if name == AGENTS), None)
+    if ct is None:
+        return False
+    node.run(ct, 'sh', '-c', 'cat > /etc/agente/token && cat /etc/agente/token '
+                             '> /etc/agente/escritura', input=token)
+    return True
+
+
+def add_github():
+    if not CONFIG.exists():
+        raise SystemExit('Primero: aprobaciones.py instalar')
+    print('Token de GitHub de tus repositorios, con «Contents» y «Pull requests» de escritura.\n'
+          'Sirve el mismo que usa el agente.')
+    token = getpass.getpass('Token (no se muestra) > ').strip()
+    call = github_api(token)
+    for name, spec in DEPLOY.items():
+        try:
+            call('GET', f"/repos/{spec['repo']}/pulls?per_page=1")
+            print(f'{name}: acceso correcto')
+        except OSError as exc:
+            raise SystemExit(f'{name}: GitHub responde {exc}. No se modifica nada.') from None
+    write_private(CONFIG, dict(json.loads(CONFIG.read_text(encoding='utf-8')), github=token))
+    shared = share_token(load_central().Node(), token)
+    print('El agente usa ahora el mismo token.' if shared
+          else 'AVISO: no encuentro el CT de agentes; su token no se ha cambiado.')
+    subprocess.run(['systemctl', 'restart', 'aprobaciones.service'], check=True)
+    print('Guardado. Las propuestas llegarán con el botón «Integrar y desplegar».')
+
+
+def install():
+    print('Vale el bot de los avisos: su token está en @BotFather, /mybots, API Token.\n'
+          'Antes de seguir, abre su chat y escribe /start.')
+    token = getpass.getpass('Token del bot (no se muestra) > ').strip()
+    if not re.fullmatch(r'\d+:[\w-]+', token):
+        raise SystemExit('Token con formato incorrecto. No se modifica nada.')
+    post = bot(token)
+    try:
+        print('Bot verificado: @' + post('getMe', {})['username'])
+        for row in post('getUpdates', {'limit': 30}):
+            sender = row.get('message', {}).get('from', {})
+            if sender:
+                print('  Usuario encontrado:', sender['id'], sender.get('first_name', ''))
+    except OSError:
+        raise SystemExit('Telegram no respondió. Comprueba el token y la conexión.') from None
+    user = input('Tu ID numérico (el único que podrá pulsar) > ').strip()
+    if not user.isdigit():
+        raise SystemExit('ID incorrecto. No se modifica nada.')
+    load_central()
+    kept = json.loads(CONFIG.read_text(encoding='utf-8')) if CONFIG.exists() else {}
+    write_private(CONFIG, dict(kept, token=token, user=int(user)))
+    UNIT.write_text(unit(Path(__file__).resolve().as_posix()), encoding='utf-8')
+    subprocess.run(['systemctl', 'daemon-reload'], check=True)
+    subprocess.run(['systemctl', 'enable', 'aprobaciones.service'], check=True)
+    # «restart» y no «--now»: al reinstalar hay que leer la configuración nueva.
+    subprocess.run(['systemctl', 'restart', 'aprobaciones.service'], check=True)
+    print('Instalado. En unos minutos llegará lo pendiente, con sus botones.')
+
+
+def revert():
+    subprocess.run(['systemctl', 'disable', '--now', 'aprobaciones.service'], check=False)
+    for path in (UNIT, CONFIG, STATE):
+        path.unlink(missing_ok=True)
+    subprocess.run(['systemctl', 'daemon-reload'], check=True)
+    print('Desinstalado.')
+
+
+def report():
+    """Solo lee: ni instala, ni refresca listas, ni envía nada."""
+    central = load_central()
+    node = central.Node()
+    service = Service(central, node, None, 0, {})
+    cts = dict(node.eligible())
+    for ct, machine in cts.items():
+        try:
+            count = len(central.security_updates(node.simulation(ct)))
+            print(f'CT {ct} · {machine}: {count} parches de seguridad pendientes')
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            print(f'CT {ct} · {machine}: ERROR {exc}')
+    for name, spec in APPS.items():
+        have = published = None
+        with contextlib.suppress(RuntimeError, subprocess.TimeoutExpired):
+            have = service.installed(name) if spec['ct'] in cts else None
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            published = github(name)
+        print(f"{spec['title']}: instalada {have or 'NO SE PUEDE LEER'}, "
+              f"publicada {published or 'sin respuesta de GitHub'}")
+
+
+def serve():
+    config = json.loads(CONFIG.read_text(encoding='utf-8'))
+    central = load_central()
+    STATE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    state = json.loads(STATE.read_text(encoding='utf-8')) if STATE.exists() else {}
+    service = Service(central, central.Node(), bot(config['token']), config['user'], state,
+                      save=lambda: write_private(STATE, state),
+                      hub=github_api(config['github']) if config.get('github') else None,
+                      token=config.get('github', ''))
+    relayed = 0
+    while True:
+        try:
+            now = time.time()
+            if now - relayed >= RELAY_EVERY:
+                relayed = now
+                service.relay(now)
+                service.projects(now)
+                service.closing(now)
+            if now - state.get('scanned', 0) >= SCAN_EVERY:
+                service.scan(now)
+            service.poll(time.time())
+        except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+            print('Ciclo incompleto:', type(exc).__name__, getattr(exc, 'code', ''),
+                  file=sys.stderr, flush=True)
+            time.sleep(20)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('accion', choices=('instalar', 'github', 'estado', 'revertir',
+                                           'servicio'))
+    action = parser.parse_args().accion
+    {'instalar': install, 'github': add_github, 'estado': report, 'revertir': revert, 'servicio': serve}[action]()
+
+
+if __name__ == '__main__':
+    main()

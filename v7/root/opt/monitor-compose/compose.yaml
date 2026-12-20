@@ -1,0 +1,77 @@
+name: infra-monitor
+x-common: &common
+  restart: unless-stopped
+  environment:
+    no_proxy: "*"
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+services:
+  front:
+    <<: *common
+    image: nginx:1.28-alpine
+    ports:
+      - "${BIND_IP:?Ejecuta el instalador}:${WEB_PORT:-443}:443"
+      - "${BIND_IP:?Ejecuta el instalador}:${REPORT_PORT:-9443}:9443"
+    volumes:
+      - ./front.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./runtime/tls:/etc/infra:ro
+  grafana:
+    <<: *common
+    image: grafana/grafana:12.4.3
+    environment:
+      GF_SERVER_ROOT_URL: https://${BIND_IP}/
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/infra/admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_DEFAULT_LANGUAGE: es-ES
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - grafana:/var/lib/grafana
+      - ./runtime/admin:/run/infra/admin:ro
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboards:/opt/infra/dashboards:ro
+  collector:
+    <<: *common
+    build: ./app
+    command: ["python","collector.py"]
+    user: "${APP_UID:-10001}:10001"
+    volumes:
+      - ./runtime/collector:/etc/infra:ro
+      - ./runtime/inventory:/var/lib/infra
+  prometheus:
+    <<: *common
+    image: prom/prometheus:v3.5.1
+    command: ["--config.file=/etc/infra/prometheus.yml","--storage.tsdb.path=/prometheus","--storage.tsdb.retention.time=30d"]
+    volumes:
+      - prometheus:/prometheus
+      - ./conf:/etc/infra:ro
+      - ./runtime/inventory:/var/lib/infra:ro
+  loki:
+    <<: *common
+    image: grafana/loki:3.6.7
+    command: ["-config.file=/etc/infra/loki.yml"]
+    volumes:
+      - loki:/loki
+      - ./conf:/etc/infra:ro
+  blackbox:
+    <<: *common
+    image: prom/blackbox-exporter:v0.27.0
+    command: ["--config.file=/etc/infra/blackbox.yml"]
+    volumes:
+      - ./conf:/etc/infra:ro
+  alertmanager:
+    <<: *common
+    image: prom/alertmanager:v0.28.1
+    command: ["--config.file=/etc/infra/alert.yml","--storage.path=/alertmanager","--cluster.listen-address="]
+    volumes:
+      - alerts:/alertmanager
+      - ./runtime/alerts:/etc/infra:ro
+volumes:
+  grafana:
+  prometheus:
+  loki:
+  alerts:

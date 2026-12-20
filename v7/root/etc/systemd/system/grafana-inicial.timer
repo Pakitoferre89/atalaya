@@ -1,0 +1,7 @@
+[Unit]
+Description=Primer arranque de Grafana
+[Timer]
+OnBootSec=20s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

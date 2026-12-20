@@ -1,0 +1,10 @@
+groups:
+- name: npm
+  interval: 1m
+  rules:
+    - alert: ErroresWeb
+      expr: sum by (web) (count_over_time({job="npm"} | json | estado >= 500 | __error__="" [5m])) >= 10
+    - alert: AccesosDenegados
+      expr: max by (web) (sum by (web,ip) (count_over_time({job="npm"} | json | estado=~"401|403" | __error__="" [5m]))) >= 20
+    - alert: PicoDePeticiones
+      expr: max by (web) (sum by (web,ip) (count_over_time({job="npm"} | json | __error__="" [1m]))) >= 300
