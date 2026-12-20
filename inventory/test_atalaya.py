@@ -115,6 +115,18 @@ class Adopting(Base):
         self.assertFalse((self.folder / 'config.json').exists())
 
 
+class Protected(Base):
+    """Lo que hoy no se parchea solo no puede empezar a parchearse al adoptar."""
+
+    def test_the_exceptions_of_the_installed_analysis_are_kept(self):
+        (self.folder / 'aprobaciones.py').write_text(INSTALLED, encoding='utf-8')
+        (self.folder / 'analisis-central.py').write_text('NEVER_PATCH = {103, 108}\n',
+                                                        encoding='utf-8')
+        app = self.app('205', '', '0', True)
+        app.adopt(self.folder / 'aprobaciones.py')
+        self.assertEqual(self.config()['no_parchear'], [102, 103, 108])
+
+
 class Detecting(Base):
     def test_the_cloudflare_piece_is_found_by_its_own_backup(self):
         app = self.app('205', '', '0', True)

@@ -123,6 +123,18 @@ def read_installed(path):
     return apps, projects, shorten
 
 
+def read_protected(path):
+    """Los CT que el análisis instalado nunca parchea solo."""
+    if Path(path).is_file():
+        for node in ast.parse(Path(path).read_text(encoding='utf-8')).body:
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', '') == 'NEVER_PATCH':
+                try:
+                    return set(ast.literal_eval(node.value))
+                except ValueError:       # ya sale de la configuración
+                    break
+    return set(ajustes.load()['no_parchear'])
+
+
 class Atalaya:
     def __init__(self, host=run, screen=None):
         self.host, self.screen = host, screen or Screen()
@@ -355,7 +367,8 @@ class Atalaya:
         values = dict(
             monitoring_ct=monitoring, monitoring_ip=address, agentes_ct=agents,
             apps=apps, despliegues=projects, acortar=shorten, piezas=pieces,
-            no_parchear=sorted({spec['ct'] for spec in projects.values() if spec.get('market')}))
+            no_parchear=sorted(read_protected(Path(installed).with_name('analisis-central.py'))
+                               | {spec['ct'] for spec in projects.values() if spec.get('market')}))
         if agents:
             values['agentes_nombre'] = self.containers()[agents][1]
         text = json.dumps(values, ensure_ascii=False, indent=1)
