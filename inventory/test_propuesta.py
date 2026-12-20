@@ -591,18 +591,12 @@ class Refused(unittest.TestCase):
 
 
 class Installing(unittest.TestCase):
-    def test_the_model_already_configured_is_kept_without_asking_the_server(self):
-        self.assertEqual(p.pick_model('mio', lambda: self.fail('no hacía falta')), 'mio')
-
-    def test_without_one_the_combination_of_omniroute_is_used(self):
-        listing = {'data': [{'id': 'nvidia/x', 'owned_by': 'nvidia'},
-                            {'id': 'agente', 'owned_by': 'combo'}]}
-        self.assertEqual(p.pick_model('', lambda: listing), 'agente')
-        self.assertEqual(p.pick_model('', lambda: {'data': listing['data'][:1]}), 'nvidia/x')
-
-    def test_a_server_without_models_stops_the_installation(self):
-        with self.assertRaises(SystemExit):
-            p.pick_model('', lambda: {'data': []})
+    def test_the_model_is_left_to_omniroute(self):
+        """Solo hacen falta dirección y clave: «auto» deja que OmniRoute elija."""
+        self.assertEqual(p.MODEL, 'auto')
+        source = Path(p.__file__).read_text(encoding='utf-8')
+        self.assertIn('ia=dict(url=url, model=MODEL)', source)
+        self.assertNotIn('/v1/models', source)
 
     def test_it_proposes_every_day_after_the_review(self):
         units = p.units('/opt/agente/propuesta.py')

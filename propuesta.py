@@ -34,6 +34,7 @@ TOKEN = Path('/etc/agente/escritura')
 KEY = Path('/etc/agente/ia')
 RESULT = Path('/var/lib/agente/propuestas.json')
 MAJORS = Path('/etc/agente/mayores.json')
+MODEL = 'auto'          # OmniRoute decide cuál usar según su configuración
 TURNS = 40
 MANIFESTS = ('package.json', 'package-lock.json')
 SOURCE = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.css', '.html', '.py')
@@ -849,29 +850,6 @@ def secret(path, value):
         out.write(value)
 
 
-def pick_model(current, models):
-    """El que ya estuviera; si no, la combinación de OmniRoute. Nunca se pregunta."""
-    if current:
-        return current
-    listed = models().get('data', [])
-    chosen = [m for m in listed if m.get('owned_by') == 'combo'] or listed
-    if not chosen:
-        raise SystemExit('OmniRoute no ofrece ningún modelo. No se modifica nada.')
-    return chosen[0]['id']
-
-
-def list_models(url, key):
-    def models():
-        request = urllib.request.Request(url.rstrip('/') + '/v1/models',
-                                         headers={'authorization': 'Bearer ' + key})
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                return json.load(response)
-        except (OSError, ValueError) as exc:
-            raise SystemExit(f'OmniRoute no contesta a /v1/models: {exc}') from None
-    return models
-
-
 def install():
     missing = [x for x in ('git', 'npm', 'node', 'pkill') if not shutil.which(x)]
     if missing:
@@ -887,9 +865,6 @@ def install():
     key = getpass.getpass('Clave de OmniRoute (no se muestra) > ').strip()
     if not all((repos, token, url, key)):
         raise SystemExit('Faltan datos. No se modifica nada.')
-    model = pick_model(agente.merged(agente.CONFIG).get('ia', {}).get('model'),
-                       list_models(url, key))
-    print('Modelo:', model)
     if subprocess.run(['id', USER], capture_output=True).returncode:
         subprocess.run(['useradd', '--system', '--user-group', '--no-create-home', USER],
                        check=True)
@@ -900,7 +875,7 @@ def install():
         source = Path(__file__).with_name(name)
         if source.resolve() != (agente.HOME / name).resolve():
             shutil.copyfile(source, agente.HOME / name)
-    config = agente.merged(agente.CONFIG, proponer=repos, ia=dict(url=url, model=model))
+    config = agente.merged(agente.CONFIG, proponer=repos, ia=dict(url=url, model=MODEL))
     agente.CONFIG.parent.mkdir(parents=True, exist_ok=True)
     agente.CONFIG.write_text(json.dumps(config), encoding='utf-8')
     secret(TOKEN, token)
