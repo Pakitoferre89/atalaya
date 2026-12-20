@@ -34,7 +34,6 @@ TOKEN = Path('/etc/agente/escritura')
 KEY = Path('/etc/agente/ia')
 RESULT = Path('/var/lib/agente/propuestas.json')
 MAJORS = Path('/etc/agente/mayores.json')
-MODEL = 'auto'          # OmniRoute decide cuál usar según su configuración
 TURNS = 40
 MANIFESTS = ('package.json', 'package-lock.json')
 SOURCE = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.css', '.html', '.py')
@@ -283,8 +282,9 @@ def fix(io, folder, failures, before=None, change='', check=None):
     return written, ''
 
 
-def request_body(model, messages, tools):
-    body = dict(model=model, max_tokens=8000, messages=messages)
+def request_body(messages, tools):
+    # Sin «model»: OmniRoute usa el que tenga puesto.
+    body = dict(max_tokens=8000, messages=messages)
     if tools:       # sin herramientas, pedirle «terminar» hace que las escriba como texto
         body.update(tools=tools, system=SYSTEM)
     return body
@@ -820,7 +820,7 @@ class Real:
 
     def model(self, messages, tools):
         self.calls += 1
-        body = request_body(self.ai['model'], messages, tools)
+        body = request_body(messages, tools)
         request = urllib.request.Request(
             self.ai['url'].rstrip('/') + '/v1/messages', data=json.dumps(body).encode(),
             headers={'content-type': 'application/json', 'anthropic-version': '2023-06-01',
@@ -875,7 +875,7 @@ def install():
         source = Path(__file__).with_name(name)
         if source.resolve() != (agente.HOME / name).resolve():
             shutil.copyfile(source, agente.HOME / name)
-    config = agente.merged(agente.CONFIG, proponer=repos, ia=dict(url=url, model=MODEL))
+    config = agente.merged(agente.CONFIG, proponer=repos, ia=dict(url=url))
     agente.CONFIG.parent.mkdir(parents=True, exist_ok=True)
     agente.CONFIG.write_text(json.dumps(config), encoding='utf-8')
     secret(TOKEN, token)

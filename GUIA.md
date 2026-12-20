@@ -222,13 +222,13 @@ Cuando caduquen, en el menú: **Cambiar claves de una pieza**.
 ## 9. Servidor de IA (opcional)
 
 Los agentes necesitan un servidor compatible con la API de Anthropic (`/v1/messages`)
-que admita el modelo `auto`, por ejemplo [OmniRoute](https://github.com/diegosouzapw/OmniRoute). Atalaya **no lo
+que use su propio modelo si la petición no nombra ninguno, como [OmniRoute](https://github.com/diegosouzapw/OmniRoute). Atalaya **no lo
 instala**. Ten a mano:
 
 - la dirección, p. ej. `http://<IP>:20128`
 - una clave de ese servidor
 
-No hay que elegir modelo: se envía `auto` y decide OmniRoute según su configuración. El contenedor
+Solo se piden la dirección y la clave: el modelo se configura en el servidor. El contenedor
 de agentes debe poder llegar a esa dirección.
 
 ### Instalar los agentes

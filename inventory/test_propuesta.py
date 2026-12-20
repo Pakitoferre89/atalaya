@@ -396,8 +396,8 @@ class Fixing(unittest.TestCase):
         self.assertNotIn('inicio de sesión', plain.body())
 
     def test_the_instructions_to_use_tools_go_only_with_tools(self):
-        self.assertNotIn('system', p.request_body('m', [], []))
-        self.assertIn('terminar', p.request_body('m', [], p.TOOLS)['system'])
+        self.assertNotIn('system', p.request_body([], []))
+        self.assertIn('terminar', p.request_body([], p.TOOLS)['system'])
 
 
 class Limits(unittest.TestCase):
@@ -591,11 +591,10 @@ class Refused(unittest.TestCase):
 
 
 class Installing(unittest.TestCase):
-    def test_the_model_is_left_to_omniroute(self):
-        """Solo hacen falta dirección y clave: «auto» deja que OmniRoute elija."""
-        self.assertEqual(p.MODEL, 'auto')
+    def test_no_model_is_named_so_omniroute_uses_its_own(self):
+        self.assertNotIn('model', p.request_body([], []))
         source = Path(p.__file__).read_text(encoding='utf-8')
-        self.assertIn('ia=dict(url=url, model=MODEL)', source)
+        self.assertIn('ia=dict(url=url)', source)
         self.assertNotIn('/v1/models', source)
 
     def test_it_proposes_every_day_after_the_review(self):
