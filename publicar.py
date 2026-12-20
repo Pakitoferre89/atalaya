@@ -11,7 +11,7 @@ from pathlib import Path
 INCLUDE = ('LICENSE', 'README.md', 'GUIA.md', '.gitignore', '.gitattributes', 'instalar.sh', 'atalaya.py', 'ajustes.py', 'publicar.py',
            'agente.py', 'propuesta.py', 'aprobaciones.py', 'telegram-elite.py', 'cloudflare-ip.py',
            'grafana-*.py', 'monitoring-71.py', 'inventory/analisis-central.py', 'upgrade/collector.py',
-           'inventory/config-pruebas.json', 'inventory/test_*.py', 'v7/root/**/*')
+           'inventory/config-pruebas.json', 'inventory/test_*.py', 'v7/root/**/*', 'ADRs/*.md')
 NEVER = {'v7/root/etc/machine-id'}
 OWNER = 'Pa' 'kitoferre89'          # la única mención: desde dónde se descarga
 ADDRESS = re.compile(r'(?<![\d.])(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+(?!/\d)(?![\d.])')
