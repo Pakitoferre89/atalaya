@@ -74,6 +74,10 @@ def answer(folder, npm, *args):
     return data
 
 
+# Abandonados: la corrección salió con otro nombre.
+SUCCESSORS = {'pypdf2': 'pypdf'}
+
+
 def fix(available):
     if available is False:
         return 'sin arreglo'
@@ -150,10 +154,12 @@ def review_python(folder, fetch=pypi_json):
             continue
         arreglo = ''
         if flaws_:
-            fixes = [[v for v in f.get('fixed_in', []) if parts(v) > parts(current)]
-                     for f in flaws_]
+            # Solo cuentan las versiones que este paquete llegó a publicar.
+            fixes = [[v for v in f.get('fixed_in', [])
+                      if parts(current) < parts(v) <= parts(latest)] for f in flaws_]
             if not all(fixes):
-                arreglo = 'sin arreglo'
+                successor = SUCCESSORS.get(name.lower())
+                arreglo = f'cambiar a {successor}' if successor else 'sin arreglo'
             elif all(any(jump(current, v) != 'mayor' for v in options) for options in fixes):
                 arreglo = 'sin salto mayor'
             else:

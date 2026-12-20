@@ -442,6 +442,12 @@ class Agents(Base):
             self.assertIn('Ver en GitHub', config, start)
             self.assertIn('${__value.raw}', config, start)
 
+    def test_the_table_says_which_package_to_move_to(self):
+        config = json.dumps(self.panel_named('Qué hacer primero')['fieldConfig'],
+                            ensure_ascii=False)
+        self.assertIn('Cambiar a pypdf', config)
+        self.assertIn('Sin versión corregida', config)
+
     def test_what_waits_for_you_comes_first(self):
         tables = [p for p in self.panels if p['type'] == 'table']
         self.assertTrue(tables[0]['title'].startswith('Te esperan'))

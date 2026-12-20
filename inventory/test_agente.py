@@ -210,6 +210,18 @@ class Python(unittest.TestCase):
         self.assertEqual([(e['estado'], e['pendientes'], e['altos'], e['mayores'])
                           for e in events if e['tipo'] == 'repaso'], [('ok', 1, 1, 1)])
 
+    def abandoned(self, name):
+        """PyPI da como corregida una versión que este paquete no publica: está en otro."""
+        answers = {f'{name}/json': dict(info=dict(version='3.0.1'), releases={}),
+                   f'{name}/3.0.1/json': dict(vulnerabilities=[dict(fixed_in=['3.9.0'])])}
+        return agent.review_python(self.folder(f'{name}==3.0.1\n'), answers.__getitem__)[0]
+
+    def test_a_fix_that_this_package_never_published_is_not_an_update(self):
+        self.assertEqual(self.abandoned('cualquiera')['arreglo'], 'sin arreglo')
+
+    def test_a_known_successor_is_named(self):
+        self.assertEqual(self.abandoned('PyPDF2')['arreglo'], 'cambiar a pypdf')
+
     def test_unpinned_requirements_are_said(self):
         source = self.folder('flask\nrequests\n')
         events = agent.report(['yo/quiniela'], lambda repo, target: shutil.copytree(

@@ -1069,7 +1069,8 @@ SEVERITIES = dict(zip(('crítica', 'alta', 'media', 'baja'),
                        ('Baja', 'blue'))))
 ACTIONS = {'sin salto mayor': ('Actualizar', 'green'),
            'con salto mayor': ('Revisar antes', 'orange'),
-           'sin arreglo': ('Sin arreglo', 'text')}
+           'sin arreglo': ('Sin versión corregida', 'text'),
+           'cambiar a pypdf': ('Cambiar a pypdf', 'orange')}
 
 
 def latest(field):
@@ -1385,7 +1386,7 @@ def agents_dashboard():
          'ultima': 'Última publicada', 'arreglo': 'Qué hacer'},
         ['orden', 'severidad', 'proyecto', 'parte', 'nombre', 'actual', 'ultima', 'arreglo'],
         [wide('Severidad', 120, cell=badge(), mappings=values(**SEVERITIES)),
-         wide('Proyecto', 130), wide('Parte', 130),
+         wide('Proyecto', 130), wide('Parte', 300),
          column('Instalada', thresholds=steps((None, GREY)), cell={'type': 'color-text'}),
          wide('Qué hacer', 180, cell={'type': 'color-text'}, mappings=values(**ACTIONS))],
         rank='orden')
@@ -1404,7 +1405,7 @@ def agents_dashboard():
         {'proyecto': 'Proyecto', 'parte': 'Parte', 'nombre': 'Dependencia', 'actual': 'Instalada',
          'compatible': 'Compatible', 'ultima': 'Última publicada', 'salto': 'Salto'},
         ['proyecto', 'parte', 'nombre', 'actual', 'compatible', 'ultima', 'salto'],
-        [wide('Proyecto', 130), wide('Parte', 130),
+        [wide('Proyecto', 130), wide('Parte', 300),
          column('Salto', cell=badge(), width=110, mappings=values(
              mayor=('Mayor', 'purple'), menor=('Menor', 'blue'), parche=('Parche', 'green')))],
         ('Proyecto', False))
