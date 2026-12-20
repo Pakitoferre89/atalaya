@@ -41,7 +41,7 @@ def signals(state,now,rows,denied):
     for host,n in current.items():
         past=[v.get(host,0) for k,v in hist.items() if int(k)<minute]
         med=statistics.median(past) if past else 0
-        if n>=300 or (len(past)>=15 and n>=60 and n>=4*max(med,1)):
+        if n>=300 or (len(past)>=15 and n>=150 and n>=4*max(med,1)):
             events['pico:'+host]=dict(tipo='Pico de tráfico',web=host,cantidad=n,mediana=med,ventana='1 min')
         if errors[host]>=10 and errors[host]>=n*.1:
             events['fallos:'+host]=dict(tipo='Errores 5xx',web=host,cantidad=errors[host],ventana='1 min')
