@@ -290,6 +290,10 @@ Antes de desplegar se hace un snapshot. Al reconstruir se descarga la imagen bas
 (`--pull`); si algo no arranca, vuelven el código y las imágenes de antes. Las imágenes de bases
 de datos no se tocan.
 
+Si un fallo grave no se arregla subiendo la versión, la IA lee el código y dice si te afecta, no
+lo parece o no se puede saber. Es una opinión: el fallo sigue contando. Si el paquete está
+abandonado y conocemos su sucesor, propone el cambio y te dice qué probar.
+
 Al añadir un proyecto puedes dar una dirección vista desde su contenedor, por ejemplo
 `http://127.0.0.1:8080/`. Después de desplegar se piden esa página y sus ficheros; si no
 responden y antes sí lo hacían, se vuelve a la versión anterior. No detecta una pantalla que

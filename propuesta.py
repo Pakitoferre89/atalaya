@@ -683,6 +683,76 @@ def update_python(io, clean, folder, failed=None):
                 fixed=fixed, left=left, unfixed=unfixed)
 
 
+def renamed(folder, old, new):
+    """Los «import» y los usos «paquete.» pasan al sucesor. Devuelve los ficheros tocados."""
+    written = {}
+    for path in sorted(folder.rglob('*.py')):
+        relative = path.relative_to(folder).as_posix()
+        if not allowed(folder, relative):
+            continue
+        text = read(path)
+        changed = re.sub(rf'(?m)^(\s*(?:import|from)\s+){old}\b', rf'\g<1>{new}', text)
+        changed = re.sub(rf'\b{old}(?=\.)', new, changed)
+        if re.search(rf'(?m)^\s*(?:import|from)\b[^#\n]*\b{old}\b', changed):
+            raise RuntimeError(f'{relative} importa {old} de una forma que no sé reescribir')
+        if changed != text:
+            path.write_text(changed, encoding='utf-8', newline='\n')
+            written[relative] = changed
+    return written
+
+
+def swap_python(io, clean, folder, failed):
+    """Paquetes abandonados con fallos: se cambian por el sucesor de la lista, y solo por ese."""
+    relative = folder.relative_to(clean)
+    empty = dict(files={}, text='', fixed=[], left=[], unfixed=[])
+    files, changes, extra, unfixed, fixed = {}, [], [], [], []
+    for item in agente.review_python(folder, io.pypi, io.osv):
+        name = item['nombre']
+        successor = agente.SUCCESSORS.get(name.lower())
+        if not item['arreglo'].startswith('cambiar a') or not successor:
+            continue
+        latest = io.pypi(f'{successor}/json')['info']['version']
+        if failed.get(name) == latest:
+            continue
+        old = read(folder / 'requirements.txt')
+        pin = rf'(?mi)^([ \t]*){re.escape(name)}[ \t]*==[ \t]*[\w.+!-]+'
+        new = re.sub(pin, rf'\g<1>{successor}=={latest}', old)
+        try:
+            with Sandbox(clean) as work:
+                target = work / relative
+                before = io.pycheck(target)
+                (target / 'requirements.txt').write_text(new, encoding='utf-8', newline='\n')
+                written = renamed(target, name, successor)
+                failures = regressions(before, io.pycheck(target))
+                if failures and io.model:
+                    more, note = fix(io, target, failures, before, f'{name} por {successor}',
+                                     check=lambda: io.pycheck(target))
+                    written.update(more)
+                    extra.append(f'\n**La IA ha cambiado código, revísalo:** {note}')
+                    failures = regressions(before, io.pycheck(target))
+                if failures:
+                    step, output = next(iter(failures.items()))
+                    raise RuntimeError(f'Al cambiar falla {step}: {output.strip()[-250:]}')
+        except ERRORS as exc:
+            failed[name] = latest
+            unfixed.append(f'❌ {name} → {successor}: {str(exc)[:300]}')
+            continue
+        (folder / 'requirements.txt').write_text(new, encoding='utf-8', newline='\n')
+        for path, content in written.items():
+            (folder / path).write_text(content, encoding='utf-8', newline='\n')
+            files[(relative / path).as_posix()] = content
+        files[(relative / 'requirements.txt').as_posix()] = new
+        changes.append(f"{name} {item['actual']} → {successor} {latest}")
+        fixed.append(name)
+    if not files:
+        return dict(empty, unfixed=unfixed)
+    listed = '\n'.join(f'- {x}' for x in changes)
+    extra.insert(0, f'\n**Cambio de paquete**\n{listed}\n\nPrueba a mano lo que usa estos '
+                    f"ficheros: {', '.join(sorted(files))}.")
+    text = section(relative.as_posix(), 'cambio de paquete', [], [], changes, extra)
+    return dict(files=files, text=text, fixed=fixed, left=[], unfixed=unfixed)
+
+
 def folders_of(clean):
     """Las carpetas de npm y las de Python, cada una con su forma de actualizarse."""
     node = agente.manifests(clean)
@@ -706,14 +776,21 @@ def propose(repo, io, now=None, send=True, failed=None):
             files, sections, problems, fixed, left, reasons = {}, [], [], [], [], []
             failed = {} if failed is None else failed
             title, prefix = 'Actualizar dependencias y fallos de seguridad', 'dependencias'
-            for majors in (False, True):
+            for stage in ('seguro', 'mayores', 'paquete'):
                 if files:
                     break
-                if majors:      # solo cuando lo seguro no propone nada: así no chocan
+                majors = stage == 'mayores'     # solo cuando lo anterior no propone nada
+                if majors:
                     title, prefix = 'Saltos de versión mayor', 'mayores'
+                elif stage == 'paquete':
+                    title, prefix = 'Cambio de paquete', 'paquete'
                 for folder, python in folders_of(clean):
                     try:
-                        if python:
+                        if stage == 'paquete':
+                            if not python:
+                                continue
+                            done = swap_python(io, clean, folder, failed)
+                        elif python:
                             done = update_python(io, clean, folder, failed if majors else None)
                         elif majors:
                             done = npm_majors(io, clean, folder, failed)

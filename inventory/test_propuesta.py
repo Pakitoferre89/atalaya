@@ -25,6 +25,8 @@ def lock(versions, extra=None):
 class World:
     """Un repositorio, su npm, su GitHub y su modelo, todo de mentira."""
 
+    osv = staticmethod(lambda ident: {})
+
     def __init__(self, scripts=None, new=None, broken=(), pulls=(), model=None, vulns=None):
         self.vulns = vulns or {}
         self.scripts = scripts or {'typecheck': 't', 'test': 't', 'build:docker': 'b', 'build': 'b'}
@@ -674,6 +676,47 @@ class Impact(unittest.TestCase):
         world = ImpactWorld()
         world.model = None
         self.assertEqual(world.assess({}), [])
+
+
+class SwapWorld(ImpactWorld):
+    def __init__(self, bad=(), requirements='PyPDF2==3.0.1\nflask==2.0.0\n'):
+        super().__init__(code='import PyPDF2\n\nlector = PyPDF2.PdfReader\n')
+        self.requirements, self.bad, self.model = requirements, bad, None
+        old = self.pypi
+        extra = {'pypdf/json': {'info': {'version': '7.0'}, 'releases': {}},
+                 'flask/json': {'info': {'version': '2.0.0'}, 'releases': {}},
+                 'flask/2.0.0/json': {}}
+        self.pypi = lambda path: extra[path] if path in extra else old(path)
+
+
+class Swap(unittest.TestCase):
+    """Un paquete abandonado se cambia por su sucesor, nunca por otro."""
+
+    def test_the_requirement_and_the_imports_move_to_the_successor(self):
+        world = SwapWorld()
+        event = world.propose()
+        self.assertEqual(event['estado'], 'pr')
+        files = world.published['files']
+        self.assertEqual(files['requirements.txt'], 'pypdf==7.0\nflask==2.0.0\n')
+        self.assertEqual(files['app.py'], 'import pypdf\n\nlector = pypdf.PdfReader\n')
+        self.assertTrue(world.published['branch'].startswith('agente/paquete-'))
+        self.assertIn('Cambio de paquete', world.body())
+        self.assertIn('PyPDF2 3.0.1 → pypdf 7.0', world.body())
+        self.assertIn('app.py', world.body())
+
+    def test_if_it_does_not_start_nothing_is_proposed_and_it_is_remembered(self):
+        world = SwapWorld(bad=('pypdf==',))
+        failed = {}
+        event = p.propose('yo/app', world, now=NOW, failed=failed)
+        self.assertEqual(event['estado'], 'fallo')
+        self.assertEqual(failed, {'PyPDF2': '7.0'})
+        self.assertIsNone(world.published)
+
+    def test_an_import_that_cannot_be_rewritten_stops_the_swap(self):
+        world = SwapWorld()
+        world.code = 'import os, PyPDF2\n'
+        self.assertEqual(world.propose()['estado'], 'fallo')
+        self.assertIsNone(world.published)
 
 
 class Refused(unittest.TestCase):

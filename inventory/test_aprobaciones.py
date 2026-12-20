@@ -713,6 +713,11 @@ class Deploying(DeployBase):
         self.accept(self.card())
         self.assertEqual(' ; '.join(self.node.orders()).count('compose build'), 2)
 
+    def test_a_package_swap_is_flagged_on_the_card(self):
+        card = app.proposal('tienda', dict(number=7, title='Cambio de paquete',
+                                           body='**Cambio de paquete**\n- a → b'), False)
+        self.assertIn('Cambia un paquete por otro', card)
+
     def test_local_changes_stop_everything(self):
         data = self.card()
         self.node.dirty = ' M docker-compose.yml\n'

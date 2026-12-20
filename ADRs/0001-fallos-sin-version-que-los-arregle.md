@@ -1,6 +1,6 @@
 # ADR 0001 · Fallos que no se arreglan subiendo la versión
 
-- **Estado:** aceptada. Fase 1 hecha; fases 2 y 3 pendientes
+- **Estado:** aceptada e implementada; falta estrenarla en real
 - **Fecha:** 2026-12-20
 
 ## Contexto
@@ -25,7 +25,8 @@ identificador del fallo. Si OSV no contesta o no la da, se mantiene «alta».
 
 ### 2. «¿Me afecta?»
 
-Para los fallos críticos y altos que no se arreglen subiendo la versión:
+Para los fallos críticos y altos que no se arreglen subiendo la versión, y para todos los que
+obliguen a cambiar de paquete aunque sean menores (hacen falta para decidir la fase 3):
 
 - La IA lee la descripción del fallo y busca dónde se usa el paquete. Solo tiene herramientas de
   lectura: la descripción es texto de terceros y podría contener instrucciones.

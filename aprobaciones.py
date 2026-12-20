@@ -243,6 +243,8 @@ def proposal(name, pull, market):
         text += '\n\n<blockquote>' + '\n'.join(rows) + '</blockquote>'
     if 'Toca el inicio de sesión' in body:
         text += '\n⚠️ Prueba el inicio de sesión después de desplegar.'
+    if '**Cambio de paquete**' in body:
+        text += '\n⚠️ Cambia un paquete por otro: prueba lo que lo usa antes de darlo por bueno.'
     if market:
         text += '\n➜ Intégrala con el mercado cerrado.'
     return text
