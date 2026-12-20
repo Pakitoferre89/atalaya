@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -91,7 +92,7 @@ class Screen:
         return answer.strip()
 
     def yes(self, text):
-        return self._box('Atalaya', '--yesno', text, '18', '78')[0] == 0
+        return self._box('Atalaya', '--scrolltext', '--yesno', text, '18', '78')[0] == 0
 
     def show(self, text):
         self._box('Atalaya', '--scrolltext', '--msgbox', text, '20', '78')
@@ -149,6 +150,22 @@ def read_protected(path):
                 except ValueError:       # ya sale de la configuración
                     break
     return set(ajustes.load()['no_parchear'])
+
+
+def summary_of(values):
+    """Lo que se va a guardar, en pocas líneas: la ventana es pequeña."""
+    def listed(label, parts):
+        return textwrap.fill(', '.join(parts) or 'ninguno', 72, initial_indent=f'{label}: ',
+                             subsequent_indent='   ')
+
+    return '\n'.join((
+        f"Monitoring: CT {values['monitoring_ct']} ({values['monitoring_ip']})",
+        f"Agentes: {'CT %s' % values['agentes_ct'] if values['agentes_ct'] else 'no hay'}",
+        listed('Aplicaciones', [f'{name} {ct}' for name, ct in values['apps'].items()]),
+        listed('Proyectos', [f"{name} (CT {spec['ct']})"
+                             for name, spec in values['despliegues'].items()]),
+        listed('No se parchean solos', map(str, values['no_parchear'])),
+        listed('Piezas', values['piezas'])))
 
 
 class Atalaya:
@@ -456,8 +473,7 @@ class Atalaya:
                                | {spec['ct'] for spec in projects.values() if spec.get('market')}))
         if agents:
             values['agentes_nombre'] = self.containers()[agents][1]
-        text = json.dumps(values, ensure_ascii=False, indent=1)
-        if not self.screen.yes(f'Se escribirá en {ajustes.location()}:\n\n{text}\n\n¿Guardar?'):
+        if not self.screen.yes(summary_of(values) + '\n\n¿Guardar?'):
             return
         self.keep(**values)
 

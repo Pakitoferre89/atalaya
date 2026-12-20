@@ -148,6 +148,20 @@ class Guiding(Base):
         self.assertNotIn('debian-grafana', source)
 
 
+class Summary(Base):
+    def test_the_adoption_summary_fits_the_window(self):
+        (self.folder / 'aprobaciones.py').write_text(INSTALLED, encoding='utf-8')
+        app = self.app('205', '', '0', False)
+        shown = []
+        app.screen.yes = lambda text: shown.append(text) and False
+        app.adopt(self.folder / 'aprobaciones.py')
+        lines = shown[0].splitlines()
+        self.assertLessEqual(len(lines), 14)
+        self.assertTrue(all(len(line) <= 74 for line in lines), lines)
+        for part in ('205', '10.0.0.5', 'No se parchean solos', 'Proyectos'):
+            self.assertIn(part, shown[0])
+
+
 class Scanner(Base):
     def install(self, missing):
         atalaya.ajustes.save(dict(atalaya.ajustes.DEFAULTS))
