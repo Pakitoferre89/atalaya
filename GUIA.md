@@ -17,6 +17,10 @@ En los comandos, cambia lo que va entre `< >` por tu valor, sin los signos.
 - [10. Botones de desplegar](#10-botones-de-desplegar-opcional) (opcional)
 - [11. Si algo falla](#11-si-algo-falla)
 
+**No necesitas Cloudflare ni OPNsense.** Si no los usas, sáltate los apartados 5 y 6, no marques
+**Detalle de Cloudflare** y omite con **o** los pasos 08 y 09 de la consola (y el 05 si no tienes
+Nginx Proxy Manager). Sus paneles quedarán sin datos; el resto funciona igual.
+
 ## 1. Antes de empezar
 
 ### En el nodo Proxmox

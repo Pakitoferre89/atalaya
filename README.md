@@ -25,7 +25,8 @@ Según las piezas que marques:
 | Botones de actualizar y desplegar | el bot, un token de GitHub de escritura y proyectos con git y docker compose |
 | Agentes de dependencias | otro contenedor (16 GB, 4 GB, 2 núcleos), dos tokens de GitHub y un servidor de IA |
 
-OPNsense y Nginx Proxy Manager son opcionales y se conectan desde la consola de Monitoring.
+**Cloudflare, OPNsense y Nginx Proxy Manager no son obligatorios.** Sin ellos todo lo demás funciona
+igual; sus paneles quedan sin datos. Se pueden conectar más adelante.
 
 ## Instalación
 
