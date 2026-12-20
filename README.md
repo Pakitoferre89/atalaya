@@ -55,19 +55,13 @@ funciona igual; sus paneles quedan sin datos. Se pueden conectar más adelante.
 ## 🧭 Cómo funciona
 
 ```mermaid
-flowchart LR
-    subgraph PVE["Nodo Proxmox"]
-        M["CT Monitoring<br/>Grafana · Loki · Prometheus · Trivy"]
-        A["CT Agentes<br/>dependencias e IA"]
-        C["Tus contenedores<br/>y sus imágenes Docker"]
-    end
-    C -- métricas y registros --> M
-    M -- analiza y parchea --> C
-    A -- lee y propone --> G["GitHub"]
-    A -- resultados --> M
-    M -- avisos y botones --> T["Telegram"]
-    T -- pulsas --> D["Desplegar o actualizar<br/>con snapshot"]
-    G --> D
+flowchart TD
+    C["📦 Tus contenedores e imágenes"] -->|métricas, registros e inventario| M["📊 Monitoring<br/>Grafana · Trivy"]
+    G["🐙 Tus repositorios"] --> A["🤖 Agentes"]
+    M -->|parches de madrugada| C
+    M -->|avisos| T["📱 Telegram"]
+    A -->|propuesta| T
+    T -->|tú pulsas| D["🚀 Snapshot y despliegue"]
     D --> C
 ```
 
