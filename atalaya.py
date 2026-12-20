@@ -543,6 +543,10 @@ class Atalaya:
                         r'[\w.-]+( [\w.-]+)*', 'El servicio')
         space = int(valid(ask('Espacio libre necesario en MB', '3000'), r'\d+', 'El espacio'))
         spec = dict(ct=ct, repo=repo, folder=folder, service=service, space=space)
+        url = ask('Dirección para comprobar que la web responde, vista desde el CT '
+                  '(vacía: no comprobar)', '')
+        if url:
+            spec['url'] = valid(url, r'https?://[\w.:/-]+', 'La dirección')
         if self.screen.yes('¿Solo se puede tocar con el mercado cerrado?'):
             spec['market'] = True
         owner = self.inside(ct, 'stat', '-c', '%U', folder, capture=True, check=False).strip()

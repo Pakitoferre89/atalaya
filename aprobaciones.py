@@ -20,6 +20,7 @@ import secrets
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -576,6 +577,28 @@ class Service:
             state = ', '.join(states)
         return [f'el contenedor queda «{state}»']
 
+    def pages(self, spec, attempts=1):
+        """La página de «url» y sus propios ficheros js y css responden desde dentro del CT."""
+        url = spec['url']
+
+        def ask(target, *extra):
+            return self.node.run(spec['ct'], 'curl', '-fsS', '--max-time', '10', *extra, target)
+
+        for attempt in range(attempts):
+            if attempt:
+                self.sleep(10)
+            target = url
+            try:
+                page = ask(url)
+                for found in re.findall(r'(?:src|href)="([^"]+\.(?:js|css))"', page)[:6]:
+                    target = urllib.parse.urljoin(url, found)
+                    if urllib.parse.urlsplit(target).netloc == urllib.parse.urlsplit(url).netloc:
+                        ask(target, '-o', '/dev/null')
+                return []
+            except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                pass
+        return [f'{target} no responde']
+
     def deploy(self, offer, now):
         name = offer['target']
         spec, errors = DEPLOY[name], (RuntimeError, OSError, subprocess.TimeoutExpired)
@@ -619,6 +642,8 @@ class Service:
             if have == published:
                 return result('🟢', 'Ya estaba desplegado. No se ha tocado.', 'desplegado')
             before = self.node.health(ct)
+            # Solo se exige lo que ya respondía antes de tocar nada.
+            web = bool(spec.get('url')) and not self.pages(spec)
             snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
             self.node.snapshot(ct, snapshot)
             build = f'docker compose build {service}'
@@ -634,12 +659,15 @@ class Service:
                                     f'{str(exc)[-200:]}', 'fallo')
             try:
                 self.git(spec, up, timeout=900)
-                reasons = self.started(spec) or self.central.worse(before, self.node.health(ct))
+                reasons = self.started(spec) or (self.pages(spec, 3) if web else []) \
+                    or self.central.worse(before, self.node.health(ct))
             except errors as exc:
                 reasons = [str(exc)[-200:]]
             if not reasons:
+                unchecked = ' La dirección de comprobación ya no respondía antes: no se ha ' \
+                            'comprobado la web.' if spec.get('url') and not web else ''
                 return result('🟢', f'Desplegado y en marcha. El snapshot {snapshot} se borra en '
-                                    '48 horas.', 'desplegado')
+                                    f'48 horas.{unchecked}', 'desplegado')
             # Se vuelve al código anterior; restaurar el CT perdería lo guardado desde entonces.
             self.state.setdefault('keep', []).append(snapshot)
             try:
@@ -650,7 +678,7 @@ class Service:
                 else:
                     self.git(spec, build, timeout=3600)
                 self.git(spec, up, timeout=900)
-                missing = self.started(spec)
+                missing = self.started(spec) or (self.pages(spec, 3) if web else [])
             except errors as exc:
                 missing = [str(exc)[-200:]]
             if missing:

@@ -308,16 +308,21 @@ class Settings(Base):
         atalaya.ajustes.save(dict(atalaya.ajustes.DEFAULTS, piezas=['botones']))
 
     def test_a_project_to_deploy_is_added_from_the_menu(self):
-        app = self.app('usuario/tienda', '102', '/root/tienda', 'app', '3000', True)
+        app = self.app('usuario/tienda', '102', '/root/tienda', 'app', '3000', '', True)
         app.add_project()
         self.assertEqual(self.config()['despliegues']['tienda'], dict(
             ct=102, repo='usuario/tienda', folder='/root/tienda', service='app', space=3000,
             market=True))
         self.assertIn(['systemctl', 'try-restart', 'aprobaciones.service'], self.host.commands)
 
+    def test_the_address_to_check_is_kept(self):
+        self.app('usuario/q', '109', '/opt/q', 'q', '1500', 'http://127.0.0.1:8080/', False) \
+            .add_project()
+        self.assertEqual(self.config()['despliegues']['q']['url'], 'http://127.0.0.1:8080/')
+
     def test_a_folder_owned_by_someone_else_is_noticed(self):
         self.host.answers['stat -c %U'] = 'ana\n'
-        app = self.app('usuario/q', '109', '/home/ana/q', 'q', '1500', False)
+        app = self.app('usuario/q', '109', '/home/ana/q', 'q', '1500', '', False)
         app.add_project()
         self.assertTrue(self.config()['despliegues']['q']['foreign'])
 

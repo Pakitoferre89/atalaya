@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 os.environ['ATALAYA_CONFIG'] = str(Path(__file__).with_name('config-pruebas.json'))
@@ -709,6 +710,50 @@ class Deploying(DeployBase):
         self.assertEqual((self.hub.merged, self.node.orders()), ([], []))
         self.assertNotIn('snapshot', self.node.kinds())
         self.assertIn('cambios', self.bot.results())
+
+
+class WebCheck(DeployBase):
+    """Que el contenedor arranque no basta: la página y sus ficheros tienen que responder."""
+
+    URL = 'http://127.0.0.1:8080/'
+    PAGE = ('<script type="module" src="/assets/index.js"></script>'
+            '<link rel="stylesheet" href="/assets/index.css">'
+            '<script src="https://cdn.ejemplo.com/x.js"></script>')
+
+    def run_deploy(self, down=lambda url, head: False):
+        self.asked = []
+        plain = self.node.run
+
+        def run(ct, *args, **options):
+            if args[0] != 'curl':
+                return plain(ct, *args, **options)
+            self.asked.append(args[-1])
+            if down(args[-1], self.node.head):
+                raise RuntimeError('curl: (22) 404')
+            return self.PAGE
+
+        self.node.run = run
+        data = self.card()
+        with mock.patch.dict(app.DEPLOY['tienda'], url=self.URL):
+            self.accept(data)
+
+    def test_the_page_and_its_own_files_are_asked_for(self):
+        self.run_deploy()
+        self.assertIn(self.URL + 'assets/index.js', self.asked)
+        self.assertIn(self.URL + 'assets/index.css', self.asked)
+        self.assertNotIn('https://cdn.ejemplo.com/x.js', self.asked)
+        self.assertIn('🟢', self.bot.results())
+
+    def test_a_broken_page_brings_the_previous_version_back(self):
+        self.run_deploy(lambda url, head: head != 'aaa1111' and url.endswith('.js'))
+        self.assertEqual(self.node.head, 'aaa1111')
+        self.assertIn('🟠', self.bot.results())
+        self.assertIn('assets/index.js', self.bot.results())
+
+    def test_a_page_that_already_failed_does_not_undo_anything(self):
+        self.run_deploy(lambda url, head: True)
+        self.assertEqual(self.node.head, 'bbb2222')
+        self.assertIn('no se ha comprobado la web', self.bot.results())
 
 
 class Cycle(DeployBase):
