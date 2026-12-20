@@ -14,6 +14,23 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pakitoferre89/atalaya/ma
 
 Se abre un menú. Después se vuelve a él con `atalaya`.
 
+La instalación **rápida** coge el siguiente número libre y red por DHCP, y solo pide confirmar. La
+**avanzada** pregunta cada dato. Los valores se pueden fijar delante del comando:
+
+```bash
+var_ctid=210 var_ram=8192 var_disk=64 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pakitoferre89/atalaya/main/instalar.sh)"
+```
+
+| Variable | Qué fija |
+|---|---|
+| `var_ctid`, `var_hostname` | número y nombre del CT de Monitoring |
+| `var_cpu`, `var_ram`, `var_disk` | núcleos, MB de memoria y GB de disco |
+| `var_storage`, `var_bridge` | almacenamiento y puente de red |
+| `var_ip`, `var_gateway` | dirección fija (`10.0.0.5/24`) y puerta de enlace |
+
+Para el CT de agentes, las mismas con `var_agentes_`: `var_agentes_ram=8192`. La salida larga se
+guarda en `/var/log/atalaya.log`.
+
 > **Aviso:** la instalación de cero todavía no se ha ensayado en un nodo real. Pruébala primero
 > con contenedores que puedas borrar.
 

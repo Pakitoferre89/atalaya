@@ -34,6 +34,12 @@ SCHEDULES = {'analisis-cve': 'Análisis de CVE', 'analisis-cve-parches': 'Parche
              'agente': 'Repaso de dependencias (CT de agentes)',
              'agente-propuestas': 'Propuestas (CT de agentes)'}
 SIZES = {'monitoring': (32, 4096, 4), 'agentes': (16, 4096, 2)}     # disco GB, RAM MB, núcleos
+BANNER = r'''
+    _  _____  _    _      _ __   ___
+   /_\ |_   _|/_\  | |    /_\\ \ / /_\
+  / _ \  | | / _ \ | |__ / _ \\ V / _ \
+ /_/ \_\ |_|/_/ \_\|____/_/ \_\|_/_/ \_\
+'''
 TITLES = {'telegram': 'Avisos por Telegram', 'cloudflare': 'Detalle de Cloudflare',
           'cve': 'Análisis de CVE y parches automáticos',
           'botones': 'Botones de actualizar y desplegar desde Telegram',
@@ -42,8 +48,9 @@ FAILURES = (subprocess.CalledProcessError, OSError)
 
 
 def run(*command, capture=False, check=True, **options):
-    done = subprocess.run(list(command), check=check, text=True,
-                          stdout=subprocess.PIPE if capture else None, **options)
+    if capture:
+        options['stdout'] = subprocess.PIPE
+    done = subprocess.run(list(command), check=check, text=True, **options)
     return done.stdout or ''
 
 
@@ -186,28 +193,82 @@ class Atalaya:
             raise SystemExit('Cancelado. No se ha cambiado nada.')
         return int(answer)
 
+    # --- avance y registro --------------------------------------------------
+
+    def log(self):
+        return Path(os.environ.get('ATALAYA_LOG') or '/var/log/atalaya.log')
+
+    def step(self, title, *command, check=True):
+        """Un paso largo: en pantalla una línea; la salida entera, al registro."""
+        path = self.log()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        print(f'  ⏳ {title}…', flush=True)
+        with open(path, 'a', encoding='utf-8') as out:
+            out.write(f'\n### {title}: {" ".join(command)}\n')
+            out.flush()
+            try:
+                self.host(*command, check=check, stdout=out, stderr=subprocess.STDOUT)
+            except FAILURES:
+                out.flush()
+                tail = path.read_text(encoding='utf-8', errors='replace').splitlines()[-20:]
+                print(f'  ✖ {title}\n\n' + '\n'.join(tail) + f'\n\nRegistro completo: {path}')
+                raise
+        print(f'  ✔ {title}', flush=True)
+
+    def step_inside(self, title, ct, *command):
+        self.step(title, 'pct', 'exec', str(ct), '--', *command)
+
+    def step_script(self, title, name, *args, check=True):
+        self.step(title, 'python3', str(HERE / name), *args, check=check)
+
     # --- crear contenedores -------------------------------------------------
 
-    def ask_container(self, kind):
-        ask = self.screen.ask
-        ct = valid(ask(f'Número para el CT de {kind} (libre)'), r'[1-9]\d{2,8}', 'El número')
+    def used_numbers(self):
         used = set(self.containers())
         for line in self.host('qm', 'list', capture=True, check=False).splitlines():
             if line.split()[:1] and line.split()[0].isdigit():
                 used.add(int(line.split()[0]))
-        if int(ct) in used:
-            raise SystemExit(f'El {ct} ya está en uso. No se ha cambiado nada.')
+        return used
+
+    def next_free(self, taken):
+        answer = self.host('pvesh', 'get', '/cluster/nextid', capture=True, check=False).strip()
+        number = int(answer.strip('"') or 100)
+        while number in taken:
+            number += 1
+        return number
+
+    def ask_container(self, kind, quick=False, taken=()):
+        """Los datos de un CT nuevo. Las variables var_… mandan; en rápida no se pregunta."""
+        prefix = 'var_' if kind == 'monitoring' else f'var_{kind}_'
+
+        def value(key, question, default, pattern, what):
+            default = os.environ.get(prefix + key) or default
+            chosen = default if quick or question is None else self.screen.ask(question, default)
+            return valid(chosen, pattern, what)
+
+        used = self.used_numbers() | set(taken)
+        number = value('ctid', f'Número para el CT de {kind} (libre)', str(self.next_free(used)),
+                       r'[1-9]\d{2,8}', 'El número')
+        if int(number) in used:
+            raise SystemExit(f'El {number} ya está en uso. No se ha cambiado nada.')
         status = self.host('pvesm', 'status', '--content', 'rootdir', capture=True).splitlines()
         storage = status[1].split()[0] if len(status) > 1 else 'local-lvm'
+        disk, memory, cores = SIZES[kind]
         spec = dict(
-            ct=int(ct),
-            name=valid(ask(f'Nombre del CT de {kind}', kind), r'[a-zA-Z0-9-]{1,60}', 'El nombre'),
-            storage=valid(ask('Almacenamiento', storage), r'[\w-]+', 'El almacenamiento'),
-            bridge=valid(ask('Puente de red', 'vmbr0'), r'[\w.]+', 'El puente'),
-            ip=valid(ask('IP: dhcp o dirección/máscara', 'dhcp'), r'dhcp|[\d.]+/\d{1,2}', 'La IP'),
+            ct=int(number),
+            name=value('hostname', f'Nombre del CT de {kind}', kind, r'[a-zA-Z0-9-]{1,60}',
+                       'El nombre'),
+            storage=value('storage', 'Almacenamiento', storage, r'[\w-]+', 'El almacenamiento'),
+            bridge=value('bridge', 'Puente de red', 'vmbr0', r'[\w.]+', 'El puente'),
+            ip=value('ip', 'IP: dhcp o dirección/máscara', 'dhcp', r'dhcp|[\d.]+/\d{1,2}',
+                     'La IP'),
+            disk=value('disk', None, str(disk), r'[1-9]\d*', 'El disco'),
+            memory=value('ram', None, str(memory), r'[1-9]\d*', 'La memoria'),
+            cores=value('cpu', None, str(cores), r'[1-9]\d*', 'El número de núcleos'),
             gateway='')
         if spec['ip'] != 'dhcp':
-            spec['gateway'] = valid(ask('Puerta de enlace'), r'[\d.]+', 'La puerta de enlace')
+            spec['gateway'] = value('gateway', 'Puerta de enlace', '', r'[\d.]+',
+                                    'La puerta de enlace')
         return spec
 
     def create(self, spec, kind):
@@ -216,18 +277,18 @@ class Atalaya:
         if not found:
             raise SystemExit('No hay plantilla de Debian 13 disponible (pveam update).')
         template, ct = sorted(found)[-1], str(spec['ct'])
-        self.host('pveam', 'download', 'local', template, check=False)
-        disk, memory, cores = SIZES[kind]
+        self.step('Plantilla de Debian 13', 'pveam', 'download', 'local', template, check=False)
         network = f"name=eth0,bridge={spec['bridge']},ip={spec['ip']}"
         if spec['gateway']:
             network += f",gw={spec['gateway']}"
-        self.host('pct', 'create', ct, f'local:vztmpl/{template}', '--hostname', spec['name'],
-                  '--rootfs', f"{spec['storage']}:{disk}", '--memory', str(memory), '--cores',
-                  str(cores), '--net0', network, '--unprivileged', '1', '--features',
-                  'nesting=1,keyctl=1', '--onboot', '1')
-        self.host('pct', 'start', ct)
-        self.inside(ct, 'sh', '-c', 'for i in $(seq 60); do getent hosts deb.debian.org '
-                                    '>/dev/null && exit 0; sleep 2; done; exit 1')
+        self.step(f'Crear el CT {ct} ({kind})', 'pct', 'create', ct, f'local:vztmpl/{template}',
+                  '--hostname', spec['name'], '--rootfs', f"{spec['storage']}:{spec['disk']}",
+                  '--memory', spec['memory'], '--cores', spec['cores'], '--net0', network,
+                  '--unprivileged', '1', '--features', 'nesting=1,keyctl=1', '--onboot', '1')
+        self.step(f'Arrancar el CT {ct}', 'pct', 'start', ct)
+        self.step_inside('Esperar a la red', ct, 'sh', '-c',
+                         'for i in $(seq 60); do getent hosts deb.debian.org >/dev/null && exit 0; '
+                         'sleep 2; done; exit 1')
 
     # --- la base: Monitoring y paneles --------------------------------------
 
@@ -235,25 +296,27 @@ class Atalaya:
         ct = str(spec['ct'])
         self.create(spec, 'monitoring')
         bundle = '/tmp/atalaya-root.tgz'
-        self.host('tar', 'czf', bundle, '-C', str(HERE / 'v7/root'), '--exclude=./etc/machine-id',
-                  '.')
-        self.host('pct', 'push', ct, bundle, '/root/atalaya-root.tgz')
-        self.inside(ct, 'sh', '-c', 'tar xzf /root/atalaya-root.tgz -C / --no-overwrite-dir '
-                                    '--no-same-owner && chmod 755 /usr/local/bin/* /usr/local/sbin/* '
-                                    '&& rm /root/atalaya-root.tgz')
-        self.inside(ct, 'bash', f'{MONITORING_HOME}/install.sh')
+        self.step('Empaquetar Monitoring', 'tar', 'czf', bundle, '-C', str(HERE / 'v7/root'),
+                  '--exclude=./etc/machine-id', '.')
+        self.step('Copiarlo al contenedor', 'pct', 'push', ct, bundle, '/root/atalaya-root.tgz')
+        self.step_inside('Desplegarlo', ct, 'sh', '-c',
+                         'tar xzf /root/atalaya-root.tgz -C / --no-overwrite-dir --no-same-owner '
+                         '&& chmod 755 /usr/local/bin/* /usr/local/sbin/* '
+                         '&& rm /root/atalaya-root.tgz')
+        self.step_inside('Docker, Grafana, Prometheus y Loki (tarda varios minutos)', ct, 'bash',
+                         f'{MONITORING_HOME}/install.sh')
         address = self.address(ct)
         if not address:
             raise SystemExit(f'El CT {ct} no tiene una IP privada. Revísalo y repite.')
         self.keep(monitoring_ct=int(ct), monitoring_ip=address)
-        self.script('monitoring-71.py', 'instalar', ct)
+        self.step_script('Actualizar Monitoring', 'monitoring-71.py', 'instalar', ct)
         self.panels()
 
     def panels(self):
         for name, *args in EXTRAS:
-            self.script(name, *args, check=False)
-        self.script('grafana-seguridad.py', 'instalar')
-        self.script('grafana-elite.py', 'instalar')
+            self.step_script(f'Retoque de paneles: {name}', name, *args, check=False)
+        self.step_script('Paneles de equipos y seguridad', 'grafana-seguridad.py', 'instalar')
+        self.step_script('Rediseño de los paneles', 'grafana-elite.py', 'instalar')
 
     # --- piezas ------------------------------------------------------------
 
@@ -287,9 +350,10 @@ class Atalaya:
             self.create(spec, 'agentes')
             ct = spec['ct']
             self.keep(agentes_ct=ct, agentes_nombre=spec['name'])
-        self.inside(ct, 'sh', '-c', 'export DEBIAN_FRONTEND=noninteractive; apt-get update && '
-                                    'apt-get install -y git npm curl python3 python3-venv procps && '
-                                    'npm install -g n && n 22')
+        self.step_inside('Git, Node 22 y Python en los agentes', ct, 'sh', '-c',
+                         'export DEBIAN_FRONTEND=noninteractive; apt-get update && '
+                         'apt-get install -y git npm curl python3 python3-venv procps && '
+                         'npm install -g n && n 22')
         self.send_agents(ct)
         self.inside(ct, 'python3', '/root/agente.py', 'instalar')
         self.inside(ct, 'python3', '/root/propuesta.py', 'instalar')
@@ -316,12 +380,19 @@ class Atalaya:
     def install(self):
         chosen = self.screen.checklist('Piezas', 'Monitoring y los paneles van siempre. Añade:',
                                        list(TITLES.items()))
-        spec = self.ask_container('monitoring')
+        mode = self.screen.menu('Instalación', '¿Cómo quieres instalar?', [
+            ('rapida', 'Siguiente número libre y red automática: solo confirmar'),
+            ('avanzada', 'Elegir número, nombre, almacenamiento y red')])
+        if not mode:
+            return
+        quick = mode == 'rapida'
+        spec = self.ask_container('monitoring', quick)
         planned = [spec]
         if 'agentes' in chosen:
-            self.planned['agentes'] = self.ask_container('agentes')
+            self.planned['agentes'] = self.ask_container('agentes', quick, taken={spec['ct']})
             planned.append(self.planned['agentes'])
-        summary = [f"CT {s['ct']} «{s['name']}» en {s['storage']} ({s['ip']})" for s in planned]
+        summary = [f"CT {s['ct']} «{s['name']}»: {s['cores']} núcleos, {s['memory']} MB, "
+                   f"{s['disk']} GB en {s['storage']}, {s['ip']}" for s in planned]
         summary += [f'+ {TITLES[key]}' for key in chosen]
         if not self.screen.yes('Se va a crear:\n\n' + '\n'.join(summary) + '\n\n¿Empiezo?'):
             return
@@ -331,7 +402,9 @@ class Atalaya:
         missing = ', '.join(TITLES[k] for k in failed)
         self.screen.show('Terminado.'
                          + (f' Sin instalar: {missing}. Reinténtalo desde el menú.' if failed else '')
-                         + f"\n\nPaneles: {ajustes.grafana(ajustes.load())}")
+                         + f"\n\nPaneles: {ajustes.grafana(ajustes.load())}  (usuario admin)\n"
+                         f"La clave inicial: pct exec {spec['ct']} -- cat "
+                         f"{MONITORING_HOME}/runtime/admin")
 
     def remove(self, key):
         if not self.screen.yes(f'¿Quitar «{TITLES[key]}»? Los contenedores no se borran.'):
@@ -529,6 +602,7 @@ def main():
     action = sys.argv[1] if len(sys.argv) > 1 else 'menu'
     if action not in ('menu', 'adoptar', 'actualizar'):
         raise SystemExit(__doc__)
+    print(BANNER)
     app = Atalaya()
     {'menu': app.menu, 'adoptar': app.adopt, 'actualizar': app.update}[action]()
 

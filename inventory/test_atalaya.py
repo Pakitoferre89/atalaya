@@ -33,10 +33,14 @@ def short(repo):
 class Host:
     def __init__(self):
         self.commands, self.answers, self.fail = [], {}, ()
+        self.logged = []
 
     def __call__(self, *command, capture=False, check=True, **options):
         self.commands.append(list(command))
         line = ' '.join(command)
+        if options.get('stdout'):
+            self.logged.append(line)
+            options['stdout'].write(f'salida de {line}\n')
         if check and any(part in line for part in self.fail):
             raise subprocess.CalledProcessError(1, command)
         for part, answer in self.answers.items():
@@ -80,7 +84,8 @@ class Base(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        patch = mock.patch.dict(os.environ, {'ATALAYA_CONFIG': str(self.folder / 'config.json')})
+        patch = mock.patch.dict(os.environ, {'ATALAYA_CONFIG': str(self.folder / 'config.json'),
+                                             'ATALAYA_LOG': str(self.folder / 'atalaya.log')})
         patch.start()
         self.addCleanup(patch.stop)
         self.host = Host()
@@ -141,7 +146,7 @@ class Installing(Base):
         self.host.answers = {'pct list': CTS, 'hostname -I': '10.0.0.9\n',
                              'pvesm status': 'Name Type Status\nlocal-lvm lvmthin active\n',
                              'pveam available': 'system debian-13-standard_13.1-1_amd64.tar.zst\n'}
-        app = self.app(['telegram', 'agentes'],                       # casillas
+        app = self.app(['telegram', 'agentes'], 'avanzada',           # casillas y modo
                        '210', 'monitoring', 'local-lvm', 'vmbr0', 'dhcp',
                        '211', 'agentes', 'local-lvm', 'vmbr0', 'dhcp',
                        True)                                          # confirmar
@@ -159,13 +164,13 @@ class Installing(Base):
         self.assertEqual(cfg['piezas'], ['base', 'telegram', 'agentes'])
 
     def test_a_number_already_in_use_is_never_reused(self):
-        app = self.app([], '100', 'monitoring', 'local-lvm', 'vmbr0', 'dhcp', True)
+        app = self.app([], 'avanzada', '100', 'monitoring', 'local-lvm', 'vmbr0', 'dhcp', True)
         with self.assertRaises(SystemExit):
             app.install()
         self.assertFalse(any('pct create' in line for line in self.host.lines()))
 
     def test_saying_no_at_the_end_touches_nothing(self):
-        app = self.app([], '210', 'monitoring', 'local-lvm', 'vmbr0', 'dhcp', False)
+        app = self.app([], 'avanzada', '210', 'monitoring', 'local-lvm', 'vmbr0', 'dhcp', False)
         app.install()
         self.assertFalse(any('create' in line for line in self.host.lines()))
 
@@ -177,6 +182,65 @@ class Installing(Base):
         self.assertEqual(failed, ['telegram'])
         self.assertTrue(any('analisis-central.py programar' in l for l in self.host.lines()))
         self.assertEqual(self.config()['piezas'], ['cve'])
+
+
+class Quick(Base):
+    def setUp(self):
+        super().setUp()
+        self.host.answers = {'pct list': CTS, 'hostname -I': '10.0.0.9\n',
+                             'pvesh get /cluster/nextid': '206\n',
+                             'pvesm status': 'Name Type Status\nlocal-zfs zfspool active\n',
+                             'pveam available': 'system debian-13-standard_13.1-1_amd64.tar.zst\n'}
+
+    def created(self, number):
+        line = next(l for l in self.host.lines() if f'pct create {number}' in l)
+        return line.split(' ')
+
+    def option(self, words, name):
+        return words[words.index(name) + 1]
+
+    def test_it_only_asks_to_confirm_and_takes_free_numbers(self):
+        app = self.app(['agentes'], 'rapida', True)
+        app.install()
+        first, second = self.created(207), self.created(208)     # 206 ya está en uso
+        self.assertEqual(self.option(first, '--rootfs'), 'local-zfs:32')
+        self.assertEqual(self.option(second, '--memory'), '4096')
+        self.assertIn('ip=dhcp', self.option(first, '--net0'))
+
+    def test_variables_in_front_of_the_command_are_obeyed(self):
+        with mock.patch.dict(os.environ, {'var_ctid': '310', 'var_ram': '8192', 'var_cpu': '6',
+                                          'var_disk': '64', 'var_ip': '10.0.0.30/24',
+                                          'var_gateway': '10.0.0.1', 'var_agentes_ram': '2048'}):
+            app = self.app(['agentes'], 'rapida', True)
+            app.install()
+        first, second = self.created(310), self.created(207)
+        self.assertEqual((self.option(first, '--memory'), self.option(first, '--cores'),
+                          self.option(first, '--rootfs')), ('8192', '6', 'local-zfs:64'))
+        self.assertIn('ip=10.0.0.30/24,gw=10.0.0.1', self.option(first, '--net0'))
+        self.assertEqual(self.option(second, '--memory'), '2048')
+
+    def test_a_wrong_variable_creates_nothing(self):
+        for values in ({'var_ram': 'mucha'}, {'var_ctid': '100'}, {'var_ip': '10.0.0.3/24'}):
+            with mock.patch.dict(os.environ, values), self.assertRaises(SystemExit):
+                self.app([], 'rapida', True).install()
+        self.assertFalse(any('pct create' in l for l in self.host.lines()))
+
+    def test_long_output_goes_to_the_log_but_questions_stay_on_screen(self):
+        atalaya.ajustes.save(dict(atalaya.ajustes.DEFAULTS))
+        app = self.app(['telegram'], 'rapida', True)
+        app.install()
+        self.assertTrue(any('install.sh' in l for l in self.host.logged))
+        self.assertFalse(any('telegram-elite.py' in l for l in self.host.logged))
+        self.assertIn('install.sh', (self.folder / 'atalaya.log').read_text(encoding='utf-8'))
+
+    def test_a_failed_step_shows_the_end_of_its_log(self):
+        self.host.fail = ('install.sh',)
+        app = self.app([], 'rapida', True)
+        with mock.patch('builtins.print') as printed, self.assertRaises(subprocess.CalledProcessError):
+            app.install()
+        shown = ' '.join(str(c.args[0]) for c in printed.call_args_list if c.args)
+        for part in ('✖', 'salida de', 'atalaya.log'):
+            self.assertIn(part, shown)
 
 
 class Removing(Base):
