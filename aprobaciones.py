@@ -496,6 +496,39 @@ class Service:
                 'GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic $t" && ')
         return self.git(spec, auth + command, input=header + '\n').split()
 
+    def new_images(self, now):
+        """Imágenes de terceros (bases de datos y demás) con versión nueva. Solo avisa."""
+        errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
+        told = self.state.setdefault('images', {})
+        for name, spec in DEPLOY.items():
+            try:
+                running = self.git(spec, "docker inspect --format '{{.Config.Image}}' "
+                                         '$(docker compose ps -q)').split()
+            except errors as exc:
+                print(f'imágenes de {name}: {type(exc).__name__}', file=sys.stderr, flush=True)
+                continue
+            for image in sorted(set(running)):
+                if '@' in image or not re.fullmatch(r'[\w./:-]+', image):
+                    continue            # fijada a propósito
+                try:
+                    local = self.git(spec, "docker image inspect --format "
+                                           f"'{{{{json .RepoDigests}}}}' '{image}'")
+                    digests = [d.split('@')[1] for d in json.loads(local) or []]
+                    if not digests:     # construida aquí: la renueva el despliegue
+                        continue
+                    remote = self.git(spec, 'docker buildx imagetools inspect --format '
+                                            f"'{{{{json .Manifest}}}}' '{image}'")
+                    digest = json.loads(remote)['digest']
+                except errors + (IndexError, TypeError):
+                    continue
+                key = f'{name}|{image}'
+                if digest not in digests and told.get(key) != digest:
+                    self.say(f'🔵 <b>{html.escape(short(name))}: imagen nueva</b>\n'
+                             f'<code>{html.escape(image)}</code>\nNo se actualiza sola. Antes de '
+                             'hacerlo, copia la base de datos.')
+                    told[key] = digest
+        self.save()
+
     def projects(self, now):
         """Ofrece integrar lo que propone el agente o desplegar lo ya integrado."""
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
@@ -1009,6 +1042,7 @@ def serve():
                 service.closing(now)
             if now - state.get('scanned', 0) >= SCAN_EVERY:
                 service.scan(now)
+                service.new_images(now)
             service.poll(time.time())
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
             print('Ciclo incompleto:', type(exc).__name__, getattr(exc, 'code', ''),

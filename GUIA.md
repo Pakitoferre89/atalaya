@@ -294,6 +294,9 @@ Si un fallo grave no se arregla subiendo la versión, la IA lee el código y dic
 lo parece o no se puede saber. Es una opinión: el fallo sigue contando. Si el paquete está
 abandonado y conocemos su sucesor, propone el cambio y te dice qué probar.
 
+Las imágenes de terceros (bases de datos y demás) no se actualizan solas: llega un aviso cuando
+hay una nueva.
+
 Al añadir un proyecto puedes dar una dirección vista desde su contenedor, por ejemplo
 `http://127.0.0.1:8080/`. Después de desplegar se piden esa página y sus ficheros; si no
 responden y antes sí lo hacían, se vuelve a la versión anterior. No detecta una pantalla que

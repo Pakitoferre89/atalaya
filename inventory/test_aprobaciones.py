@@ -771,6 +771,44 @@ class WebCheck(DeployBase):
         self.assertIn('no se ha comprobado la web', self.bot.results())
 
 
+class NewImages(DeployBase):
+    """Las imágenes que no se reconstruyen (bases de datos): solo se avisa de que hay otra."""
+
+    def world(self, remote='sha256:nueva', local='["mysql@sha256:vieja"]'):
+        def run(ct, *args, **options):
+            command = args[-1]
+            if '.Config.Image' in command:
+                return 'mysql:8\ntienda-app\n'
+            if 'RepoDigests' in command:
+                return local if command.endswith("'mysql:8'") else '[]'
+            if 'imagetools' in command:
+                return '{"digest": "%s"}' % remote
+            return ''
+        self.node.run = run
+
+    def told(self):
+        return [t for t in self.service.said if 'mysql:8' in t]
+
+    def test_a_newer_image_is_announced_once(self):
+        self.world()
+        self.service.new_images(NOW)
+        self.service.new_images(NOW + 6 * 3600)
+        self.assertEqual(len(self.told()), 1)
+        self.assertNotIn('tienda-app', self.told()[0])
+
+    def test_nothing_is_said_when_it_is_the_one_in_use(self):
+        self.world(remote='sha256:vieja')
+        self.service.new_images(NOW)
+        self.assertEqual(self.told(), [])
+
+    def test_a_registry_that_does_not_answer_is_not_an_alert(self):
+        def fail(*args, **options):
+            raise RuntimeError('sin red')
+        self.node.run = fail
+        self.service.new_images(NOW)
+        self.assertEqual(self.service.said, [])
+
+
 class Cycle(DeployBase):
     """El panel sabe en qué punto está cada propuesta, la toques tú o el bot."""
 
