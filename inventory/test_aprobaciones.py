@@ -701,6 +701,12 @@ class Cycle(DeployBase):
         found = [json.loads(r[2]) for r in self.node.log if r[0] == 'loki']
         return [e for e in found if e['tipo'] == kind]
 
+    def test_the_panel_knows_right_after_deploying(self):
+        """No hay que esperar a la ronda de cada diez minutos."""
+        self.accept(self.card())
+        self.assertEqual(self.events()[-1]['paso'], 3)
+        self.assertEqual(self.events('codigo')[-1]['sin_desplegar'], 0)
+
     def test_an_open_proposal_is_recorded_once_a_day(self):
         for later in (0, 600, 1200):
             self.service.projects(NOW + later)

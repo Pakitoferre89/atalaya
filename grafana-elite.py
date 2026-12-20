@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import sys
+import urllib.request
 from pathlib import Path
 
 BASE = Path('/opt/monitor-compose')
@@ -1056,6 +1057,7 @@ STAGES = {'1': ('Abierta', 'purple'), '2': ('Integrada', 'blue'),
 # Todo lo de un mismo repaso lleva la misma hora: con esto se descartan los anteriores.
 LAST = f'max(max_over_time({REVIEW} | unwrap hora | __error__="" [26h]))'
 # Un proyecto es el repositorio; la parte, la carpeta (vacía si solo tiene una).
+BOT = ''          # usuario del bot de Telegram, para abrirlo desde la tabla
 ACORTAR = []      # trozos que sobran en los nombres; los pone la configuración al instalar
 _SHORT = ''.join(f' | replace "{piece}" ""' for piece in ACORTAR)
 PROJECT = (' | label_format proyecto=`{{ .repo' + _SHORT + ' }}`, parte=`'
@@ -1127,16 +1129,29 @@ def per_project(field, when=''):
     return f'sum by (proyecto) ({inner})'
 
 
+def github_column(name):
+    """El enlace con texto corto: la dirección entera no cabe ni dice nada."""
+    return column(name, links=[{'title': 'Abrir', 'url': '${__value.raw}', 'targetBlank': True}],
+                  mappings=[{'type': 'regex', 'options': {
+                      'pattern': 'https://.+', 'result': {'text': 'Ver en GitHub'}}}])
+
+
 def waiting_for_you():
-    open_ = last(CYCLE + ' | label_format que=`Propuesta por integrar`', 'abierta', 'repo,url,que')
-    code = last(CODE + ' | label_format que=`Código sin desplegar`', 'sin_desplegar',
-                'repo,url,que')
+    where = ' | label_format telegram=`Abrir el bot`' if BOT else ''
+    by = 'repo,url,que,telegram' if BOT else 'repo,url,que'
+    open_ = last(CYCLE + ' | label_format que=`Propuesta por integrar`' + where, 'abierta', by)
+    code = last(CODE + ' | label_format que=`Código sin desplegar`' + where, 'sin_desplegar', by)
+    names = {'repo': 'Proyecto', 'que': 'Qué falta', 'Value #B': 'Commits', 'url': 'GitHub'}
+    order = ['repo', 'que', 'Value #B', 'url']
+    columns = [wide('Proyecto', 220), wide('Qué falta', 260), wide('Commits', 100),
+               github_column('GitHub')]
+    if BOT:     # Telegram no deja enlazar un mensaje concreto de un chat con un bot
+        names['telegram'] = 'Telegram'
+        order.append('telegram')
+        columns.append(column('Telegram', links=[{'title': 'Abrir', 'url': f'https://t.me/{BOT}',
+                                                  'targetBlank': True}]))
     panel = grid('Te esperan  /  Lo que necesita tu botón', [open_ + ' > 0', code + ' > 0'],
-                 {'repo': 'Proyecto', 'que': 'Qué falta', 'Value #B': 'Commits', 'url': 'Enlace'},
-                 ['repo', 'que', 'Value #B', 'url'],
-                 [wide('Proyecto', 180), wide('Qué falta', 260), wide('Commits', 100),
-                  column('Enlace', links=[{'title': 'Abrir', 'url': '${__value.raw}',
-                                           'targetBlank': True}])])
+                 names, order, columns)
     panel['description'] = 'Vacío: no hay nada esperándote.'
     return panel
 
@@ -1164,8 +1179,7 @@ def cycle_table():
          wide('Estado', 150, cell=badge(), mappings=[{'type': 'value', 'options': {
              key: {'text': text, 'color': color} for key, (text, color) in STAGES.items()}}]),
          wide('Desde', 180, unit='dateTimeAsIso'), wide('Propuesta', 360),
-         column('Enlace', links=[{'title': 'Abrir', 'url': '${__value.raw}',
-                                  'targetBlank': True}])],
+         github_column('Enlace')],
         ('Desde', True))
     return panel
 
@@ -1407,8 +1421,7 @@ def agents_dashboard():
             pr=('PR abierto', 'purple'), pendiente=('Esperándote', 'orange'),
             nada=('Sin novedades', 'green'), fallo=('No se pudo', 'dark-red'),
             integrado=('Integrado', 'blue'), desplegado=('Desplegado', 'green'))),
-         column('Pull request', links=[{'title': 'Abrir', 'url': '${__value.raw}',
-                                        'targetBlank': True}])])
+         github_column('Pull request')])
 
     figures = [place(tile(by_project(title, field, color), bands), index * 8, 10, 8, 5)
                for index, (title, field, color, bands) in enumerate((
@@ -1438,6 +1451,8 @@ def agents_dashboard():
               + [projects, repeated, header('Cambios propuestos', 32)] + stages + [cycle, proposals]
               + [header('Evolución y agentes', 48)] + trends + [health]
               + [header('Detalle', 62), first, missed, folded])
+    taller(panels, (('Te esperan  /  ', 8), ('Ciclo de cada', 10), ('Propuestas del', 9),
+                    ('Salud de los agentes', 7)))
     for ident, panel in enumerate(every(panels), 1):
         panel['id'] = ident
     return {'uid': 'infra-agentes', 'title': '08 · Agentes | Dependencias', 'tags': [TAG],
@@ -1767,6 +1782,31 @@ def revert():
     print('Restaurado desde', backups[-1])
 
 
+def taller(panels, heights):
+    """Tablas con sitio para varias filas; lo de debajo baja lo mismo."""
+    everything = list(every(panels))
+    for start, height in heights:
+        panel = next(p for p in everything if p['title'].startswith(start))
+        extra = height - panel['gridPos']['h']
+        if extra > 0:
+            top = panel['gridPos']['y']
+            panel['gridPos']['h'] = height
+            for other in everything:
+                if other['gridPos']['y'] > top:
+                    other['gridPos']['y'] += extra
+
+
+def bot_name(config=Path('/root/.aprobaciones.json')):
+    """El usuario del bot de los botones. Sin bot o sin red, la columna no sale."""
+    try:
+        token = json.loads(config.read_text(encoding='utf-8'))['token']
+        with urllib.request.urlopen(f'https://api.telegram.org/bot{token}/getMe',
+                                    timeout=15) as response:
+            return json.load(response)['result']['username']
+    except (OSError, ValueError, KeyError):
+        return ''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('accion', choices=('instalar', 'revertir'))
@@ -1780,7 +1820,8 @@ def main():
     subprocess.run(['pct', 'exec', str(cfg['monitoring_ct']), '--', 'python3', '-', args.accion,
                     '--dentro'],
                    input=ajustes.localize(Path(__file__).read_text(encoding='utf-8'),
-                                    ACORTAR=cfg['acortar']), text=True, check=True)
+                                    ACORTAR=cfg['acortar'], BOT=bot_name()),
+                   text=True, check=True)
 
 
 if __name__ == '__main__':

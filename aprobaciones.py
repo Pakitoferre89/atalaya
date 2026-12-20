@@ -584,6 +584,11 @@ class Service:
                           int(now) * 10 ** 9 + 2000)
             except errors as exc:       # el aviso ya salió; el panel es secundario
                 print(f'panel: {exc}', file=sys.stderr, flush=True)
+            if state == 'desplegado':   # las tablas del panel, sin esperar a la ronda
+                try:
+                    self.project(name, spec, now)
+                except errors + (ValueError, KeyError) as exc:
+                    print(f'panel: {exc}', file=sys.stderr, flush=True)
 
         with self.lock():
             if self.node.free_mb(ct) < spec['space']:

@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import io
 from unittest import mock
 import tempfile
 import re
@@ -407,6 +408,39 @@ class Agents(Base):
         query = self.panel_named('Propuestas del agente')['targets'][0]['expr']
         self.assertIn('== on(repo) group_left() max by (repo) (', query)
         self.assertIn('Desplegado', json.dumps(self.panel_named('Propuestas del agente')))
+
+    def test_the_tables_show_several_rows_without_scrolling(self):
+        for start, height in (('Te esperan  /  ', 8), ('Ciclo de cada', 10), ('Propuestas del', 9),
+                              ('Salud de los agentes', 7)):
+            self.assertGreaterEqual(self.panel_named(start)['gridPos']['h'], height, start)
+
+    def test_what_waits_can_also_be_approved_in_telegram(self):
+        with mock.patch.object(elite, 'BOT', 'mi_bot'):
+            panel = elite.waiting_for_you()
+        self.assertIn('https://t.me/mi_bot', json.dumps(panel['fieldConfig']))
+        self.assertEqual(panel['transformations'][-1]['options']['renameByName']['telegram'],
+                         'Telegram')
+        self.assertIn('telegram=`Abrir el bot`', panel['targets'][0]['expr'])
+
+    def test_without_a_bot_there_is_no_empty_telegram_column(self):
+        self.assertNotIn('t.me', json.dumps(elite.waiting_for_you()))
+
+    def test_the_bot_name_is_asked_to_telegram_and_failures_are_silent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / 'bot.json'
+            self.assertEqual(elite.bot_name(config), '')
+            config.write_text('{"token": "1:abc"}', encoding='utf-8')
+            answer = io.BytesIO(b'{"result": {"username": "mi_bot"}}')
+            with mock.patch('urllib.request.urlopen', return_value=answer):
+                self.assertEqual(elite.bot_name(config), 'mi_bot')
+            with mock.patch('urllib.request.urlopen', side_effect=OSError):
+                self.assertEqual(elite.bot_name(config), '')
+
+    def test_github_links_are_short_text_and_still_go_to_the_address(self):
+        for start in ('Te esperan  /  ', 'Ciclo de cada', 'Propuestas del'):
+            config = json.dumps(self.panel_named(start)['fieldConfig'])
+            self.assertIn('Ver en GitHub', config, start)
+            self.assertIn('${__value.raw}', config, start)
 
     def test_what_waits_for_you_comes_first(self):
         tables = [p for p in self.panels if p['type'] == 'table']
