@@ -1424,6 +1424,20 @@ def agents_dashboard():
             integrado=('Integrado', 'blue'), desplegado=('Desplegado', 'green'))),
          github_column('Pull request')])
 
+    impact = grid(
+        '¿Te afecta?  /  Fallos que no se arreglan subiendo la versión',
+        [f'max by (repo,nombre,severidad,resultado,donde,razon) (max_over_time({AGENT} | '
+         'tipo="afecta" | unwrap hora | __error__="" [26h])) == on(repo) group_left() max by (repo) '
+         f'(max_over_time({AGENT} | tipo="afecta" | unwrap hora | __error__="" [26h]))'],
+        {'repo': 'Repositorio', 'nombre': 'Dependencia', 'severidad': 'Gravedad',
+         'resultado': 'Según la IA', 'donde': 'Dónde', 'razon': 'Motivo'},
+        ['repo', 'nombre', 'severidad', 'resultado', 'donde', 'razon'],
+        [wide('Repositorio', 180), wide('Dependencia', 160), wide('Gravedad', 110),
+         column('Según la IA', cell=badge(), width=150, mappings=values(**{
+             'te afecta': ('Te afecta', 'red'), 'no lo parece': ('No lo parece', 'green'),
+             'no se puede saber': ('No se puede saber', 'orange')})),
+         wide('Dónde', 220)])
+
     figures = [place(tile(by_project(title, field, color), bands), index * 8, 10, 8, 5)
                for index, (title, field, color, bands) in enumerate((
                    ('Críticas por repo', 'criticos', 'red', alarm('dark-red')),
@@ -1447,11 +1461,12 @@ def agents_dashboard():
     health = place(health_table(), 0, 57, 24, 5)
     place(first, 0, 63, 24, 14)
     place(missed, 0, 77, 24, 5)
-    folded = row('Todas las dependencias pendientes', 82, [place(every_one, 0, 83, 24, 16)])
+    place(impact, 0, 82, 24, 8)
+    folded = row('Todas las dependencias pendientes', 90, [place(every_one, 0, 91, 24, 16)])
     panels = (cards + [waiting, header('Proyectos', 9)] + figures + compared
               + [projects, repeated, header('Cambios propuestos', 32)] + stages + [cycle, proposals]
               + [header('Evolución y agentes', 48)] + trends + [health]
-              + [header('Detalle', 62), first, missed, folded])
+              + [header('Detalle', 62), first, missed, impact, folded])
     taller(panels, (('Te esperan  /  ', 8), ('Ciclo de cada', 10), ('Propuestas del', 9),
                     ('Salud de los agentes', 7)))
     for ident, panel in enumerate(every(panels), 1):

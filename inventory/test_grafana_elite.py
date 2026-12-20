@@ -414,6 +414,11 @@ class Agents(Base):
                               ('Salud de los agentes', 7)):
             self.assertGreaterEqual(self.panel_named(start)['gridPos']['h'], height, start)
 
+    def test_there_is_a_table_that_says_whether_a_flaw_affects_you(self):
+        panel = self.panel_named('¿Te afecta?')
+        self.assertIn('tipo="afecta"', panel['targets'][0]['expr'])
+        self.assertIn('donde', panel['targets'][0]['expr'])
+
     def test_what_waits_can_also_be_approved_in_telegram(self):
         with mock.patch.object(elite, 'BOT', 'mi_bot'):
             panel = elite.waiting_for_you()

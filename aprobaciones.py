@@ -143,7 +143,7 @@ def short(repo):
     return name
 
 
-def digest(review, proposals):
+def digest(review, proposals, impacts=()):
     """El informe del agente: una ficha por proyecto."""
     safe = lambda value: html.escape(str(value or ''))
     done = {event.get('repo'): event for event in proposals}
@@ -168,6 +168,11 @@ def digest(review, proposals):
             lines.append('❌ Sin arreglar: ' + safe(event['sin_arreglar'][:150]))
         if state == 'fallo' and reason(event.get('motivo')):
             lines.append('Motivo: ' + safe(reason(event['motivo'])))
+        for item in [i for i in impacts if i.get('repo') == repo][:4]:
+            where = f" ({item['donde']})" if item.get('donde') else ''
+            lines.append(f"🔎 ¿Te afecta {safe(item.get('nombre'))}? "
+                         f"<b>{safe(item.get('resultado'))}</b>{safe(where)}. "
+                         f"{safe(str(item.get('razon', ''))[:160])}")
         if state == 'pr' and DEPLOY.get(repo, {}).get('market'):
             lines.append('➜ Intégrala con el mercado cerrado.')
         cards.append(f'{dot} <b>{safe(short(repo))}</b>\n<blockquote>'
@@ -440,13 +445,14 @@ class Service:
             self.state['reviewed'] = max(e.get('hora', 0) for e in reviewed)
             self.save()
         done = self.forward(ct, now, 'propuestas.json', 'proposed')
+        impacts = [e for e in done if e.get('tipo') == 'afecta']
         done = [e for e in done if e.get('tipo') == 'propuesta']
         if done:
             self.state.setdefault('left', {}).update(
                 {e.get('repo'): e.get('sin_arreglar', '') for e in done})
             self.save()
             done = [self.current(e) for e in done]
-            self.say(digest(self.state.get('review', {}), done), links(done))
+            self.say(digest(self.state.get('review', {}), done, impacts), links(done))
 
     def current(self, event):
         """Si la propuesta ya se integró a mano, que no pida revisarla."""

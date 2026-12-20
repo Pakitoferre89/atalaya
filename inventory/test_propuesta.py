@@ -611,6 +611,71 @@ class Python(unittest.TestCase):
         self.assertTrue(world.published['branch'].startswith('agente/mayores-'))
 
 
+class ImpactWorld(PyWorld):
+    """Un paquete abandonado con un fallo, usado en app.py."""
+
+    CODE = 'import os\nimport PyPDF2\n'
+
+    def __init__(self, *replies, code=CODE):
+        super().__init__(requirements='PyPDF2==3.0.1\n', model=Model(*replies))
+        self.code = code
+        self.pypi = {'PyPDF2/json': {'info': {'version': '3.0.1'}, 'releases': {}},
+                     'PyPDF2/3.0.1/json': {'vulnerabilities': [
+                         {'id': 'x-1', 'fixed_in': ['3.9.0'],
+                          'details': 'Bucle sin fin al leer un PDF preparado.'}]}}.__getitem__
+        self.osv = lambda ident: {}
+
+    def clone(self, repo, target):
+        super().clone(repo, target)
+        Path(target, 'app.py').write_text(self.code, encoding='utf-8')
+
+    def assess(self, cache, left=()):
+        return p.assess('yo/app', self, now=NOW, left=set(left), cache=cache)
+
+
+def verdict(result='te afecta', file='app.py', line='2'):
+    return use('veredicto', resultado=result, fichero=file, linea=line, razon='Lee PDF ajenos.')
+
+
+class Impact(unittest.TestCase):
+    """«¿Me afecta?»: la IA solo lee, y lo que cita se comprueba."""
+
+    def test_a_verdict_with_a_real_line_is_kept(self):
+        [event] = ImpactWorld(verdict()).assess({})
+        self.assertEqual((event['tipo'], event['nombre'], event['resultado'], event['donde']),
+                         ('afecta', 'PyPDF2', 'te afecta', 'app.py:2'))
+        self.assertEqual(event['severidad'], 'alta')
+
+    def test_a_line_that_does_not_use_the_package_is_not_believed(self):
+        for reply in (verdict(line='1'), verdict(line='99'), verdict(file='no.py'),
+                      verdict('no lo parece', file='', line='')):
+            [event] = ImpactWorld(reply).assess({})
+            self.assertEqual((event['resultado'], event['donde']), ('no se puede saber', ''))
+
+    def test_the_model_cannot_write_and_gets_the_advisory_as_data(self):
+        world = ImpactWorld(use('escribir', ruta='app.py', contenido='x'), verdict())
+        world.assess({})
+        messages, tools = world.model.asked[0]
+        self.assertEqual({t['name'] for t in tools}, {'listar', 'buscar', 'leer', 'veredicto'})
+        self.assertIn('Bucle sin fin', messages[0]['content'])
+        self.assertIn('No permitido', json.dumps(world.model.asked[1][0]))
+        self.assertIn('datos', p.request_body([], tools)['system'])
+
+    def test_it_is_not_asked_again_while_the_cited_file_does_not_change(self):
+        cache = {}
+        ImpactWorld(verdict()).assess(cache)
+        again = ImpactWorld(verdict('no lo parece'))
+        self.assertEqual(again.assess(cache)[0]['resultado'], 'te afecta')
+        self.assertEqual(again.model.asked, [])
+        changed = ImpactWorld(verdict('no lo parece'), code='import os\nimport PyPDF2  # ya\n')
+        self.assertEqual(changed.assess(cache)[0]['resultado'], 'no lo parece')
+
+    def test_without_an_ai_nothing_is_said(self):
+        world = ImpactWorld()
+        world.model = None
+        self.assertEqual(world.assess({}), [])
+
+
 class Refused(unittest.TestCase):
     """Un «400 Bad Request» sin el motivo no se puede corregir."""
 

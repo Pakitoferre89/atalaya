@@ -505,6 +505,16 @@ class Relay(Base):
                      '&lt;roto&gt;'):
             self.assertIn(part, text)
 
+    def test_the_report_says_whether_each_stuck_flaw_affects_you(self):
+        said = self.proposals(json.dumps([
+            dict(tipo='propuesta', repo='tienda', estado='nada', url='', motivo='', hora=700,
+                 arreglados='', sin_arreglar=''),
+            dict(tipo='afecta', repo='tienda', nombre='PyPDF2', resultado='no lo parece',
+                 donde='app.py:2', razon='Solo <lee> un PDF fijo.', severidad='media', hora=700)]))
+        self.service.relay(NOW)
+        for part in ('¿Te afecta PyPDF2?', 'no lo parece', 'app.py:2', '&lt;lee&gt;'):
+            self.assertIn(part, said[0])
+
     def test_a_long_technical_error_is_one_readable_line(self):
         dump = '.: npm audit no contestó: ,\n      "critical": 1,\n    },\n    "total": 496\n}'
         self.assertEqual(app.reason(dump), 'npm audit no contestó')
