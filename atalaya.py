@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
 
@@ -24,6 +25,10 @@ import ajustes
 OLD = Path('/root/aprobaciones.py')      # instalación hecha a mano
 UNITS = Path('/etc/systemd/system')
 MONITORING_HOME = '/opt/monitor-compose'
+GUARD = f'{MONITORING_HOME}/guard-v4/guard.py'
+# Ficheros de Monitoring cuya versión buena es la del repositorio. El resto de v7/root lo cambian
+# después monitoring-71.py y los paneles: volver a copiarlo desharía esos cambios.
+OWN_FILES = (GUARD, f'{MONITORING_HOME}/consola.py')
 APPS = {'adguard': ('AdGuard', 'adguard'), 'npm': ('Nginx Proxy Manager', 'npm'),
         'vaultwarden': ('Vaultwarden', 'vaultwarden'), 'omniroute': ('OmniRoute', 'omniroute')}
 # El escáner de CVE, desde el repositorio oficial (trivy.dev, «Installation»).
@@ -336,7 +341,32 @@ class Atalaya:
             raise SystemExit(f'El CT {ct} no tiene una IP privada. Revísalo y repite.')
         self.keep(monitoring_ct=int(ct), monitoring_ip=address)
         self.step_script('Actualizar Monitoring', 'monitoring-71.py', 'instalar', ct)
+        self.sync_monitoring()     # monitoring-71 trae versiones anteriores de algunos
         self.panels()
+
+    def sync_monitoring(self):
+        ct = str(ajustes.load()['monitoring_ct'])
+        cloudflare = self.works(ct, 'test', '-f', GUARD + '.sin-ip')
+        for target in OWN_FILES:
+            if not self.works(ct, 'test', '-f', target):
+                continue
+            text = (HERE / 'v7/root' / target.lstrip('/')).read_text(encoding='utf-8')
+            if target == GUARD and cloudflare:
+                self.push(ct, GUARD + '.sin-ip', text)     # «revertir» vuelve a la versión nueva
+                text = self.cloudflare_patch(text)
+            self.push(ct, target, text)
+
+    def cloudflare_patch(self, text):
+        spec = importlib.util.spec_from_file_location('cloudflare_ip', HERE / 'cloudflare-ip.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.patch(text)
+
+    def push(self, ct, target, text):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'fichero'
+            source.write_text(text, encoding='utf-8', newline='\n')
+            self.host('pct', 'push', ct, str(source), target)
 
     def panels(self):
         for name, *args in EXTRAS:
@@ -480,6 +510,7 @@ class Atalaya:
     def update(self):
         """Vuelve a aplicar lo instalado. Lo que ya está en marcha conserva sus claves."""
         pieces = ajustes.load()['piezas']
+        self.sync_monitoring()
         self.script('grafana-elite.py', 'revertir', check=False)
         self.script('grafana-elite.py', 'instalar')
         if 'telegram' in pieces:

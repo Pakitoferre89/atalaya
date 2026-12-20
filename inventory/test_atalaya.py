@@ -345,5 +345,38 @@ class Shell(unittest.TestCase):
         self.assertNotIn('\r', (ROOT / 'instalar.sh').read_bytes().decode())
 
 
+class OwnFiles(Base):
+    """Lo que sale del repositorio y vive dentro de Monitoring también se actualiza."""
+
+    GUARD = '/opt/monitor-compose/guard-v4/guard.py'
+
+    def sync(self, *missing):
+        sent = {}
+
+        def host(*command, **options):
+            if command[:2] == ('pct', 'push'):
+                sent[command[4]] = Path(command[3]).read_text(encoding='utf-8')
+            return self.host(*command, **options)
+
+        self.host.fail = tuple(f'test -f {path}' for path in missing)
+        atalaya.Atalaya(host, Screen()).sync_monitoring()
+        return sent
+
+    def test_the_repository_versions_are_pushed_to_monitoring(self):
+        sent = self.sync(self.GUARD + '.sin-ip')
+        self.assertIn('n>=150', sent[self.GUARD])
+        self.assertIn('nodo.py', sent['/opt/monitor-compose/consola.py'])
+        self.assertNotIn(self.GUARD + '.sin-ip', sent)
+
+    def test_with_cloudflare_the_patch_is_kept_and_its_copy_renewed(self):
+        sent = self.sync()
+        self.assertIn('def lugar(', sent[self.GUARD])
+        self.assertIn('n>=150', sent[self.GUARD])
+        self.assertNotIn('def lugar(', sent[self.GUARD + '.sin-ip'])
+
+    def test_a_file_that_is_not_there_is_left_alone(self):
+        self.assertNotIn(self.GUARD, self.sync(self.GUARD, self.GUARD + '.sin-ip'))
+
+
 if __name__ == '__main__':
     unittest.main()
