@@ -1,36 +1,32 @@
-# Atalaya
+<p align="center">
+  <img src="docs/banner.svg" alt="Atalaya: vigila tu homelab Proxmox" width="100%">
+</p>
 
-Vigilancia de un homelab con Proxmox: paneles de Grafana, avisos por Telegram, bloqueos de
-Cloudflare, análisis de CVE con parches automáticos, actualización de aplicaciones con un botón y
-agentes que revisan las dependencias de tus proyectos y proponen cambios.
+<p align="center">
+  <img alt="Proxmox VE" src="https://img.shields.io/badge/Proxmox-VE-E57000?logo=proxmox&logoColor=white">
+  <img alt="Grafana" src="https://img.shields.io/badge/Grafana-paneles-F46800?logo=grafana&logoColor=white">
+  <img alt="Telegram" src="https://img.shields.io/badge/Telegram-botones-26A5E4?logo=telegram&logoColor=white">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white">
+  <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/badge/licencia-MIT-3DA639"></a>
+</p>
 
-**Guía completa paso a paso (GitHub, Cloudflare, Telegram, OPNsense…): [GUIA.md](GUIA.md)**
+<p align="center">
+  <a href="#-instalación">Instalar</a> ·
+  <a href="#-qué-hace">Qué hace</a> ·
+  <a href="#-cómo-funciona">Cómo funciona</a> ·
+  <a href="GUIA.md">Guía paso a paso</a> ·
+  <a href="ADRs">Decisiones</a>
+</p>
 
-## Qué necesitas
+---
 
-Siempre:
+**Atalaya** reúne en un solo sitio lo que suele estar repartido: qué corre en tu Proxmox, qué
+falla, quién llama a la puerta, qué está sin parchear y qué dependencias de tus proyectos se han
+quedado viejas. Arregla sola lo que es seguro arreglar y **para lo demás te manda un botón**.
 
-- Un nodo **Proxmox VE** con acceso como `root` a su Shell e Internet.
-- Almacenamiento de contenedores **con snapshots** (LVM-Thin, ZFS o Btrfs) y un almacenamiento
-  `local` para plantillas.
-- Libre para Monitoring: **32 GB de disco, 4 GB de memoria y 4 núcleos**.
+## ⚡ Instalación
 
-Según las piezas que marques:
-
-| Pieza | Necesitas |
-|---|---|
-| Avisos por Telegram | un bot de @BotFather y tu ID numérico |
-| Detalle de Cloudflare | un dominio en Cloudflare, su Zone ID y un token de solo lectura |
-| Análisis de CVE y parches | nada: Atalaya instala Trivy en Monitoring |
-| Botones de actualizar y desplegar | el bot, un token de GitHub de escritura y proyectos con git y docker compose |
-| Agentes de dependencias | otro contenedor (16 GB, 4 GB, 2 núcleos), dos tokens de GitHub y un servidor de IA |
-
-**Cloudflare, OPNsense y Nginx Proxy Manager no son obligatorios.** Sin ellos todo lo demás funciona
-igual; sus paneles quedan sin datos. Se pueden conectar más adelante.
-
-## Instalación
-
-En la Shell del nodo Proxmox, como root:
+En la Shell del nodo Proxmox, como `root`:
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pakitoferre89/atalaya/main/instalar.sh)"
@@ -38,8 +34,89 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pakitoferre89/atalaya/ma
 
 Se abre un menú. Después se vuelve a él con `atalaya`.
 
-La instalación **rápida** coge el siguiente número libre y red por DHCP, y solo pide confirmar. La
-**avanzada** pregunta cada dato. Los valores se pueden fijar delante del comando:
+> [!WARNING]
+> La instalación de cero todavía no se ha ensayado en un nodo real. Pruébala primero con
+> contenedores que puedas borrar.
+
+## 🔭 Qué hace
+
+| | Pieza | Qué te da |
+|---|---|---|
+| 📊 | **Paneles** (siempre) | resumen, equipos, Proxmox, tráfico web, seguridad, Cloudflare y agentes en Grafana |
+| 🔔 | **Telegram** | avisos de caídas, picos y bloqueos, y un resumen diario |
+| 🛡️ | **CVE y parches** | analiza cada contenedor e imagen con Trivy y parchea de madrugada |
+| 🚀 | **Botones** | actualiza aplicaciones y despliega tus proyectos, con snapshot y marcha atrás |
+| 🤖 | **Agentes** | revisan tus dependencias, arreglan el código si hace falta y abren la propuesta |
+| ☁️ | **Cloudflare** (opcional) | detalle de ataques bloqueados |
+
+**Cloudflare, OPNsense y Nginx Proxy Manager no son obligatorios.** Sin ellos todo lo demás
+funciona igual; sus paneles quedan sin datos. Se pueden conectar más adelante.
+
+## 🧭 Cómo funciona
+
+```mermaid
+flowchart LR
+    subgraph PVE["Nodo Proxmox"]
+        M["CT Monitoring<br/>Grafana · Loki · Prometheus · Trivy"]
+        A["CT Agentes<br/>dependencias e IA"]
+        C["Tus contenedores<br/>y sus imágenes Docker"]
+    end
+    C -- métricas y registros --> M
+    M -- analiza y parchea --> C
+    A -- lee y propone --> G["GitHub"]
+    A -- resultados --> M
+    M -- avisos y botones --> T["Telegram"]
+    T -- pulsas --> D["Desplegar o actualizar<br/>con snapshot"]
+    G --> D
+    D --> C
+```
+
+### 🕓 Un día cualquiera
+
+| Hora | Qué pasa |
+|---|---|
+| 04:00 | parches de seguridad y revisiones estables de Debian, con marcha atrás si algo deja de funcionar |
+| 06:00 | análisis de vulnerabilidades de todo |
+| 07:00 | repaso de las dependencias de tus proyectos |
+| 07:30 | propuestas: rama, cambios comprobados y botón en Telegram |
+| 09:00 | resumen del día en Telegram |
+| cada hora | se analiza lo nuevo o cambiado |
+| cada 6 horas | se buscan parches, versiones nuevas y correcciones que antes no existían |
+
+Los horarios del análisis, los parches y los agentes se cambian en el menú.
+
+### 🚦 Qué hace solo y qué te pregunta
+
+| ✅ Solo | ✋ Con tu botón | 📣 Solo avisa |
+|---|---|---|
+| parches del sistema, con snapshot | desplegar un proyecto | imágenes de bases de datos con versión nueva |
+| análisis e inventario | actualizar una aplicación | fallos críticos sin corrección, y cuándo sale |
+| vigilar caídas y picos de tráfico | integrar una propuesta del agente | si un fallo sin arreglo te afecta |
+
+Puedes dejar contenedores fuera de los parches (**Contenedores que no se parchean**).
+
+## 🧰 Qué necesitas
+
+- Un nodo **Proxmox VE** con acceso como `root` a su Shell e Internet.
+- Almacenamiento de contenedores **con snapshots** (LVM-Thin, ZFS o Btrfs) y un almacenamiento
+  `local` para plantillas.
+- Libre para Monitoring: **32 GB de disco, 4 GB de memoria y 4 núcleos**.
+
+| Si marcas | Además necesitas |
+|---|---|
+| Avisos por Telegram | un bot de @BotFather y tu ID numérico |
+| Detalle de Cloudflare | un dominio, su Zone ID y un token de solo lectura |
+| Análisis de CVE y parches | nada: Atalaya instala Trivy |
+| Botones | el bot, un token de GitHub de escritura y proyectos con git y docker compose |
+| Agentes | otro contenedor (16 GB, 4 GB, 2 núcleos), dos tokens de GitHub y un servidor de IA |
+
+<details>
+<summary><b>Opciones de instalación</b></summary>
+
+<br>
+
+La instalación **rápida** coge el siguiente número libre y red por DHCP, y solo pide confirmar.
+La **avanzada** pregunta cada dato. Los valores se pueden fijar delante del comando:
 
 ```bash
 var_ctid=210 var_ram=8192 var_disk=64 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pakitoferre89/atalaya/main/instalar.sh)"
@@ -55,34 +132,32 @@ var_ctid=210 var_ram=8192 var_disk=64 bash -c "$(curl -fsSL https://raw.githubus
 Para el CT de agentes, las mismas con `var_agentes_`: `var_agentes_ram=8192`. La salida larga se
 guarda en `/var/log/atalaya.log`.
 
-> **Aviso:** la instalación de cero todavía no se ha ensayado en un nodo real. Pruébala primero
-> con contenedores que puedas borrar.
-
-- **Instalar de cero** crea un contenedor Debian 13 para Monitoring y, si marcas los agentes, otro.
-  No reutiliza números en uso y enseña lo que va a crear antes de empezar.
+- **Instalar de cero** crea un contenedor Debian 13 para Monitoring y, si marcas los agentes,
+  otro. No reutiliza números en uso y enseña lo que va a crear antes de empezar.
 - **Adoptar** lee una instalación ya hecha y escribe su configuración. No reinstala nada.
 
-## Piezas
+</details>
 
-Monitoring y los paneles van siempre. Se marcan aparte: avisos por Telegram, detalle de
-Cloudflare, análisis de CVE y parches, botones de actualizar y desplegar, y agentes de
-dependencias.
+## 🔐 Claves y seguridad
 
-## Claves
+- Cada instalador pide sus claves sin mostrarlas y las guarda en el equipo que las usa. La
+  configuración (`/etc/atalaya/config.json`) no contiene ninguna.
+- Los agentes usan un servidor de IA compatible con la API de Anthropic (por ejemplo, OmniRoute)
+  y un token de GitHub limitado a tus repositorios. **Ningún cambio se integra sin que lo
+  apruebes.**
+- No publiques en Internet Grafana ni el puerto 9443.
 
-Las pide cada instalador, sin mostrarlas, y se guardan en el equipo que las usa. La configuración
-(`/etc/atalaya/config.json`) no contiene ninguna.
+## 📚 Más
 
-Los agentes usan un servidor de IA compatible con la API de Anthropic (por ejemplo, OmniRoute) y un
-token de GitHub limitado a tus repositorios. Ningún cambio se integra sin que tú lo apruebes.
+- [GUIA.md](GUIA.md): paso a paso, con GitHub, Cloudflare, Telegram y OPNsense.
+- [ADRs](ADRs): por qué las cosas son como son.
+- Pruebas:
 
-## Licencia
+  ```bash
+  for t in inventory/test_*.py; do python3 -B "$t"; done
+  ```
 
-[MIT](LICENSE). Las bibliotecas incluidas en `v7/root/opt/monitor-compose/app/wheels` conservan su
-propia licencia.
+## 📄 Licencia
 
-## Pruebas
-
-```bash
-for t in inventory/test_*.py; do python3 -B "$t"; done
-```
+[MIT](LICENSE). Las bibliotecas incluidas en `v7/root/opt/monitor-compose/app/wheels` conservan
+su propia licencia.

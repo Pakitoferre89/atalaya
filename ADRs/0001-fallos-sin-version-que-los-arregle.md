@@ -1,6 +1,6 @@
 # ADR 0001 · Fallos que no se arreglan subiendo la versión
 
-- **Estado:** aceptada e implementada; falta estrenarla en real
+- **Estado:** aceptada, implementada y desplegada; falta revisar las primeras respuestas reales
 - **Fecha:** 2026-12-20
 
 ## Contexto

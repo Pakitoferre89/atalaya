@@ -33,6 +33,7 @@ class Finding(unittest.TestCase):
         self.assertIn(publicar.OWNER, text)
         self.assertEqual(publicar.problems(text, [publicar.OWNER[:5]]), [])
         self.assertIn('LICENSE', publicar.INCLUDE)
+        self.assertIn('docs/*.svg', publicar.INCLUDE)
 
     def test_things_shaped_like_keys(self):
         for secret in ('ghp_' + 'a' * 36, 'github_pat_' + 'b' * 40, '123456789:' + 'C' * 35,
