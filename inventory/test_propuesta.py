@@ -503,6 +503,60 @@ class Majors(unittest.TestCase):
         self.assertNotIn('install zod@^4.0.0', second.ran)
 
 
+class PeerWorld(World):
+    """«kysely» declara que necesita a «zod»: por separado, npm no deja subir ninguno."""
+
+    def __init__(self, together=True, **options):
+        super().__init__(new={'kysely': '0.28.18', 'zod': '3.0.0'}, **options)
+        self.together = together
+        self.outdated = {'zod': {'latest': '4.0.0'}, 'kysely': {'latest': '1.0.0'}}
+
+    def clone(self, repo, target):
+        super().clone(repo, target)
+        path = Path(target, 'package-lock.json')
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['packages']['node_modules/kysely']['peerDependencies'] = {'zod': '^3'}
+        path.write_text(json.dumps(data), encoding='utf-8')
+
+    def run(self, folder, *args):
+        if args[0] != 'install':
+            return super().run(folder, *args)
+        specs = [a for a in args[1:] if not a.startswith('--')]
+        self.ran.append('install ' + ' '.join(specs))
+        if len(specs) == 1 or not self.together:
+            return 1, 'npm error ERESOLVE unable to resolve dependency tree'
+        manifest, locked = Path(folder) / 'package.json', Path(folder) / 'package-lock.json'
+        data, packages = json.loads(manifest.read_text()), json.loads(locked.read_text())
+        for spec in specs:
+            name, _, version = spec.rpartition('@')
+            data['dependencies'][name] = version
+            packages['packages'].setdefault('node_modules/' + name, {})['version'] = version[1:]
+        manifest.write_text(json.dumps(data), encoding='utf-8')
+        locked.write_text(json.dumps(packages), encoding='utf-8')
+        return 0, ''
+
+
+class Peers(unittest.TestCase):
+    """Dependencias ligadas (vite y su plugin): solo suben a la vez."""
+
+    def test_linked_packages_are_raised_together(self):
+        world = PeerWorld()
+        event = world.propose()
+        self.assertEqual(event['estado'], 'pr')
+        self.assertIn('install kysely@^1.0.0 zod@^4.0.0', world.ran)
+        self.assertIn('kysely 0.28.18 → 1.0.0', world.body())
+        self.assertIn('zod 3.0.0 → 4.0.0', world.body())
+        self.assertNotIn('❌', world.body())
+
+    def test_if_not_even_together_each_is_reported_and_the_pair_tried_once(self):
+        world = PeerWorld(together=False)
+        failed = {}
+        event = p.propose('yo/app', world, now=NOW, failed=failed)
+        self.assertEqual(event['estado'], 'fallo')
+        self.assertEqual(failed, {'kysely': '1.0.0', 'zod': '4.0.0'})
+        self.assertEqual(world.ran.count('install kysely@^1.0.0 zod@^4.0.0'), 1)
+
+
 PINS = {'flask/json': {'info': {'version': '3.1.0'},
                        'releases': {'2.0.0': [{}], '2.3.0': [{}], '3.1.0': [{}]}},
         'flask/2.0.0/json': {'vulnerabilities': [{'fixed_in': ['2.3.0']}]}}

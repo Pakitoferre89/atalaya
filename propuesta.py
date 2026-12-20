@@ -491,6 +491,21 @@ def section(name, level, checks, security, changes, extra=()):
     return '\n'.join([*text, *extra])
 
 
+def linked(lock, name, candidates):
+    """Las candidatas unidas a «name» por peerDependencies: unas exigen la versión de otras."""
+    packages = lock.get('packages', {})
+    needs = {c: set(packages.get('node_modules/' + c, {}).get('peerDependencies', {}))
+             for c in candidates}
+    group, pending = {name}, [name]
+    while pending:
+        current = pending.pop()
+        for other in candidates:
+            if other not in group and (current in needs[other] or other in needs[current]):
+                group.add(other)
+                pending.append(other)
+    return sorted(group)
+
+
 def npm_majors(io, clean, folder, failed):
     """Cada dependencia directa con versión mayor nueva, de una en una."""
     relative = folder.relative_to(clean)
@@ -514,9 +529,26 @@ def npm_majors(io, clean, folder, failed):
     with Sandbox(clean) as work:
         before = verify(io, work / relative)
     written, notes, changes, unfixed = {}, [], [], []
+    raised, tried = set(), []
+
+    def install(names):
+        specs = [f'{n}@^{wanted[n]}' for n in names]
+        return attempt(io, clean, relative, state, ('install', *specs), before)
+
     for name, latest in wanted.items():
+        if name in raised:
+            continue
+        names = [name]
         try:
-            done = attempt(io, clean, relative, state, ('install', f'{name}@^{latest}'), before)
+            try:
+                done = install(names)
+            except ERRORS:      # sola no entra: con las que dependen de ella, o ella de ellas
+                names = linked(json.loads(state['package-lock.json']), name,
+                               [n for n in wanted if n not in raised])
+                if len(names) == 1 or names in tried:
+                    raise
+                tried.append(names)
+                done = install(names)
         except ERRORS as exc:
             failed[name] = latest
             unfixed.append(f'❌ {name} {latest}: {str(exc)[:300]}')
@@ -525,7 +557,8 @@ def npm_majors(io, clean, folder, failed):
             state = done['state']
             written.update(done['written'])
             notes += [done['note']] if done['written'] else []
-            changes.append(f'{name} {locked[name]} → {latest} (salto de versión mayor)')
+            raised.update(names)
+            changes += [f'{n} {locked[n]} → {wanted[n]} (salto de versión mayor)' for n in names]
     files = {(relative / f).as_posix(): c for f, c in state.items() if c != old.get(f)}
     files.update({(relative / f).as_posix(): c for f, c in written.items()})
     extra = [f'\n**No incluidos:**\n' + '\n'.join(f'- {x}' for x in unfixed)] if unfixed else []
