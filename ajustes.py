@@ -16,6 +16,7 @@ DEFAULTS = dict(
     apps={},                      # aplicación conocida -> CT: {"adguard": 100}
     despliegues={},               # proyectos propios con docker compose
     no_parchear=[],               # CT que nunca se parchean solos
+    apps_recursos={'vaultwarden': {'cores': 4, 'memory': 6144, 'swap': 2048}},  # solo al actualizar
     acortar=[],                   # trozos que sobran en los nombres de los paneles
     piezas=[],                    # lo que se marcó al instalar
 )

@@ -243,6 +243,8 @@ def proposal(name, pull, market):
         text += '\n\n<blockquote>' + '\n'.join(rows) + '</blockquote>'
     if 'Toca el inicio de sesión' in body:
         text += '\n⚠️ Prueba el inicio de sesión después de desplegar.'
+    if '**Imagen**' in body:
+        text += '\n🧱 Actualiza el sistema de la imagen; se comprueba al desplegar.'
     if '**Cambio de paquete**' in body:
         text += '\n⚠️ Cambia un paquete por otro: prueba lo que lo usa antes de darlo por bueno.'
     if market:
@@ -496,6 +498,44 @@ class Service:
                 'GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic $t" && ')
         return self.git(spec, auth + command, input=header + '\n').split()
 
+    def new_fixes(self, now):
+        """Fallos críticos sin corrección: avisa el día que se publica una."""
+        errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
+        first = 'waiting' not in self.state
+        waiting = self.state.setdefault('waiting', {})
+        out = []
+        for ct, name in self.node.eligible():
+            try:
+                text = self.node.read(ct, self.central.FINDINGS)
+                if text is None:
+                    continue        # sin datos no se olvida lo que se esperaba
+                rows = [r for r in json.loads(text) if r.get('prioridad') == 'critica'
+                        and str(r.get('fuente', '')).startswith('Trivy / ')]
+            except errors:
+                continue
+            before, pending = waiting.get(str(ct), []), []
+            for row in rows:
+                source = row['fuente'].removeprefix('Trivy / ')
+                ident = f"{source}|{row['cve']}"
+                if row.get('corregida', '—') == '—':
+                    pending.append(ident)
+                elif ident in before:
+                    if source == self.central.SYSTEM:
+                        how = ('usa el botón de parches' if ct in self.central.NEVER_PATCH
+                               else 'entra con los parches de las 04:00')
+                    else:
+                        how = 'vuelve a desplegar o actualiza la imagen'
+                    out.append(f"• {name} · {row['paquete']} → {row['corregida']} ({row['cve']}): {how}")
+            waiting[str(ct)] = sorted(set(pending))
+        total = sum(map(len, waiting.values()))
+        if first and total:
+            many = 'fallo crítico' if total == 1 else 'fallos críticos'
+            self.say(f'⏳ Hay {total} {many} sin corrección publicada. Te avisaré cuando salga.')
+        if out:
+            more = f'\n… y {len(out) - 15} más en el panel 06.' if len(out) > 15 else ''
+            self.say('🩹 <b>Ya hay corrección</b>\n' + html.escape('\n'.join(out[:15])) + more)
+        self.save()
+
     def new_images(self, now):
         """Imágenes de terceros (bases de datos y demás) con versión nueva. Solo avisa."""
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
@@ -693,7 +733,9 @@ class Service:
             try:
                 self.git(spec, 'git merge --ff-only @{u}')
                 # «--pull»: la imagen base al día, con sus fallos corregidos.
-                self.git(spec, f'docker compose build --pull {service}', timeout=3600)
+                day = dt.datetime.fromtimestamp(now).strftime('%Y-%m-%d')
+                self.git(spec, f'docker compose build --pull --build-arg PARCHES={day} {service}',
+                         timeout=3600)
             except errors as exc:
                 self.git(spec, f'git reset --hard {have}')
                 return result('🟠', f'No compila; {name} sigue como estaba. '
@@ -842,6 +884,19 @@ class Service:
                 stopped.append(f'el servicio {service} no está activo')
         return stopped
 
+    def resources(self, ct, name):
+        """Lo que hay que cambiar para actualizar y con qué se deja como estaba."""
+        wanted = CFG['apps_recursos'].get(name) or {}
+        now = dict(re.findall(r'^(cores|memory|swap): *(\d+)', self.node.pct('config', str(ct)), re.M))
+        raised, back = [], []
+        for key in ('cores', 'memory', 'swap'):
+            # Sin la línea «cores» el CT ya usa todos los núcleos.
+            current = now.get(key, '512' if key == 'swap' else None)
+            if key in wanted and current is not None and int(current) < wanted[key]:
+                raised += ['--' + key, str(wanted[key])]
+                back += ['--' + key, current]
+        return raised, back
+
     def update(self, name, now):
         spec, errors = APPS[name], (RuntimeError, subprocess.TimeoutExpired)
         ct, title = spec['ct'], spec['title']
@@ -857,7 +912,11 @@ class Service:
             before, old = self.node.health(ct), self.installed(name)
             snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
             self.node.snapshot(ct, snapshot)
+            back, stuck = [], ''
             try:
+                raised, back = self.resources(ct, name)
+                if raised:
+                    self.node.pct('set', str(ct), *raised)
                 self.node.run(ct, 'sh', '-c', spec['update'], timeout=3 * 3600)
                 self.sleep(60)      # que vuelvan a arrancar
                 reasons = self.central.worse(before, self.node.health(ct)) + self.active(spec)
@@ -866,9 +925,16 @@ class Service:
                     reasons.append(f'la versión sigue en {old}')
             except errors as exc:
                 reasons = [str(exc)[-200:]]
+            finally:
+                if back:
+                    try:
+                        self.node.pct('set', str(ct), *back)
+                    except errors as exc:
+                        stuck = (f' No se han podido devolver los recursos del CT {ct}: '
+                                 f'{" ".join(back)}.')
             if not reasons:
                 return result('🟢', f'Actualizado de {old} a {new}. El snapshot {snapshot} se '
-                                    'borra en 48 horas.')
+                                    'borra en 48 horas.' + stuck)
             try:
                 self.node.rollback(ct, snapshot)
                 self.sleep(60)
@@ -878,9 +944,9 @@ class Service:
             if missing:
                 self.state.setdefault('keep', []).append(snapshot)
                 return result('🔴', f"REVISAR A MANO: {'; '.join(missing)}. Se conserva el "
-                                    f'snapshot {snapshot}.')
+                                    f'snapshot {snapshot}.' + stuck)
             self.node.pct('delsnapshot', str(ct), snapshot)
-            return result('🟠', 'Deshecho, todo como antes: ' + '; '.join(reasons))
+            return result('🟠', 'Deshecho, todo como antes: ' + '; '.join(reasons) + stuck)
 
 
 # --- Instalación y servicio ---------------------------------------------
@@ -1043,6 +1109,7 @@ def serve():
             if now - state.get('scanned', 0) >= SCAN_EVERY:
                 service.scan(now)
                 service.new_images(now)
+                service.new_fixes(now)
             service.poll(time.time())
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
             print('Ciclo incompleto:', type(exc).__name__, getattr(exc, 'code', ''),

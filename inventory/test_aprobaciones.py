@@ -42,6 +42,8 @@ class Node:
         self.space = 50000
         self.listing = ''
         self.status = {}
+        self.files = {}
+        self.conf = 'arch: amd64\ncores: 1\nmemory: 1024\nswap: 512\n'
 
     def eligible(self):
         return self.cts
@@ -78,6 +80,8 @@ class Node:
     def pct(self, *args):
         if args[0] == 'listsnapshot':
             return self.listing
+        if args[0] == 'config':
+            return self.conf
         self.log.append(('pct', *args))
         return ''
 
@@ -87,6 +91,9 @@ class Node:
     def simulation(self, ct):
         return ''.join(f'Inst {p} [1] (2 Debian-Security:13 [amd64])\n'
                        for p in self.packages.get(ct, []))
+
+    def read(self, ct, path):
+        return self.files.get(ct)
 
     def patch_status(self, ct):
         return self.status.get(ct)
@@ -157,6 +164,93 @@ class Base(unittest.TestCase):
     def accept(self, data, now=NOW):
         self.press(data, now)
         self.press(self.bot.buttons()[0], now)
+
+
+class Resources(Base):
+    """Vaultwarden compila: necesita más máquina solo mientras se actualiza."""
+
+    def offer(self, after='1.38.0'):
+        self.published['vaultwarden'] = '1.38.0'
+        if after:
+            self.node.after[103] = after
+        self.service.scan(NOW)
+        return self.bot.buttons()[0]
+
+    def sets(self):
+        return [row for row in self.node.log if row[:2] == ('pct', 'set')]
+
+    def test_raised_before_compiling_and_returned_after(self):
+        self.accept(self.offer())
+        self.assertEqual(self.sets(), [
+            ('pct', 'set', '103', '--cores', '4', '--memory', '6144', '--swap', '2048'),
+            ('pct', 'set', '103', '--cores', '1', '--memory', '1024', '--swap', '512')])
+        kinds = self.node.kinds()
+        self.assertLess(kinds.index('snapshot'), self.node.log.index(self.sets()[0]))
+        self.assertLess(self.node.log.index(self.sets()[0]), kinds.index('orden'))
+        self.assertLess(kinds.index('orden'), self.node.log.index(self.sets()[1]))
+
+    def test_returned_also_when_the_update_fails(self):
+        self.node.fail = 'update'
+        self.node.conf = 'cores: 1\nmemory: 1024\nswap: 512\n'
+        self.accept(self.offer(after=None))
+        self.assertIn('rollback', self.node.kinds())
+        self.assertEqual(self.sets()[-1][-6:], ('--cores', '1', '--memory', '1024', '--swap', '512'))
+
+    def test_never_lowers_what_it_already_has(self):
+        self.node.conf = 'cores: 8\nmemory: 2048\nswap: 4096\n'
+        self.accept(self.offer())
+        self.assertEqual(self.sets()[0], ('pct', 'set', '103', '--memory', '6144'))
+        self.assertEqual(self.sets()[1], ('pct', 'set', '103', '--memory', '2048'))
+
+    def test_other_apps_are_left_alone(self):
+        self.accept(self.offer_adguard())
+        self.assertEqual(self.sets(), [])
+
+
+class Fixes(Base):
+    """Lo que hoy no tiene corrección, y el aviso el día que sale."""
+
+    def put(self, ct, *rows):
+        self.node.files[ct] = app.json.dumps([
+            dict(paquete=pkg, version='1.0', corregida=fixed, cve=cve, prioridad=level,
+                 fuente=f'Trivy / {source}') for pkg, cve, fixed, level, source in rows])
+
+    def test_the_first_round_only_counts_what_is_waiting(self):
+        self.put(102, ('libxml2', 'CVE-1', '—', 'critica', 'Paquetes del CT'),
+                 ('tar', 'CVE-2', '—', 'alta', 'Paquetes del CT'),
+                 ('perl', 'CVE-3', '2.0', 'critica', 'Paquetes del CT'))
+        self.service.new_fixes(NOW)
+        self.assertEqual(len(self.bot.texts()), 1)
+        self.assertIn('1 fallo crítico', self.bot.results())
+
+    def test_tells_once_when_the_fix_appears(self):
+        self.put(102, ('libxml2', 'CVE-1', '—', 'critica', 'Paquetes del CT'))
+        self.service.new_fixes(NOW)
+        self.service.new_fixes(NOW)
+        self.assertEqual(len(self.bot.texts()), 1)
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'critica', 'Paquetes del CT'))
+        self.service.new_fixes(NOW)
+        self.service.new_fixes(NOW)
+        self.assertEqual(len(self.bot.texts()), 2)
+        last = self.bot.texts()[-1]
+        for text in ('Tienda', 'libxml2', 'CVE-1', '2.1', 'parches'):
+            self.assertIn(text, last)
+
+    def test_in_an_image_it_says_to_deploy(self):
+        self.put(102, ('openssl', 'CVE-9', '—', 'critica', 'tienda-app-1'))
+        self.service.new_fixes(NOW)
+        self.put(102, ('openssl', 'CVE-9', '3.0', 'critica', 'tienda-app-1'))
+        self.service.new_fixes(NOW)
+        self.assertIn('despleg', self.bot.texts()[-1])
+
+    def test_an_unreadable_ct_does_not_forget(self):
+        self.put(102, ('libxml2', 'CVE-1', '—', 'critica', 'Paquetes del CT'))
+        self.service.new_fixes(NOW)
+        kept = self.node.files.pop(102)
+        self.service.new_fixes(NOW)
+        self.node.files[102] = kept.replace('"\\u2014"', '"2.1"')
+        self.service.new_fixes(NOW)
+        self.assertIn('2.1', self.bot.texts()[-1])
 
 
 class Permissions(Base):
@@ -649,7 +743,7 @@ class Deploying(DeployBase):
         self.assertEqual(self.hub.merged, ['f00'])
         self.assertEqual(self.node.kinds()[0], 'snapshot')
         orders = ' ; '.join(self.node.orders())
-        self.assertLess(orders.index('merge --ff-only'), orders.index('docker compose build --pull app'))
+        self.assertLess(orders.index('merge --ff-only'), orders.index('docker compose build --pull --build-arg PARCHES=20'))
         self.assertLess(orders.index('build --pull'), orders.index('docker compose up -d app'))
         self.assertIn('🟢', self.bot.results())
         self.assertIn('"desplegado"', ' '.join(r[2] for r in self.node.log if r[0] == 'loki'))

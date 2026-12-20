@@ -198,6 +198,9 @@ repositorio oficial.
 tocarse nunca: bases de datos, gestores de claves, todo lo crítico. Los horarios se cambian en
 **Horarios**.
 
+Con los botones de Telegram instalados, también avisa el día que sale la corrección de un fallo
+crítico que no la tenía.
+
 ## 8. GitHub (opcional)
 
 Lo usan los agentes de dependencias y los botones de desplegar. Tus repositorios necesitan
@@ -289,6 +292,12 @@ Para un repositorio privado, usa una clave de solo lectura (*deploy key*):
 Antes de desplegar se hace un snapshot. Al reconstruir se descarga la imagen base más reciente
 (`--pull`); si algo no arranca, vuelven el código y las imágenes de antes. Las imágenes de bases
 de datos no se tocan.
+
+Cuando no hay dependencias que subir, propone una vez que cada `Dockerfile` actualice el sistema
+de su base (y `npm`) al construirse. Desde entonces cada despliegue recoge las correcciones.
+
+Al actualizar Vaultwarden, que compila, su contenedor recibe más núcleos, memoria y swap solo
+mientras dura. Las cifras se cambian en `apps_recursos`.
 
 Si un fallo grave no se arregla subiendo la versión, la IA lee el código y dice si te afecta, no
 lo parece o no se puede saber. Es una opinión: el fallo sigue contando. Si el paquete está

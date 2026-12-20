@@ -95,6 +95,63 @@ class World:
         return next(b['body'] for m, path, b in self.sent if m == 'POST')
 
 
+class Images(unittest.TestCase):
+    def test_debian_stage_is_upgraded_right_after_its_from(self):
+        text = 'FROM node:22-bookworm-slim AS deps\nRUN npm ci\nFROM node:22-bookworm-slim\nUSER node\n'
+        done = p.refresh_image(text)
+        last = done.split('FROM node:22-bookworm-slim\n')[-1]
+        self.assertLess(last.index('ARG PARCHES'), last.index('USER node'))
+        self.assertIn('apt-get upgrade -y', last)
+        self.assertIn('npm install -g npm@11', last)
+        self.assertEqual(done.count('ARG PARCHES'), 1)
+
+    def test_alpine_without_node_only_upgrades_the_system(self):
+        done = p.refresh_image('FROM node:20-alpine AS build\nRUN x\nFROM nginx:1.27-alpine\n')
+        self.assertIn('apk upgrade --no-cache', done)
+        self.assertNotIn('npm@11', done)
+
+    def test_a_stage_built_on_another_inherits_its_system(self):
+        done = p.refresh_image('FROM --platform=linux/amd64 node:20-alpine AS base\nFROM base\n')
+        self.assertIn('apk upgrade --no-cache && npm install -g npm@11', done)
+
+    def test_what_it_does_not_know_is_left_alone(self):
+        for text in ('FROM scratch\n', 'FROM gcr.io/distroless/nodejs22\n', 'FROM ${BASE}\n',
+                     'FROM node:18-alpine\nARG PARCHES=\n', 'RUN x\n'):
+            self.assertEqual(p.refresh_image(text), text)
+
+    def test_old_node_keeps_its_npm(self):
+        self.assertNotIn('npm@11', p.refresh_image('FROM node:18-alpine\n'))
+
+    def test_it_is_proposed_when_there_is_nothing_else(self):
+        world = ImageWorld()
+        event = world.propose()
+        self.assertEqual(event['estado'], 'pr')
+        self.assertEqual(sorted(world.published['files']), ['front/Dockerfile'])
+        self.assertTrue(world.published['branch'].startswith('agente/imagen-'))
+        self.assertIn('**Imagen**', world.body())
+
+    def test_a_closed_one_is_not_proposed_again(self):
+        world = ImageWorld(closed=[{'head': {'ref': 'agente/imagen-1'}, 'merged_at': None}])
+        self.assertEqual(world.propose()['estado'], 'nada')
+        self.assertIsNone(world.published)
+
+
+class ImageWorld(World):
+    def __init__(self, closed=()):
+        super().__init__(new={'kysely': '0.28.18', 'zod': '3.0.0'})
+        self.closed = list(closed)
+
+    def clone(self, repo, target):
+        super().clone(repo, target)
+        (Path(target) / 'front').mkdir()
+        (Path(target) / 'front/Dockerfile').write_text('FROM nginx:alpine\n', encoding='utf-8')
+
+    def api(self, method, path, body=None):
+        if 'state=closed' in path:
+            return self.closed
+        return super().api(method, path, body)
+
+
 class Proposing(unittest.TestCase):
     def test_a_working_update_becomes_a_pull_request(self):
         world = World()

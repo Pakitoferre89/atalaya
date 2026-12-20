@@ -760,6 +760,59 @@ def folders_of(clean):
                                          if f not in node]
 
 
+def system_of(image):
+    """Qué gestor de paquetes trae la base, si es de las conocidas."""
+    name, _, tag = image.split('@')[0].rpartition('/')[2].partition(':')
+    if name not in ('node', 'python', 'nginx', 'debian', 'ubuntu', 'alpine'):
+        return None
+    return 'apk' if name == 'alpine' or 'alpine' in tag else 'apt'
+
+
+def refresh_image(text):
+    """Que la última fase actualice el sistema de su base al construirse."""
+    if re.search(r'^ARG\s+PARCHES\b', text, re.M):
+        return text
+    stages, final = {}, None
+    for found in re.finditer(r'^FROM[ \t]+(?:--\S+[ \t]+)*(\S+)(?:[ \t]+AS[ \t]+(\S+))?[^\n]*$',
+                             text, re.M | re.I):
+        image = stages.get(found[1].lower(), found[1])
+        stages[(found[2] or '').lower()] = image
+        final = (image, found.end())
+    system = final and system_of(final[0])
+    if not system:
+        return text
+    command = ('apk upgrade --no-cache' if system == 'apk' else
+               'apt-get update && apt-get upgrade -y --no-install-recommends && '
+               'rm -rf /var/lib/apt/lists/*')
+    node = re.match(r'(?:.*/)?node:(\d+)', final[0])
+    if node and (int(node[1]) in (20, 22) or int(node[1]) >= 24):     # las que admiten npm 11
+        command += ' && npm install -g npm@11 --no-audit --no-fund'
+    block = ('\n# El sistema de la base, al día en cada despliegue (PARCHES cambia cada día).\n'
+             f'ARG PARCHES=\nRUN {command}')
+    return text[:final[1]] + block + text[final[1]:]
+
+
+def refresh_images(clean):
+    files, lines = {}, []
+    for path in sorted(clean.rglob('*')):
+        relative = path.relative_to(clean).as_posix()
+        name = path.name.lower()
+        if (name != 'dockerfile' and not name.startswith('dockerfile.')
+                and not name.endswith('.dockerfile')) or 'dev' in name.replace('dockerfile', ''):
+            continue
+        if 'node_modules' in path.parts or not path.is_file() or path.is_symlink():
+            continue
+        old = read(path)
+        new = refresh_image(old)
+        if new != old:
+            files[relative] = new
+            lines.append(f'- {relative}')
+    text = ('**Imagen**\n' + '\n'.join(lines) + '\n\nActualiza el sistema de la base (y npm) cada vez '
+            'que se despliega. Aquí no hay Docker: se comprueba al construir y, si falla, no se '
+            'despliega.') if files else ''
+    return dict(files=files, text=text)
+
+
 def propose(repo, io, now=None, send=True, failed=None):
     now = int(time.time()) if now is None else now
     event = dict(tipo='propuesta', repo=repo.split('/')[-1], estado='nada', url='', motivo='',
@@ -776,8 +829,17 @@ def propose(repo, io, now=None, send=True, failed=None):
             files, sections, problems, fixed, left, reasons = {}, [], [], [], [], []
             failed = {} if failed is None else failed
             title, prefix = 'Actualizar dependencias y fallos de seguridad', 'dependencias'
-            for stage in ('seguro', 'mayores', 'paquete'):
+            for stage in ('seguro', 'mayores', 'paquete', 'imagen'):
                 if files:
+                    break
+                if stage == 'imagen':
+                    closed = io.api('GET', f'/repos/{repo}/pulls?state=closed&per_page=100')
+                    if not any(pull['head']['ref'].startswith('agente/imagen-')
+                               and not pull.get('merged_at') for pull in closed):
+                        done = refresh_images(clean)
+                        if done['files']:
+                            title, prefix = 'Sistema de la imagen al día', 'imagen'
+                            files, sections = done['files'], [done['text']]
                     break
                 majors = stage == 'mayores'     # solo cuando lo anterior no propone nada
                 if majors:
