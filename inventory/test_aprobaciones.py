@@ -793,7 +793,7 @@ class NewImages(DeployBase):
         self.world()
         self.service.new_images(NOW)
         self.service.new_images(NOW + 6 * 3600)
-        self.assertEqual(len(self.told()), 1)
+        self.assertEqual(len(self.told()), len(app.DEPLOY))     # una vez por proyecto
         self.assertNotIn('tienda-app', self.told()[0])
 
     def test_nothing_is_said_when_it_is_the_one_in_use(self):
