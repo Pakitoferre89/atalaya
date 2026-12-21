@@ -13,7 +13,10 @@ intel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(intel)
 
 DAY = 86400
-KEV = json.dumps({'vulnerabilities': [{'cveID': 'CVE-2024-0001'}, {'cveID': 'CVE-2023-9999'}]}).encode()
+KEV = json.dumps({'vulnerabilities': [
+    {'cveID': 'CVE-2024-0001', 'vulnerabilityName': 'Foo Out-of-bounds Read Vulnerability',
+     'shortDescription': 'Foo contains an out-of-bounds read.', 'knownRansomwareCampaignUse': 'Known'},
+    {'cveID': 'CVE-2023-9999'}]}).encode()
 EPSS = gzip.compress(b'#model_version:v2025.03.14,score_date:2026-12-20\n'
                      b'cve,epss,percentile\nCVE-2024-0001,0.91000,0.99\nCVE-2022-1111,0.00200,0.20\n')
 
@@ -46,6 +49,22 @@ class Base(unittest.TestCase):
 
 
 class Lists(Base):
+    def test_the_name_and_summary_of_what_is_exploited_come_from_the_same_list(self):
+        box = self.make()
+        box.kev()
+        notes = box.kev_notes({'CVE-2024-0001', 'CVE-2022-5555'})
+        self.assertEqual(set(notes), {'CVE-2024-0001'})
+        self.assertEqual(notes['CVE-2024-0001']['name'], 'Foo Out-of-bounds Read Vulnerability')
+        self.assertEqual(notes['CVE-2024-0001']['summary'], 'Foo contains an out-of-bounds read.')
+
+    def test_without_the_list_there_are_no_notes_and_no_failure(self):
+        self.assertEqual(self.make(Net()).kev_notes({'CVE-2024-0001'}), {})
+
+    def test_a_cve_without_description_still_has_empty_text(self):
+        box = self.make()
+        box.kev()
+        self.assertEqual(box.kev_notes({'CVE-2023-9999'})['CVE-2023-9999'], dict(name='', summary=''))
+
     def test_kev_is_a_set_of_cves(self):
         self.assertEqual(self.make().kev(), {'CVE-2024-0001', 'CVE-2023-9999'})
 

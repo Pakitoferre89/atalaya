@@ -637,6 +637,25 @@ class Service:
             self.say('🩹 <b>Ya hay corrección</b>\n' + html.escape('\n'.join(out[:15])) + more)
         self.save()
 
+    @staticmethod
+    def kev_entry(cve, entry, note):
+        """Un CVE: dónde está, cómo se arregla, qué es (resumen de CISA) y dónde consultarlo."""
+        text = html.escape(f"• {cve} · {entry['package']} ({', '.join(entry['where'])}): "
+                           f"{'; '.join(entry['how'])}")
+        if note and (note.get('name') or note.get('summary')):
+            summary = ' '.join(note.get('summary', '').split())
+            if len(summary) > 160:
+                summary = summary[:160].rsplit(' ', 1)[0] + '…'
+            text += '\n<i>' + html.escape(note.get('name', '')) + '</i>'
+            if summary:
+                text += ' — ' + html.escape(summary)
+        if re.fullmatch(r'CVE-\d{4}-\d{4,7}', str(cve)):
+            text += (f'\n<a href="https://osv.dev/vulnerability/{cve}">OSV</a> · '
+                     f'<a href="https://nvd.nist.gov/vuln/detail/{cve}">NVD</a> · '
+                     '<a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog'
+                     f'?search_api_fulltext={cve}">CISA</a>')
+        return text
+
     def new_exploited(self, now):
         """Avisa de la base de datos vieja y de los CVE de tus equipos que se están explotando."""
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
@@ -680,13 +699,16 @@ class Service:
                 if how not in entry['how']:
                     entry['how'].append(how)
         if found:
-            out = [f"• {cve} · {entry['package']} ({', '.join(entry['where'])}): {'; '.join(entry['how'])}"
-                   for cve, entry in found.items()]
-            more = f'\n… y {len(out) - 15} más.' if len(out) > 15 else ''
+            try:
+                notes = intel.kev_notes(set(found))
+            except (AttributeError,) + errors:
+                notes = {}
+            out = [self.kev_entry(cve, entry, notes.get(cve)) for cve, entry in found.items()]
+            more = f'\n… y {len(out) - 6} más.' if len(out) > 6 else ''
             self.say('🟠 <b>Vulnerabilidad conocida en tus equipos</b>\n'
                      'Figura en el catálogo KEV de CISA: otros atacantes ya la han usado en el mundo. '
                      '<b>No significa que te estén atacando</b> ni que estés expuesto; conviene '
-                     'arreglarla pronto.\n' + html.escape('\n'.join(out[:15])) + more)
+                     'arreglarla pronto.\n\n' + '\n\n'.join(out[:6]) + more)
             self.state['kev2'] = sorted(told)
             self.save()
 

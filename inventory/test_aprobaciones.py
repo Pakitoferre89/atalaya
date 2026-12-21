@@ -294,6 +294,10 @@ class Exploited(Base):
         def kev(self):
             return self.listed
 
+        def kev_notes(self, cves):
+            return {c: dict(name='Foo Out-of-bounds Read Vulnerability',
+                            summary='Foo contains an out-of-bounds read.') for c in cves}
+
     def setUp(self):
         super().setUp()
         self.kev, self.age = {'CVE-1'}, 5
@@ -322,6 +326,47 @@ class Exploited(Base):
         self.assertNotIn('🚨', text)
         self.assertNotIn('Se están explotando', text)
         self.assertIn('No significa que te estén atacando', text)
+
+    def test_each_cve_has_a_summary_and_links_to_its_sources(self):
+        self.put(102, ('libxml2', 'CVE-2026-1234', '2.1', 'alta', 'Paquetes del CT'))
+        self.kev = {'CVE-2026-1234'}
+        self.service.new_exploited(NOW)
+        text = self.bot.texts()[0]
+        self.assertIn('Foo Out-of-bounds Read Vulnerability', text)
+        self.assertIn('Foo contains an out-of-bounds read.', text)
+        for link in ('https://osv.dev/vulnerability/CVE-2026-1234',
+                     'https://nvd.nist.gov/vuln/detail/CVE-2026-1234',
+                     'known-exploited-vulnerabilities-catalog'):
+            self.assertIn(link, text)
+
+    def test_a_long_summary_is_cut(self):
+        class Long(self.Intel):
+            def kev_notes(self, cves):
+                return {c: dict(name='N', summary='palabra ' * 100) for c in cves}
+        self.node.intelligence = lambda: (Long(self.kev), self.age)
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
+        self.service.new_exploited(NOW)
+        self.assertLess(len(self.bot.texts()[0]), 900)
+        self.assertIn('…', self.bot.texts()[0])
+
+    def test_without_notes_the_notice_still_goes_out(self):
+        class Plain:
+            def kev(self):
+                return {'CVE-1'}
+        self.node.intelligence = lambda: (Plain(), 5)
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
+        self.service.new_exploited(NOW)
+        self.assertIn('CVE-1', self.bot.texts()[0])
+
+    def test_text_from_the_list_cannot_break_the_message(self):
+        class Evil(self.Intel):
+            def kev_notes(self, cves):
+                return {c: dict(name='<b>x', summary='a & <i>b') for c in cves}
+        self.node.intelligence = lambda: (Evil(self.kev), self.age)
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
+        self.service.new_exploited(NOW)
+        self.assertIn('&lt;b&gt;x', self.bot.texts()[0])
+        self.assertNotIn('<i>b', self.bot.texts()[0])
 
     def test_a_container_says_when_the_fix_will_reach_you(self):
         self.put(102, ('libxslt', 'CVE-1', '1.2', 'alta', 'tienda-db-1'))

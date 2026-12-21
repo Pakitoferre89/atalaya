@@ -121,6 +121,19 @@ class Intel:
         """CVE que se están explotando (CISA KEV), o None si no hay datos fiables."""
         return self.load('kev.json', KEV_URL, parse_kev)
 
+    def kev_notes(self, cves):
+        """Nombre y resumen (en inglés, tal como los publica CISA) de cada CVE de la lista KEV.
+
+        Lee la lista que ya descargó kev(); sin ella devuelve {} (el aviso sale igual, sin resumen)."""
+        try:
+            items = json.loads((self.folder / 'kev.json').read_text(encoding='utf-8'))['vulnerabilities']
+        except (OSError, ValueError, KeyError, TypeError):
+            return {}
+        wanted = set(cves)
+        return {item['cveID']: dict(name=str(item.get('vulnerabilityName', '')),
+                                    summary=str(item.get('shortDescription', '')))
+                for item in items if isinstance(item, dict) and item.get('cveID') in wanted}
+
     def epss(self):
         """Probabilidad de explotación de cada CVE (EPSS), o None si no hay datos fiables."""
         return self.load('epss.csv.gz', EPSS_URL, parse_epss)
