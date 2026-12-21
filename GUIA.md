@@ -107,13 +107,6 @@ pct exec <CT> -- monitoring
 | 10 Telegram | avisos propios de Monitoring | **omítelo** si usas la pieza de Telegram de Atalaya |
 | 11 Verificación general | comprueba todo | nada |
 
-**Entrar desde fuera de tu red (WireGuard u otra VPN).** Por defecto solo se permite entrar desde
-las redes privadas que indicas en el paso 03. Para entrar por una VPN, añade su red en la misma
-pregunta (**Redes adicionales de administración autorizadas, incluidas VLAN y WireGuard**), por
-ejemplo `10.10.10.0/24`. Además hace falta, en tu router o cortafuegos, una regla que deje a esa
-red llegar a Monitoring por TCP 443, y que en el cliente VPN `AllowedIPs` incluya la red de
-Monitoring. No abras Grafana a Internet.
-
 ### Pasos 04 a 06: en otra Shell del nodo
 
 ```bash
