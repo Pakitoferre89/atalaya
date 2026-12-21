@@ -92,6 +92,24 @@ class Priorities(unittest.TestCase):
         self.assertEqual(steps[-1]['color'], 'red')
 
 
+class Rankings(unittest.TestCase):
+    """Un ranking pide un valor por equipo (instantáneo): con una consulta de rango, el rediseño
+    lo convierte en una fila por cada muestra del periodo y cada equipo sale decenas de veces."""
+
+    def test_every_bar_panel_asks_for_the_current_value(self):
+        bars = [p for p in panel.dashboard()['panels'] if p['type'] == 'bargauge']
+        self.assertTrue(bars)
+        for item in bars:
+            for target in item['targets']:
+                self.assertTrue(target.get('instant'), item['title'])
+                self.assertFalse(target.get('range'), item['title'])
+
+    def test_the_apt_and_age_panels_are_among_them(self):
+        titles = {p['title'] for p in panel.dashboard()['panels'] if p['type'] == 'bargauge'}
+        self.assertIn('Actualizaciones APT pendientes', titles)
+        self.assertIn('Antigüedad del último análisis', titles)
+
+
 class Dashboard(unittest.TestCase):
     def setUp(self):
         self.doc = panel.dashboard()

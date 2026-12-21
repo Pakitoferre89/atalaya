@@ -166,6 +166,7 @@ def findings(ident, title, grid, fixed, levels):
 
 
 def bars(ident, title, grid, targets, unit, thresholds):
+    targets = [dict(item, instant=True, range=False) for item in targets]   # un valor por equipo
     return {'id': ident, 'type': 'bargauge', 'title': title, 'datasource': PROM, 'gridPos': grid,
             'targets': targets, 'options': {'orientation': 'horizontal', 'displayMode': 'basic',
                                             'reduceOptions': {'calcs': ['lastNotNull']}},
