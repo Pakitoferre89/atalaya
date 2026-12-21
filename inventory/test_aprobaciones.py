@@ -259,14 +259,78 @@ class Diagnose(Base):
 
     FIXABLE = 'Causa probable: la conexión.\nArreglo en código: sí'
 
-    def fixable(self, answer=None):
+    def fixable(self, answer=None, auto=False):
         self.node.outputs['diagnosticar'] = answer or self.FIXABLE
         self.node.outputs['arreglar'] = json.dumps(
             dict(estado='pr', url='https://github.com/usuario/club_reservas/pull/9', motivo=''))
-        self.service.diagnose(NOW)
+        with mock.patch.object(app, 'ARREGLO_AUTO', auto):
+            self.service.diagnose(NOW)
 
-    def last_card(self):
-        body = next(b for m, b in reversed(self.bot.calls) if m == 'sendMessage')
+    def fixes(self):
+        return [c for ct, c, text in self.node.inputs if 'arreglar' in c]
+
+    def test_by_default_the_pull_request_opens_by_itself(self):
+        self.fixable(auto=True)
+        self.assertEqual(self.state.get('offers', {}), {})
+        self.assertEqual(len(self.fixes()), 1)
+        self.assertIn('arreglar usuario/club_reservas', self.fixes()[0])
+        sent = [m for m, b in self.bot.calls if m in ('sendMessage', 'editMessageText')]
+        self.assertEqual(sent, ['sendMessage', 'editMessageText'])     # un solo mensaje, completado
+        card = self.last_card()
+        for text in ('Diagnóstico · v.es', 'la conexión', '🟢', 'pull/9'):
+            self.assertIn(text, card)
+
+    def test_the_diagnosis_arrives_before_the_fix_is_done(self):
+        order = []
+        original = self.node.run
+
+        def run(ct, *args, **kwargs):
+            order.append('arreglar' if 'arreglar' in args else 'otro')
+            if 'arreglar' in args:
+                order.append(len(self.bot.calls))
+            return original(ct, *args, **kwargs)
+        self.node.run = run
+        self.fixable(auto=True)
+        self.assertGreater(order[order.index('arreglar') + 1], 0)     # ya había salido el diagnóstico
+
+    def test_no_fix_when_the_cause_is_not_in_the_code(self):
+        self.fixable('Causa: disco.\nArreglo en código: no', auto=True)
+        self.assertEqual(self.fixes(), [])
+
+    def test_no_fix_without_repository(self):
+        with mock.patch.dict(app.DEPLOY['club_reservas'], repo=None):
+            self.fixable(auto=True)
+        self.assertEqual(self.fixes(), [])
+
+    def test_a_fix_that_is_not_possible_says_why_in_the_same_message(self):
+        self.node.outputs['arreglar'] = json.dumps(
+            dict(estado='nada', url='', motivo='La causa no está en el código.'))
+        self.node.outputs['diagnosticar'] = self.FIXABLE
+        with mock.patch.object(app, 'ARREGLO_AUTO', True):
+            self.service.diagnose(NOW)
+        self.assertIn('La causa no está en el código.', self.last_card())
+        self.assertNotIn('🟢', self.last_card())
+
+    def test_two_automatic_pull_requests_a_day_at_most(self):
+        day = app.dt.datetime.fromtimestamp(NOW).strftime('%Y-%m-%d')
+        self.state['diagnoses'] = dict(day=day, n=0, fixes=2)
+        self.fixable(auto=True)
+        self.assertEqual(self.fixes(), [])
+        self.assertIn('Diagnóstico · v.es', self.sent())
+
+    def test_a_broken_agent_does_not_lose_the_diagnosis(self):
+        self.node.outputs['diagnosticar'] = self.FIXABLE
+        self.node.outputs['arreglar'] = RuntimeError('boom')
+        with mock.patch.object(app, 'ARREGLO_AUTO', True):
+            self.service.diagnose(NOW)
+            self.service.diagnose(NOW + 30)
+        self.assertIn('Diagnóstico · v.es', self.sent())
+        self.assertIn('boom', self.last_card())
+        self.assertEqual(len(self.fixes()), 1)
+
+    def last_card(self, sent_only=False):
+        body = next(b for m, b in reversed(self.bot.calls)
+                    if m == 'sendMessage' or m == 'editMessageText' and not sent_only)
         links = [x['url'] for row in body.get('reply_markup', {}).get('inline_keyboard', [])
                  for x in row if 'url' in x]
         return body['text'] + ' ' + ' '.join(links)
@@ -303,8 +367,8 @@ class Diagnose(Base):
         self.assertEqual(ct, 111)
         self.assertIn('arreglar usuario/club_reservas', command)
         self.assertIn('Arreglo en código: sí', text)
-        self.assertIn('pull/9', self.last_card())
-        self.assertIn('🟢', self.last_card())
+        self.assertIn('pull/9', self.last_card(sent_only=True))
+        self.assertIn('🟢', self.last_card(sent_only=True))
 
     def test_a_fix_that_cannot_be_made_says_why(self):
         self.fixable()
@@ -319,7 +383,7 @@ class Diagnose(Base):
         self.node.outputs['arreglar'] = json.dumps(
             dict(estado='pendiente', url='https://github.com/usuario/club_reservas/pull/3', motivo=''))
         self.accept(self.bot.buttons()[0])
-        self.assertIn('pull/3', self.last_card())
+        self.assertIn('pull/3', self.last_card(sent_only=True))
 
     def test_the_same_incident_is_not_repeated(self):
         self.service.diagnose(NOW)

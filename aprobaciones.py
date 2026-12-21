@@ -79,6 +79,8 @@ APPS = {key: dict(CATALOG[key], ct=ct) for key, ct in CFG['apps'].items() if key
 DEPLOY = CFG['despliegues']
 WEBS = CFG['webs']                      # dominio -> proyecto, si no se quiere buscar
 DIAGNOSE = CFG['ia_diagnostico']        # la IA investiga los errores 5xx de las webs publicadas
+ARREGLO_AUTO = CFG['ia_arreglo_automatico']    # el PR de arreglo se abre solo, sin botón
+FIXES_PER_DAY = 2
 SUSPECTS = '/var/lib/infra/avisos/state.json'     # estado de telegram-elite, en el CT de Monitoring
 DIAGNOSES_PER_DAY = 6
 FIXABLE = re.compile(r'^\s*arreglo en c[oó]digo:\s*s[ií]\s*\.?\s*$', re.I | re.M)
@@ -344,7 +346,8 @@ class Service:
                     disable_web_page_preview=True)
         if markup:
             body['reply_markup'] = markup
-        self.post('sendMessage', body)
+        sent = self.post('sendMessage', body)
+        return sent.get('message_id') if isinstance(sent, dict) else None
 
     def edit(self, message, text, markup=None):
         body = dict(chat_id=self.user, message_id=message, text=text, parse_mode='HTML')
@@ -785,11 +788,24 @@ class Service:
                 text = (f'🤖 <b>Diagnóstico · {html.escape(item["web"])}</b>\n'
                         f'{html.escape(answer[:1200])}\n\n<i>Hipótesis de la IA con los errores '
                         'de la app, sin IP ni correos. Puede equivocarse.</i>')
-                if FIXABLE.search(answer) and DEPLOY.get(project, {}).get('repo'):
+                if not (FIXABLE.search(answer) and DEPLOY.get(project, {}).get('repo')):
+                    self.say(text)
+                elif ARREGLO_AUTO and spent.get('fixes', 0) < FIXES_PER_DAY:
+                    spent['fixes'] = spent.get('fixes', 0) + 1
+                    self.save()
+                    message = self.say(text)        # el diagnóstico sale ya; el PR tarda minutos
+                    try:
+                        block, markup = self.remedy_result(project, answer)
+                    except errors as exc:
+                        block, markup = ('🔴 <b>Sin arreglo</b>\n' + html.escape(str(exc)[-200:]),
+                                         None)
+                    if message:
+                        self.edit(message, text + '\n\n' + block, markup)
+                    else:
+                        self.say(block, markup)
+                else:
                     self.offer('arreglo', project, text, now, button='Proponer arreglo',
                                diagnostico=answer[:1500])
-                else:
-                    self.say(text)
 
     def new_exploited(self, now):
         """Avisa de la base de datos vieja y de los CVE de tus equipos que se están explotando."""
@@ -1209,6 +1225,9 @@ class Service:
                      + '\nRevisa el equipo.')
 
     def remedy(self, project, diagnosis):
+        self.say(*self.remedy_result(project, diagnosis))
+
+    def remedy_result(self, project, diagnosis):
         """El agente prepara el arreglo y abre un PR: no se integra ni se despliega nada."""
         agents = next((ct for ct, name in self.node.eligible() if name == AGENTS), None)
         if agents is None:
@@ -1220,17 +1239,15 @@ class Service:
         except (ValueError, IndexError) as exc:
             raise RuntimeError('El agente no contestó bien: ' + out.strip()[-200:]) from exc
         link = event.get('url', '')
+        button = {'inline_keyboard': [[{'text': 'Ver el PR', 'url': link}]]}
         if event.get('estado') == 'pr':
-            self.say(f'🟢 <b>Arreglo propuesto · {html.escape(project)}</b>\n'
-                     'Revisa el PR; no se integra solo.',
-                     {'inline_keyboard': [[{'text': 'Ver el PR', 'url': link}]]})
-        elif event.get('estado') == 'pendiente':
-            self.say(f'🟡 <b>Ya hay una propuesta esperándote · {html.escape(project)}</b>\n'
-                     'Revísala antes de pedir otra.',
-                     {'inline_keyboard': [[{'text': 'Ver el PR', 'url': link}]]})
-        else:
-            self.say(f'🔴 <b>Sin arreglo · {html.escape(project)}</b>\n'
-                     + html.escape(event.get('motivo') or 'La IA no ha propuesto ningún cambio.'))
+            return (f'🟢 <b>Arreglo propuesto · {html.escape(project)}</b>\n'
+                    'Revisa el PR; no se integra solo.', button)
+        if event.get('estado') == 'pendiente':
+            return (f'🟡 <b>Ya hay una propuesta esperándote · {html.escape(project)}</b>\n'
+                    'Revísala antes de pedir otra.', button)
+        return (f'🔴 <b>Sin arreglo · {html.escape(project)}</b>\n'
+                + html.escape(event.get('motivo') or 'La IA no ha propuesto ningún cambio.'), None)
 
     def patch(self, ct, machine):
         with self.lock():

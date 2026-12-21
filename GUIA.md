@@ -327,9 +327,13 @@ las direcciones IP, los correos, las contraseñas, los tokens y cualquier cadena
 parezca. No ve el tráfico (IP ni navegador de quien visita). Como mucho 6 diagnósticos al día, y
 solo de errores de menos de una hora. La clave del servidor de IA no sale del contenedor de agentes.
 
-**Proponer arreglo.** Si la IA concluye que la causa está en el código del proyecto (lo dice en
-la última línea: «Arreglo en código: sí») y el proyecto tiene `repo` en `despliegues`, el mensaje
-trae un botón **Proponer arreglo**. Al confirmarlo, el agente clona el repositorio, deja que la IA
+**Arreglo propuesto.** Si la IA concluye que la causa está en el código del proyecto (lo dice en
+la última línea: «Arreglo en código: sí») y el proyecto tiene `repo` en `despliegues`, el agente
+abre solo un PR con el arreglo: primero llega el diagnóstico y, cuando el PR está listo (unos
+minutos), ese mismo mensaje se completa con el enlace. Máximo 2 PR automáticos al día; pasado el
+tope, o con `"ia_arreglo_automatico": false` en `/etc/atalaya/config.json`, el mensaje trae en su
+lugar un botón **Proponer arreglo** que lo hace al confirmarlo. En ambos casos, el agente clona el
+repositorio, deja que la IA
 prepare el cambio mínimo, comprueba que las pruebas y la compilación del proyecto no empeoran y
 abre un PR en una rama `agente/arreglo-…`, con el diagnóstico en la descripción. **No integra ni
 despliega nada**: eso sigue siendo cosa tuya, con los botones de siempre. Si no hay cambio, si las
