@@ -416,6 +416,12 @@ class Atalaya:
         self.send_agents(ct)
         self.inside(ct, 'python3', '/root/agente.py', 'instalar')
         self.inside(ct, 'python3', '/root/propuesta.py', 'instalar')
+        if self.screen.yes('¿Instalar también los compiladores de Go, Java, PHP, Ruby y Rust?\n\n'
+                           'Los agentes los usan para comprobar los arreglos de proyectos de esas '
+                           'tecnologías (con Node y Python ya pueden). Ocupan unos 3 GB; sin ellos, '
+                           'esos arreglos salen en borrador y sin comprobar.'):
+            self.step_inside('Compiladores de Go, Java, PHP, Ruby y Rust', ct, 'python3',
+                             '/root/propuesta.py', 'lenguajes')
 
     def send_agents(self, ct, folder='/root'):
         for name in ('agente.py', 'propuesta.py'):

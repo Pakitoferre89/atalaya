@@ -378,6 +378,17 @@ class Diagnose(Base):
         self.assertIn('La causa no está en el código.', self.bot.results())
         self.assertNotIn('🟢', self.bot.results())
 
+    def test_a_draft_that_could_not_be_checked_says_so(self):
+        self.fixable()
+        self.node.outputs['arreglar'] = json.dumps(
+            dict(estado='pr', url='https://github.com/usuario/club_reservas/pull/5', motivo='',
+                 borrador=True))
+        self.accept(self.bot.buttons()[0])
+        card = self.last_card(sent_only=True)
+        self.assertIn('borrador', card)
+        self.assertIn('sin comprobar', card)
+        self.assertNotIn('🟢', card)
+
     def test_a_proposal_already_waiting_is_linked(self):
         self.fixable()
         self.node.outputs['arreglar'] = json.dumps(

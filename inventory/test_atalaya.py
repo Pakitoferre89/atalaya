@@ -198,7 +198,7 @@ class Installing(Base):
         app = self.app(['telegram', 'agentes'], 'avanzada',           # casillas y modo
                        '210', 'monitoring', 'local-lvm', 'vmbr0', 'dhcp',
                        '211', 'agentes', 'local-lvm', 'vmbr0', 'dhcp',
-                       True)                                          # confirmar
+                       True, False)                                   # confirmar; compiladores
         app.install()
         lines = self.host.lines()
         first = lambda part: next(i for i, line in enumerate(lines) if part in line)
@@ -248,8 +248,16 @@ class Quick(Base):
     def option(self, words, name):
         return words[words.index(name) + 1]
 
+    def test_the_compilers_are_installed_only_if_asked(self):
+        self.app(['agentes'], 'rapida', True, True).install()
+        self.assertTrue(any('propuesta.py lenguajes' in l for l in self.host.lines()))
+
+    def test_declining_the_compilers_installs_none(self):
+        self.app(['agentes'], 'rapida', True, False).install()
+        self.assertFalse(any('lenguajes' in l for l in self.host.lines()))
+
     def test_it_only_asks_to_confirm_and_takes_free_numbers(self):
-        app = self.app(['agentes'], 'rapida', True)
+        app = self.app(['agentes'], 'rapida', True, False)
         app.install()
         first, second = self.created(207), self.created(208)     # 206 ya está en uso
         self.assertEqual(self.option(first, '--rootfs'), 'local-zfs:32')
@@ -260,7 +268,7 @@ class Quick(Base):
         with mock.patch.dict(os.environ, {'var_ctid': '310', 'var_ram': '8192', 'var_cpu': '6',
                                           'var_disk': '64', 'var_ip': '10.0.0.30/24',
                                           'var_gateway': '10.0.0.1', 'var_agentes_ram': '2048'}):
-            app = self.app(['agentes'], 'rapida', True)
+            app = self.app(['agentes'], 'rapida', True, False)
             app.install()
         first, second = self.created(310), self.created(207)
         self.assertEqual((self.option(first, '--memory'), self.option(first, '--cores'),

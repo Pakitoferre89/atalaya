@@ -338,8 +338,27 @@ prepare el cambio mínimo, comprueba que las pruebas y la compilación del proye
 abre un PR en una rama `agente/arreglo-…`, con el diagnóstico en la descripción. **No integra ni
 despliega nada**: eso sigue siendo cosa tuya, con los botones de siempre. Si no hay cambio, si las
 comprobaciones empeoran o si ya hay una propuesta del agente abierta, no abre otro PR y te lo
-cuenta. Por ahora solo arregla proyectos de npm. Si la causa no está en el código (disco, red,
-datos), no sale el botón.
+cuenta. Si la causa no está en el código (disco, red, datos), no sale el botón.
+
+Tecnologías que sabe arreglar y cómo comprueba cada una (siempre con un usuario sin privilegios,
+sin acceso al token de GitHub ni a la clave de la IA):
+
+| Tecnología | Se reconoce por | Comprobaciones |
+|---|---|---|
+| npm | `package.json` + `package-lock.json` | `npm ci` y los scripts de prueba y compilación |
+| Python | `requirements.txt` | entorno nuevo, `pip check`, compilar e importar la app |
+| Go | `go.mod` | `go build`, `go vet`, `go test` |
+| Java (Maven) | `pom.xml` | `mvn test` |
+| Java (Gradle) | `gradlew` | `./gradlew test` |
+| PHP | `composer.json` | `composer install`, `php -l` de cada fichero y `composer test` si existe |
+| Ruby | `Gemfile` | `bundle install`, `ruby -c` de cada fichero y `rake test` si hay Rakefile |
+| Rust | `Cargo.toml` | `cargo build` y `cargo test` |
+
+Para comprobar Go, Java, PHP, Ruby y Rust, el equipo de agentes necesita sus compiladores. El
+instalador te pregunta si los instalas (unos 3 GB); a mano:
+`python3 /root/propuesta.py lenguajes` dentro del equipo de agentes. Si falta la herramienta, o la
+tecnología no se conoce (por ejemplo .NET, que no está en Debian), el cambio sale como **PR en
+borrador, marcado como sin comprobar**, y el mensaje de Telegram lo dice.
 
 ## 10. Botones de desplegar (opcional)
 

@@ -39,7 +39,8 @@ MAJORS = Path('/etc/agente/mayores.json')
 IMPACT = Path('/etc/agente/afecta.json')
 TURNS = 40
 MANIFESTS = ('package.json', 'package-lock.json')
-SOURCE = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.css', '.html', '.py')
+SOURCE = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.css', '.html', '.py',
+          '.go', '.java', '.kt', '.php', '.rb', '.rs', '.cs')
 QUIET = ('--no-audit', '--no-fund')
 VENDOR_DIR = Path('/opt/vendor')
 SERIOUS = ('crítica', 'alta')
@@ -137,7 +138,8 @@ def clean_env(home):
     keep = ('PATH', 'SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'APPDATA')
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(HOME=str(home), LANG='C.UTF-8', CI='1', npm_config_update_notifier='false',
-               npm_config_cache=str(Path(home) / '.npm'))
+               npm_config_cache=str(Path(home) / '.npm'), MAVEN_OPTS=f'-Duser.home={home}',
+               GRADLE_USER_HOME=str(Path(home) / '.gradle'))
     return env
 
 
@@ -1036,6 +1038,79 @@ REMEDY = ('Una web de este proyecto devuelve errores 5xx. Un diagnóstico autom�
           'no está en el código, termina sin escribir nada y explica por qué.')
 
 
+def run_steps(io, folder, steps):
+    """Ejecuta los pasos en la carpeta y devuelve {paso: salida} de los que fallan."""
+    failed = {}
+    for name, command in steps:
+        code, output = io.execute(folder, command)
+        if code:
+            failed[name] = output
+    return failed
+
+
+def lint_each(extension, command):
+    return ['sh', '-c', f"find . -name '*{extension}' -not -path './vendor/*' -print0 | "
+                        f'xargs -r -0 -n1 {command}']
+
+
+def steps_for(folder):
+    """(tecnología, pasos) de una carpeta de proyecto, o None si no se conoce.
+
+    Sin la herramienta en el equipo los pasos quedan vacíos: no se puede comprobar nada.
+    """
+    root = Path(folder)
+    if (root / 'go.mod').is_file():
+        tech, tool, steps = 'Go', 'go', [('build', ['go', 'build', './...']),
+                                         ('vet', ['go', 'vet', './...']),
+                                         ('test', ['go', 'test', './...'])]
+    elif (root / 'pom.xml').is_file():
+        tech, tool, steps = 'Java', 'mvn', [('test', ['mvn', '-q', '-B', 'test'])]
+    elif (root / 'gradlew').is_file():
+        tech, tool, steps = 'Java', 'java', [('test', ['sh', './gradlew', '-q', 'test'])]
+    elif (root / 'composer.json').is_file():
+        tech, tool, steps = 'PHP', 'composer', [
+            ('install', ['composer', 'install', '--no-interaction', '--no-progress']),
+            ('lint', lint_each('.php', 'php -l')),
+            ('test', ['sh', '-c', 'if composer run-script --list | grep -qw test; '
+                                  'then composer run-script test; fi'])]
+    elif (root / 'Gemfile').is_file():
+        tech, tool, steps = 'Ruby', 'bundle', [
+            ('install', ['bundle', 'install', '--path', 'vendor/bundle']),
+            ('syntax', lint_each('.rb', 'ruby -c')),
+            ('test', ['sh', '-c', 'if [ -f Rakefile ]; then bundle exec rake test; fi'])]
+    elif (root / 'Cargo.toml').is_file():
+        tech, tool, steps = 'Rust', 'cargo', [('build', ['cargo', 'build']),
+                                              ('test', ['cargo', 'test'])]
+    else:
+        return None
+    return tech, steps if shutil.which(tool) else []
+
+
+def inspect_project(io, clean):
+    """(tecnología, carpeta, comprobar): comprobar(instalar) da {paso: salida} o None si no se puede."""
+    for folder, python in folders_of(clean):
+        relative = folder.relative_to(clean)
+        if python:
+            def check(install=True, relative=relative):
+                with Sandbox(clean) as work:
+                    return io.pycheck(work / relative)
+            return 'Python', folder, check
+        return 'npm', folder, lambda install=True, folder=folder: verify(io, folder, install)
+    for folder in [clean, *sorted(d for d in clean.iterdir()
+                                  if d.is_dir() and not d.name.startswith('.'))]:
+        found = steps_for(folder)
+        if found:
+            relative, steps = folder.relative_to(clean), found[1]
+
+            def check(install=True, relative=relative, steps=steps):
+                if not steps:
+                    return None
+                with Sandbox(clean) as work:
+                    return run_steps(io, work / relative, steps)
+            return found[0], folder, check
+    return 'desconocida', clean, lambda install=True: None
+
+
 def remedy(repo, diagnosis, io, now=None):
     """Un diagnóstico de 5xx: la IA prepara el arreglo y, si pasa las pruebas, abre un PR."""
     now = int(time.time()) if now is None else now
@@ -1049,34 +1124,55 @@ def remedy(repo, diagnosis, io, now=None):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as clean:
             clean = Path(clean)
             io.clone(repo, clean)
-            folders = [f for f, python in folders_of(clean) if not python]
-            if not folders:
-                raise RuntimeError('Solo sé arreglar proyectos de npm y este no lo es.')
-            folder = folders[0]
-            before = verify(io, folder)
-            written, explanation = fix(io, folder, {}, before, check=None,
+            tech, folder, check = inspect_project(io, clean)
+            before = check(True)
+            unchecked = before is None      # sin herramientas o tecnología desconocida
+            before = before or {}
+            written, explanation = fix(io, folder, {}, before,
+                                       check=lambda: check(False) or {},
                                        task=REMEDY.format(diagnosis=diagnosis[:3000]))
             if not written:
                 return dict(event, motivo=(explanation or 'La IA no ha propuesto ningún cambio.')[:600])
-            worse = regressions(before, verify(io, folder, install=False))
+            worse = {} if unchecked else regressions(before, check(False) or {})
             if worse:
                 return dict(event, estado='fallo', motivo='El cambio rompe las comprobaciones: '
                             + ' · '.join(worse)[:500])
+            event['borrador'] = unchecked
             relative = folder.relative_to(clean)
             files = {(relative / name).as_posix(): content for name, content in written.items()}
             body = (f'**Diagnóstico que lo motivó** (hipótesis automática):\n\n{diagnosis[:3000]}'
                     f'\n\n**La IA ha cambiado código, revísalo:** {", ".join(sorted(files))}\n\n'
-                    f'{explanation[:3000]}\n\n✅ Las comprobaciones del proyecto no empeoran.\n\n'
-                    'No se integra solo.')
+                    f'{explanation[:3000]}\n\n'
+                    + ('⚠️ No se ha podido comprobar el cambio: no hay herramientas para '
+                       f'esta tecnología ({tech}) en el equipo de agentes. Revísalo con cuidado.'
+                       if unchecked else '✅ Las comprobaciones del proyecto no empeoran.')
+                    + '\n\nNo se integra solo.')
             branch = 'agente/arreglo-' + time.strftime('%Y%m%d-%H%M', time.localtime(now))
             title = 'Arreglo propuesto tras errores 5xx'
             io.publish(clean, branch, sorted(files), title)
             base = io.api('GET', f'/repos/{repo}')['default_branch']
             pull = io.api('POST', f'/repos/{repo}/pulls',
-                          dict(title=title, head=branch, base=base, body=body[:60000]))
+                          dict(title=title, head=branch, base=base, body=body[:60000],
+                               **({'draft': True} if unchecked else {})))
             return dict(event, estado='pr', url=pull['html_url'])
     except ERRORS as exc:
         return dict(event, estado='fallo', motivo=str(exc)[-600:])
+
+
+LANGUAGES = ('golang-go', 'default-jdk-headless', 'maven', 'php-cli', 'php-xml', 'php-mbstring',
+             'composer', 'ruby-full', 'bundler', 'cargo')
+MIN_FREE = 5 * 1024 ** 3
+
+
+def install_languages(run=subprocess.run, disk=shutil.disk_usage):
+    """Los compiladores con los que se comprueban los arreglos de cada tecnología."""
+    free = disk('/').free
+    if free < MIN_FREE:
+        raise RuntimeError(f'Hay {free // 1024 ** 3} GB libres y hacen falta '
+                           f'{MIN_FREE // 1024 ** 3}.')
+    env = dict(os.environ, DEBIAN_FRONTEND='noninteractive')
+    run(['apt-get', 'update'], check=True, env=env)
+    run(['apt-get', 'install', '-y', '--no-install-recommends', *LANGUAGES], check=True, env=env)
 
 
 # --- ¿Me afecta? --------------------------------------------------------------
@@ -1468,7 +1564,7 @@ def save(events):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('accion', choices=('instalar', 'probar', 'proponer', 'anadir', 'unidades',
-                                           'diagnosticar', 'arreglar'))
+                                           'diagnosticar', 'arreglar', 'lenguajes'))
     parser.add_argument('repos', nargs='*')
     args = parser.parse_args()
     action = args.accion
@@ -1476,6 +1572,9 @@ def main():
         return install()
     if action == 'anadir':
         return add(args.repos)
+    if action == 'lenguajes':
+        install_languages()
+        return 0
     if action == 'unidades':
         return refresh_units((agente.HOME / 'propuesta.py').as_posix())
     config = json.loads(agente.CONFIG.read_text(encoding='utf-8'))

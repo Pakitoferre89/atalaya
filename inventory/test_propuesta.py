@@ -1104,10 +1104,174 @@ class Remedy(unittest.TestCase):
                          ('pendiente', 'https://github.com/yo/app/pull/3'))
         self.assertEqual(model.asked, [])
 
-    def test_a_project_without_npm_says_so(self):
+    def test_a_project_without_a_known_technology_proposes_nothing_if_nothing_changes(self):
         world = World(model=Model())
         world.clone = lambda repo, target: Path(target).mkdir(parents=True, exist_ok=True)
-        self.assertEqual(p.remedy('yo/app', self.DIAGNOSIS, world, now=NOW)['estado'], 'fallo')
+        self.assertEqual(p.remedy('yo/app', self.DIAGNOSIS, world, now=NOW)['estado'], 'nada')
+
+
+class Anything(World):
+    """Un repositorio de cualquier tecnología: marcadores y código, y comandos de mentira."""
+
+    def __init__(self, files, model=None, broken=None, pycheck=None):
+        super().__init__(model=model)
+        self.files, self.commands, self.broken_by = files, [], broken
+        self.checks = pycheck or (lambda folder: {})
+
+    def clone(self, repo, target):
+        for name, text in self.files.items():
+            path = Path(target) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding='utf-8')
+
+    def execute(self, folder, command):
+        self.commands.append(' '.join(command))
+        failure = self.broken_by and self.broken_by(Path(folder))
+        return (1, failure) if failure else (0, '')
+
+    def pycheck(self, folder):
+        self.commands.append('pycheck')
+        return self.checks(Path(folder))
+
+
+def with_tools(*present):
+    return mock.patch.object(p.shutil, 'which', lambda tool: '/bin/' + tool if
+                             not present or tool in present else None)
+
+
+class Technologies(unittest.TestCase):
+    DIAGNOSIS = 'Causa: X\nArreglo en código: sí'
+
+    def steps(self, *files, present=()):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in files:
+                Path(folder, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(folder, name).write_text('x', encoding='utf-8')
+            with with_tools(*present):
+                found = p.steps_for(Path(folder))
+        return found and (found[0], [' '.join(c) for _, c in found[1]])
+
+    def test_java_tools_keep_their_caches_in_the_disposable_home(self):
+        env = p.clean_env('/tmp/casa')
+        self.assertIn('-Duser.home=/tmp/casa', env['MAVEN_OPTS'])
+        self.assertRegex(env['GRADLE_USER_HOME'], r'casa.\.gradle$')
+
+    def test_every_technology_is_recognised_by_its_marker(self):
+        expected = {'go.mod': ('Go', 'go build ./...'), 'pom.xml': ('Java', 'mvn -q -B test'),
+                    'gradlew': ('Java', 'sh ./gradlew -q test'),
+                    'composer.json': ('PHP', 'composer install'),
+                    'Gemfile': ('Ruby', 'bundle install'), 'Cargo.toml': ('Rust', 'cargo build')}
+        for marker, (tech, first) in expected.items():
+            found = self.steps(marker)
+            self.assertEqual(found[0], tech, marker)
+            self.assertTrue(found[1][0].startswith(first), (marker, found))
+
+    def test_go_and_rust_also_run_the_tests(self):
+        self.assertIn('go test ./...', self.steps('go.mod')[1])
+        self.assertIn('cargo test', self.steps('Cargo.toml')[1])
+
+    def test_php_and_ruby_also_check_the_syntax(self):
+        self.assertTrue(any('php -l' in c for c in self.steps('composer.json')[1]))
+        self.assertTrue(any('ruby -c' in c for c in self.steps('Gemfile')[1]))
+
+    def test_a_missing_tool_means_nothing_can_be_checked(self):
+        self.assertEqual(self.steps('go.mod', present=('cargo',)), ('Go', []))
+
+    def test_an_unknown_technology_is_not_recognised(self):
+        self.assertIsNone(self.steps('Program.cs', 'App.csproj'))
+
+    def test_code_of_all_of_them_can_be_written_but_not_their_manifests(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ('main.go', 'a.py', 'A.java', 'a.php', 'a.rb', 'a.rs', 'go.mod',
+                         'requirements.txt', 'pom.xml', 'Cargo.toml', 'composer.json'):
+                Path(folder, name).write_text('x', encoding='utf-8')
+            for name in ('main.go', 'a.py', 'A.java', 'a.php', 'a.rb', 'a.rs'):
+                self.assertTrue(p.allowed(folder, name), name)
+            for name in ('go.mod', 'requirements.txt', 'pom.xml', 'Cargo.toml', 'composer.json'):
+                self.assertFalse(p.allowed(folder, name), name)
+
+    def remedy(self, world):
+        with with_tools():
+            return p.remedy('yo/app', self.DIAGNOSIS, world, now=NOW)
+
+    def test_a_go_project_gets_its_pull_request_after_building_and_testing(self):
+        model = Model(use('escribir', ruta='main.go', contenido='nuevo'),
+                      use('terminar', explicacion='Arreglado.'))
+        world = Anything({'go.mod': 'module x', 'main.go': 'viejo'}, model)
+        event = self.remedy(world)
+        self.assertEqual(event['estado'], 'pr')
+        self.assertEqual(world.published['files'], {'main.go': 'nuevo'})
+        self.assertTrue(any(c.startswith('go test') for c in world.commands))
+        post = next(b for m, path, b in world.sent if m == 'POST')
+        self.assertFalse(post.get('draft'))
+
+    def test_a_change_that_breaks_the_build_is_not_proposed_in_any_language(self):
+        for files, name in (({'go.mod': 'm', 'main.go': 'viejo'}, 'main.go'),
+                            ({'Cargo.toml': 'm', 'src/main.rs': 'viejo'}, 'src/main.rs'),
+                            ({'pom.xml': 'm', 'A.java': 'viejo'}, 'A.java')):
+            model = Model(use('escribir', ruta=name, contenido='nuevo'),
+                          use('terminar', explicacion='Listo.'))
+            world = Anything(files, model,
+                             broken=lambda folder: 'no compila' if any(
+                                 f.read_text() == 'nuevo' for f in folder.rglob('*')
+                                 if f.is_file()) else None)
+            self.assertEqual(self.remedy(world)['estado'], 'fallo', name)
+            self.assertIsNone(world.published)
+
+    def test_a_python_project_is_fixed_and_checked_in_a_clean_copy(self):
+        model = Model(use('escribir', ruta='app.py', contenido='nuevo'),
+                      use('terminar', explicacion='Arreglado.'))
+        world = Anything({'requirements.txt': 'flask==3.0.0\n', 'app.py': 'viejo'}, model)
+        event = self.remedy(world)
+        self.assertEqual(event['estado'], 'pr')
+        self.assertEqual(world.published['files'], {'app.py': 'nuevo'})
+        self.assertIn('pycheck', world.commands)
+
+    def test_a_python_change_that_breaks_the_import_is_not_proposed(self):
+        model = Model(use('escribir', ruta='app.py', contenido='nuevo'),
+                      use('terminar', explicacion='Listo.'))
+        world = Anything({'requirements.txt': 'flask==3.0.0\n', 'app.py': 'viejo'}, model,
+                         pycheck=lambda folder: {'import': 'SyntaxError'}
+                         if (folder / 'app.py').read_text() == 'nuevo' else {})
+        self.assertEqual(self.remedy(world)['estado'], 'fallo')
+        self.assertIsNone(world.published)
+
+    def test_what_cannot_be_checked_is_proposed_as_a_draft_and_says_so(self):
+        model = Model(use('escribir', ruta='Program.cs', contenido='nuevo'),
+                      use('terminar', explicacion='Arreglado.'))
+        world = Anything({'App.csproj': 'x', 'Program.cs': 'viejo'}, model)
+        event = self.remedy(world)
+        self.assertEqual((event['estado'], event['borrador']), ('pr', True))
+        post = next(b for m, path, b in world.sent if m == 'POST')
+        self.assertTrue(post['draft'])
+        self.assertIn('No se ha podido comprobar', post['body'])
+
+    def test_without_the_tool_it_is_a_draft_too(self):
+        model = Model(use('escribir', ruta='main.go', contenido='nuevo'),
+                      use('terminar', explicacion='Arreglado.'))
+        world = Anything({'go.mod': 'module x', 'main.go': 'viejo'}, model)
+        with with_tools('cargo'):
+            event = p.remedy('yo/app', self.DIAGNOSIS, world, now=NOW)
+        self.assertTrue(event['borrador'])
+
+
+class Languages(unittest.TestCase):
+    def test_it_installs_the_compilers_when_there_is_room(self):
+        ran = []
+        p.install_languages(run=lambda command, **kw: ran.append(command),
+                            disk=lambda path: mock.Mock(free=20 * 1024 ** 3))
+        installed = ' '.join(ran[-1])
+        self.assertEqual(ran[0][:2], ['apt-get', 'update'])
+        for package in ('golang-go', 'default-jdk-headless', 'maven', 'php-cli', 'composer',
+                        'ruby-full', 'cargo'):
+            self.assertIn(package, installed)
+
+    def test_it_does_not_install_without_room(self):
+        ran = []
+        with self.assertRaises(RuntimeError):
+            p.install_languages(run=lambda command, **kw: ran.append(command),
+                                disk=lambda path: mock.Mock(free=1024 ** 3))
+        self.assertEqual(ran, [])
 
 
 class Installing(unittest.TestCase):

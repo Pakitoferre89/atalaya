@@ -1240,6 +1240,10 @@ class Service:
             raise RuntimeError('El agente no contestó bien: ' + out.strip()[-200:]) from exc
         link = event.get('url', '')
         button = {'inline_keyboard': [[{'text': 'Ver el PR', 'url': link}]]}
+        if event.get('estado') == 'pr' and event.get('borrador'):
+            return (f'🟡 <b>Arreglo en borrador, sin comprobar · {html.escape(project)}</b>\n'
+                    'No había herramientas para probarlo: revísalo con cuidado. No se integra solo.',
+                    button)
         if event.get('estado') == 'pr':
             return (f'🟢 <b>Arreglo propuesto · {html.escape(project)}</b>\n'
                     'Revisa el PR; no se integra solo.', button)
