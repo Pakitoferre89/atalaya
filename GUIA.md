@@ -339,6 +339,15 @@ Para un repositorio privado, usa una clave de solo lectura (*deploy key*):
 2. En el menú, **Añadir un proyecto que se despliega**: repositorio, contenedor, carpeta, servicios
    de compose y espacio libre necesario.
 
+**Comprobar también la web (opcional).** Después de desplegar se mira que el contenedor esté sano. Si
+al proyecto le pones `"url"` en su entrada de `despliegues` de `/etc/atalaya/config.json`, además
+se pide esa página y los primeros ficheros `.js` y `.css` que enlaza, **desde dentro del
+contenedor**: sirve `http://localhost:PUERTO/ruta`, no hace falta la dirección pública. Elige una
+página que responda **sin iniciar sesión** (una que dé 401 contaría como caída) y que cargue sus
+propios ficheros, por ejemplo `http://localhost:3000/login`. Solo se exige lo que ya respondía antes
+de desplegar: si esa dirección no respondía, se omite y la tarjeta final lo dice. Si falla después,
+vuelven el código y las imágenes de antes.
+
 Antes de desplegar se hace un snapshot. Al reconstruir se descarga la imagen base más reciente
 (`--pull`); si algo no arranca, vuelven el código y las imágenes de antes. Las imágenes de bases
 de datos no se tocan.
