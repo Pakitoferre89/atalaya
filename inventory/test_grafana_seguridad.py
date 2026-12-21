@@ -26,6 +26,10 @@ class Collector(unittest.TestCase):
             dict(nombre='Resumen CVE', resumen=True, objetivo='web', prioridad='alta',
                  corregible='si', total=1234),
             dict(nombre='web', dependencia='openssl', version='1'),
+            dict(nombre='Inteligencia CVE', inteligencia=True, objetivo='web', tipo='explotado',
+                 total=3, origen='analisis-central'),
+            dict(nombre='Inteligencia CVE', inteligencia=True, objetivo='Trivy', tipo='bd_horas',
+                 total=30, origen='analisis-central'),
         ]}
         import time
         return scope['metrics']({'ct-102': (time.time(), report)}, time.time())
@@ -34,9 +38,21 @@ class Collector(unittest.TestCase):
         self.assertIn('infra_cve_total{equipo="ct-102",objetivo="web",prioridad="alta",'
                       'corregible="si"} 1234.0', self.metrics())
 
+    def test_what_matters_first_becomes_metrics(self):
+        metrics = self.metrics()
+        self.assertIn('infra_cve_inteligencia{equipo="ct-102",objetivo="web",tipo="explotado"} 3.0', metrics)
+        self.assertIn('infra_cve_db_edad_horas{equipo="ct-102"} 30.0', metrics)
+
     def test_totals_are_not_listed_as_components(self):
         listed = [l for l in self.metrics().splitlines() if l.startswith('infra_aplicacion{')]
         self.assertEqual(len(listed), 1)
+
+    def test_a_collector_with_only_the_first_patch_gets_the_second(self):
+        source = (root / 'upgrade' / 'collector.py').read_text(encoding='utf-8')
+        first = source.replace(panel.ANCHOR, panel.ANCHOR + panel.PATCH)
+        both = panel.patch_collector(first)
+        self.assertIn("'cve_inteligencia'", both)
+        self.assertEqual(both.count("'cve_total'"), 1)
 
     def test_patch_is_applied_only_once(self):
         source = (root / 'upgrade' / 'collector.py').read_text(encoding='utf-8')
@@ -46,6 +62,34 @@ class Collector(unittest.TestCase):
     def test_unknown_collector_is_left_alone(self):
         with self.assertRaises(ValueError):
             panel.patch_collector('def metrics(): pass\n')
+
+
+class Priorities(unittest.TestCase):
+    def setUp(self):
+        self.doc = panel.dashboard()
+        self.item = next(p for p in self.doc['panels'] if p['title'] == 'Qué importa primero')
+
+    def test_it_sits_right_under_what_fixes_them(self):
+        causes = next(p for p in self.doc['panels'] if p['title'] == 'Qué los arregla')
+        self.assertEqual(self.item['gridPos']['y'], causes['gridPos']['y'] + causes['gridPos']['h'])
+        self.assertEqual(self.item['gridPos']['w'], 24)
+
+    def test_it_has_the_four_numbers(self):
+        names = [t['legendFormat'] for t in self.item['targets']]
+        self.assertEqual(names, ['Explotados activamente', 'Probables (EPSS ≥ 10 %)',
+                                 'Otra fuente sí tiene arreglo', 'Base de datos (horas)'])
+
+    def test_no_data_is_shown_as_no_data_and_never_as_zero(self):
+        for target in self.item['targets'][:2]:
+            self.assertNotIn('vector(0)', target['expr'])
+        self.assertEqual(self.item['fieldConfig']['defaults']['noValue'], 'sin datos')
+
+    def test_an_old_database_turns_red(self):
+        override = next(o for o in self.item['fieldConfig']['overrides']
+                        if o['matcher']['options'] == 'Base de datos (horas)')
+        steps = next(p['value'] for p in override['properties'] if p['id'] == 'thresholds')['steps']
+        self.assertEqual([s['value'] for s in steps], [None, 72])
+        self.assertEqual(steps[-1]['color'], 'red')
 
 
 class Dashboard(unittest.TestCase):
@@ -108,7 +152,7 @@ class Visual(unittest.TestCase):
             self.assertEqual(panels[title]['type'], 'bargauge')
 
     def test_card_titles_fit(self):
-        cards = [p for p in self.all() if p['type'] == 'stat' and not p['title'].startswith(('Sem', 'Qué los'))]
+        cards = [p for p in self.all() if p['type'] == 'stat' and not p['title'].startswith(('Sem', 'Qué los', 'Qué importa'))]
         self.assertEqual({p['gridPos']['w'] for p in cards}, {8})
 
     def test_trend_is_visible_with_little_history(self):

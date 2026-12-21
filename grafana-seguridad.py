@@ -23,12 +23,24 @@ PATCH = """            if row.get('resumen'):
 """
 
 
+INTEL = """            if row.get('inteligencia'):
+                if row.get('tipo') == 'bd_horas':
+                    m('cve_db_edad_horas', int(row['total']))
+                else:
+                    m('cve_inteligencia', int(row['total']), objetivo=str(row['objetivo'])[:96],
+                      tipo=str(row['tipo'])[:16])
+                continue
+"""
+
+
 def patch_collector(source):
-    if "'cve_total'" in source:
-        return source
     if source.count(ANCHOR) != 1:
         raise ValueError('El colector instalado no se reconoce; no se modifica.')
-    return source.replace(ANCHOR, ANCHOR + PATCH)
+    if "'cve_total'" not in source:
+        source = source.replace(ANCHOR, ANCHOR + PATCH)
+    if "'cve_inteligencia'" not in source:
+        source = source.replace(ANCHOR, ANCHOR + INTEL)
+    return source
 
 
 # --- Panel -----------------------------------------------------------------
@@ -226,6 +238,34 @@ def causes_panel(own, total=TOTAL):
                              ' '.join(f'{name}: {hint}' for name, _, _, hint in kinds))
 
 
+def priority_panel():
+    """Qué importa primero: explotados, probables y con arreglo en otra fuente, más la edad de la base."""
+    def intel(kind):
+        return f'sum(infra_cve_inteligencia{{equipo=~"$equipo",objetivo=~"$objetivo",tipo="{kind}"}})'
+    names = ['Explotados activamente', 'Probables (EPSS ≥ 10 %)', 'Otra fuente sí tiene arreglo',
+             'Base de datos (horas)']
+    exprs = [intel('explotado'), intel('epss_alto'), intel('otra_fuente'),
+             'max(infra_cve_db_edad_horas)']
+    old = {'id': 'thresholds', 'value': {'mode': 'absolute', 'steps': [
+        {'color': 'green', 'value': None}, {'color': 'red', 'value': 72}]}}
+    return chart('stat', 'Qué importa primero', (0, 13, 24, 4),
+                 [instant(expr, chr(65 + i), legend=name) for i, (name, expr) in enumerate(zip(names, exprs))],
+                 {'colorMode': 'background', 'graphMode': 'none', 'textMode': 'value_and_name',
+                  'justifyMode': 'center', 'orientation': 'auto', 'wideLayout': False,
+                  'reduceOptions': {'calcs': ['lastNotNull']}},
+                 {'decimals': 0, 'noValue': 'sin datos', 'color': {'mode': 'fixed', 'fixedColor': 'blue'}},
+                 overrides=[paint(names[0], 'dark-red'), paint(names[1], 'orange'),
+                            paint(names[2], 'green'),
+                            {'matcher': {'id': 'byName', 'options': names[3]},
+                             'properties': [old, {'id': 'color', 'value': {'mode': 'thresholds'}},
+                                            {'id': 'unit', 'value': 'h'}]}],
+                 description='Explotados: están en el catálogo KEV de CISA (se usan de verdad). '
+                             'Probables: EPSS de 10 % o más. Otra fuente: críticos y altos sin '
+                             'corrección para los que OSV.dev sí conoce una versión corregida. '
+                             'Base de datos: horas desde la última actualización de Trivy (rojo '
+                             'desde 72). «sin datos» no significa «ninguno».')
+
+
 def severity_donut():
     return chart('piechart', 'Reparto por gravedad', (0, 4, 6, 12),
                  [instant(f'sum by(prioridad) ({TOTAL % ""})', legend='{{prioridad}}')],
@@ -387,6 +427,11 @@ def dashboard():
         if item['gridPos']['y'] >= causes['gridPos']['y']:
             item['gridPos']['y'] += causes['gridPos']['h']
     panels.append(causes)
+    priority = priority_panel()
+    for item in panels:  # y «Qué importa primero» justo debajo
+        if item['gridPos']['y'] >= priority['gridPos']['y']:
+            item['gridPos']['y'] += priority['gridPos']['h']
+    panels.append(priority)
     variables = [
         query_variable('equipo', 'Equipo', f'query_result({NAMES})',
                        '/equipo="(?<value>[^"]+)".*maquina="(?<text>[^"]+)"/'),

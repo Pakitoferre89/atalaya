@@ -201,6 +201,32 @@ tocarse nunca: bases de datos, gestores de claves, todo lo crítico. Los horario
 Con los botones de Telegram instalados, también avisa el día que sale la corrección de un fallo
 crítico que no la tenía.
 
+### De dónde salen los CVE
+
+| Qué se analiza | Fuente |
+|---|---|
+| Sistema, imágenes Docker y programas a mano | [Trivy](https://trivy.dev), instalado solo en Monitoring. Su base (`trivy-db`, de Aqua Security) reúne el rastreador de seguridad de Debian, el de Alpine, la GitHub Advisory Database y NVD, y se renueva sola cada día al analizar |
+| Dependencias de tus proyectos | `npm audit` (GitHub Advisory) y, para Python, PyPI y OSV.dev |
+
+Que un fallo tenga o no corrección lo dice la versión corregida que publica cada fuente: si
+Debian aún no ha corregido un fallo, sale «sin corrección publicada» aunque otros sí lo hayan hecho.
+
+Encima de eso, el panel **06** tiene una fila **Qué importa primero**:
+
+- **Explotados activamente:** CVE de tus equipos que están en el catálogo
+  [KEV de CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog). Si entra uno, llega un
+  aviso a Telegram con qué lo arregla.
+- **Probables:** CVE con EPSS (la estimación de [FIRST](https://www.first.org/epss)) de 10 % o más.
+- **Otra fuente sí tiene arreglo:** críticos y altos que Trivy da sin corrección y para los que
+  [OSV.dev](https://osv.dev) conoce una versión corregida. Es una pista para mirar: la versión puede
+  no existir todavía para tu distribución.
+- **Base de datos:** horas desde la última actualización de Trivy. Con más de 72 h se pone en rojo y
+  avisa Telegram, porque con datos viejos un «limpio» no vale.
+
+Solo se descargan listas públicas y a OSV.dev solo se envía el identificador del CVE. Si no hay
+red se usa la última copia; si tiene más de 7 días el panel dice **sin datos**, que no significa
+«ninguno».
+
 ### Por qué siguen apareciendo fallos
 
 Los paneles **06 · Seguridad** y **08 · Agentes** reparten los fallos críticos y altos según quién

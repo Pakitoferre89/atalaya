@@ -284,6 +284,80 @@ class Fixes(Base):
         self.assertIn('2.1', self.bot.texts()[-1])
 
 
+class Exploited(Base):
+    """Un CVE de tus equipos entra en CISA KEV, o la base de datos se queda vieja."""
+
+    class Intel:
+        def __init__(self, kev):
+            self.listed = kev
+
+        def kev(self):
+            return self.listed
+
+    def setUp(self):
+        super().setUp()
+        self.kev, self.age = {'CVE-1'}, 5
+        self.node.intelligence = lambda: (self.Intel(self.kev), self.age)
+
+    def put(self, ct, *rows):
+        self.node.files[ct] = app.json.dumps([
+            dict(paquete=pkg, version='1.0', corregida=fixed, cve=cve, prioridad=level,
+                 fuente=f'Trivy / {source}') for pkg, cve, fixed, level, source in rows])
+
+    def test_an_exploited_cve_is_told_once_with_what_fixes_it(self):
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'),
+                 ('tar', 'CVE-2', '—', 'alta', 'Paquetes del CT'))
+        self.service.new_exploited(NOW)
+        self.service.new_exploited(NOW + 3600)
+        self.assertEqual(len(self.bot.texts()), 1)
+        text = self.bot.texts()[0]
+        for word in ('CVE-1', 'libxml2', 'Tienda', 'KEV', 'parches'):
+            self.assertIn(word, text)
+        self.assertNotIn('CVE-2', text)
+
+    def test_a_cve_without_a_fix_says_so(self):
+        self.put(102, ('libxml2', 'CVE-1', '—', 'critica', 'Paquetes del CT'))
+        self.service.new_exploited(NOW)
+        self.assertIn('sin corrección', self.bot.texts()[0])
+
+    def test_a_new_one_is_told_later_but_not_the_old_one_again(self):
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
+        self.service.new_exploited(NOW)
+        self.kev = {'CVE-1', 'CVE-2'}
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'),
+                 ('tar', 'CVE-2', '1.9', 'alta', 'tienda-app-1'))
+        self.service.new_exploited(NOW + 6 * 3600)
+        self.assertEqual(len(self.bot.texts()), 2)
+        self.assertIn('CVE-2', self.bot.texts()[1])
+        self.assertNotIn('CVE-1', self.bot.texts()[1])
+
+    def test_without_the_list_nothing_is_said(self):
+        self.kev = None
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
+        self.service.new_exploited(NOW)
+        self.assertEqual(self.bot.texts(), [])
+
+    def test_an_old_database_is_told_and_repeated_after_a_week(self):
+        self.age = 80
+        self.service.new_exploited(NOW)
+        self.service.new_exploited(NOW + 3600)
+        self.assertEqual(len(self.bot.texts()), 1)
+        self.assertIn('80', self.bot.texts()[0])
+        self.service.new_exploited(NOW + 8 * 86400)
+        self.assertEqual(len(self.bot.texts()), 2)
+
+    def test_a_database_at_the_limit_or_unknown_is_not_told(self):
+        for age in (72, 10, None):
+            self.age = age
+            self.service.new_exploited(NOW)
+        self.assertEqual(self.bot.texts(), [])
+
+    def test_a_node_without_this_feature_is_left_alone(self):
+        del self.node.intelligence
+        self.service.new_exploited(NOW)
+        self.assertEqual(self.bot.texts(), [])
+
+
 class Permissions(Base):
     def test_a_stranger_is_ignored_in_silence(self):
         data = self.offer_adguard()

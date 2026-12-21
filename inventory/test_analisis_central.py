@@ -43,6 +43,83 @@ class Gentle(unittest.TestCase):
         self.assertTrue(central.ready('parchear', calm=lambda *args: True))
 
 
+class FakeIntel:
+    def __init__(self, kev=None, epss=None, fixes=()):
+        self._kev, self._epss, self.fixes, self.asked = kev, epss, set(fixes), []
+
+    def kev(self):
+        return self._kev
+
+    def epss(self):
+        return self._epss
+
+    def other_source(self, cves):
+        self.asked.append(sorted(cves))
+        return self.fixes & set(cves)
+
+
+def finding(cve, level='alta', fixed='—', source='Trivy / web'):
+    return dict(paquete='p', version='1', corregida=fixed, cve=cve, prioridad=level, fuente=source)
+
+
+class Intelligence(unittest.TestCase):
+    def rows(self, findings, intel, age=5, targets=('web', 'Paquetes del CT')):
+        found = central.intelligence(findings, list(targets), intel, age)
+        return {(r['objetivo'], r['tipo']): r['total'] for r in found}
+
+    def test_what_is_exploited_is_counted_by_target(self):
+        found = self.rows([finding('CVE-2024-0001'), finding('CVE-2024-0002', source='Trivy / Paquetes del CT')],
+                          FakeIntel(kev={'CVE-2024-0001'}, epss={}))
+        self.assertEqual(found[('web', 'explotado')], 1)
+        self.assertEqual(found[('Paquetes del CT', 'explotado')], 0)
+
+    def test_probable_means_ten_percent_or_more(self):
+        found = self.rows([finding('CVE-2024-0001'), finding('CVE-2024-0002')],
+                          FakeIntel(kev=set(), epss={'CVE-2024-0001': 0.10, 'CVE-2024-0002': 0.09}))
+        self.assertEqual(found[('web', 'epss_alto')], 1)
+
+    def test_other_source_only_looks_at_serious_ones_without_a_fix(self):
+        intel = FakeIntel(kev=set(), epss={}, fixes={'CVE-2024-0001', 'CVE-2024-0002', 'CVE-2024-0003'})
+        found = self.rows([finding('CVE-2024-0001'),                          # alta sin arreglo
+                           finding('CVE-2024-0002', fixed='1.2'),             # ya tiene
+                           finding('CVE-2024-0003', level='media')], intel)   # no grave
+        self.assertEqual(intel.asked, [['CVE-2024-0001']])
+        self.assertEqual(found[('web', 'otra_fuente')], 1)
+
+    def test_a_source_without_data_gives_no_rows_instead_of_zeros(self):
+        found = self.rows([finding('CVE-2024-0001')], FakeIntel(kev=None, epss=None))
+        self.assertNotIn(('web', 'explotado'), found)
+        self.assertNotIn(('web', 'epss_alto'), found)
+
+    def test_the_age_of_the_database_is_reported_once(self):
+        found = self.rows([], FakeIntel(kev=set(), epss={}), age=30)
+        self.assertEqual(found[('Trivy', 'bd_horas')], 30)
+        self.assertNotIn(('Trivy', 'bd_horas'), self.rows([], FakeIntel(kev=set(), epss={}), age=None))
+
+    def test_the_rows_are_not_confused_with_totals_or_components(self):
+        rows = central.intelligence([finding('CVE-2024-0001')], ['web'],
+                                    FakeIntel(kev={'CVE-2024-0001'}, epss={}), 1)
+        for row in rows:
+            self.assertTrue(row['inteligencia'])
+            self.assertNotIn('resumen', row)
+            self.assertEqual(row['origen'], central.MARK)
+
+    def test_they_stay_at_the_top_when_the_list_is_cut(self):
+        rows = [dict(nombre=f'c{n}', dependencia='x', version='1', origen=central.MARK)
+                for n in range(300)]
+        rows.append(dict(nombre='Inteligencia CVE', inteligencia=True, objetivo='web', tipo='explotado',
+                         total=1, origen=central.MARK))
+        kept, _ = central.limit(rows, [])
+        self.assertIn('Inteligencia CVE', [r['nombre'] for r in kept])
+
+    def test_a_failure_never_stops_the_analysis(self):
+        class Broken:
+            def intelligence(self):
+                raise RuntimeError('sin red')
+        self.assertEqual(central.enrich(Broken(), [], ['web']), [])
+        self.assertEqual(central.enrich(object(), [], ['web']), [])
+
+
 def report(packages=(), vulns=(), family='debian'):
     return {
         'Metadata': {'OS': {'Family': family}},

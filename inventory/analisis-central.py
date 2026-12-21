@@ -23,6 +23,10 @@ from pathlib import Path
 for folder in Path(__file__).resolve().parents[:2]:    # suelto en /root o dentro del repositorio
     sys.path.append(str(folder))
 import ajustes
+try:
+    import inteligencia
+except ImportError:        # instalación antigua sin el módulo: se analiza igual
+    inteligencia = None
 
 CFG = ajustes.load()
 MONITOR = CFG['monitoring_ct']
@@ -113,6 +117,50 @@ def summary(findings, targets):
             for target in targets for level in ORDER for fix in ('si', 'no')]
 
 
+SERIOUS = ('critica', 'alta')
+LIKELY = 0.10          # EPSS: probabilidad de explotación a partir de la cual se cuenta como probable
+
+
+def intelligence(findings, targets, intel, age):
+    """Qué importa primero: explotados (KEV), probables (EPSS) y con arreglo en otra fuente.
+
+    Si una fuente no tiene datos fiables no se pone ninguna fila de ese tipo: no es lo mismo
+    «ninguno» que «no lo sé»."""
+    unique = group(findings)
+    kev, scores = intel.kev(), intel.epss()
+    other = set()
+    if findings:
+        wanted = {f['cve'] for f in unique if f.get('prioridad') in SERIOUS
+                  and f.get('corregida', '—') == '—'}
+        other = intel.other_source(wanted) if wanted else set()
+
+    def count(target, test):
+        return sum(1 for f in unique if f.get('fuente', '').removeprefix('Trivy / ') == target
+                   and test(f))
+
+    rows = []
+    for target in targets:
+        if kev is not None:
+            rows.append((target, 'explotado', count(target, lambda f: f['cve'] in kev)))
+        if scores is not None:
+            rows.append((target, 'epss_alto', count(target, lambda f: scores.get(f['cve'], 0) >= LIKELY)))
+        rows.append((target, 'otra_fuente', count(target, lambda f: f['cve'] in other)))
+    if age is not None:
+        rows.append(('Trivy', 'bd_horas', age))
+    return [dict(nombre='Inteligencia CVE', inteligencia=True, objetivo=target, tipo=kind, total=total,
+                 origen=MARK) for target, kind, total in rows]
+
+
+def enrich(node, findings, targets):
+    """Nunca hace fallar el análisis: sin esto solo faltan estas filas."""
+    try:
+        intel, age = node.intelligence()
+        return intelligence(findings, targets, intel, age)
+    except (AttributeError, RuntimeError, OSError, ValueError, KeyError, TypeError,
+            subprocess.TimeoutExpired):
+        return []
+
+
 def limit(rows, findings):
     """El agente corta en 200 componentes y 300 avisos: primero lo más grave."""
     findings = sorted(findings, key=lambda f: ORDER.get(f.get('prioridad'), 4))
@@ -122,7 +170,7 @@ def limit(rows, findings):
         worst.setdefault((source, f.get('paquete')), ORDER.get(f.get('prioridad'), 4))
 
     def rank(row):
-        if row.get('resumen'):
+        if row.get('resumen') or row.get('inteligencia'):
             return (-1, 0)
         if row.get('nombre') == UNWATCHED:
             return (-1, 1)
@@ -324,6 +372,7 @@ def analyze(node, ct):
         if text is not None:
             node.write(ct, path + '.previo', text)
     rows += summary(findings, [SYSTEM, *targets])
+    rows += enrich(node, findings, [SYSTEM, *targets])
     rows, findings = limit(merge_apps(previous[APPS], rows, targets),
                            merge_findings(previous[FINDINGS], findings))
     node.write(ct, APPS, json.dumps(rows, ensure_ascii=False))
@@ -430,6 +479,18 @@ class Node:
             if fields.get('Installed') not in (None, '(none)'):
                 result[name] = (fields['Installed'], fields.get('Candidate', '—'))
         return result
+
+    def intelligence(self):
+        """Las listas públicas y la edad de la base de Trivy del CT de Monitoring."""
+        if inteligencia is None:
+            raise RuntimeError('inteligencia.py no está instalado')
+        if not hasattr(self, 'intel'):
+            self.intel = inteligencia.Intel()
+        try:
+            text = self.run(MONITOR, 'cat', inteligencia.TRIVY_DB)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            text = None
+        return self.intel, inteligencia.db_age(text, time.time())
 
     def free(self):
         return int(self.run(MONITOR, 'df', '-PB1', '/var/tmp').splitlines()[-1].split()[3])

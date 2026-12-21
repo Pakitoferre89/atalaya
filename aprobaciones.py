@@ -298,6 +298,7 @@ def keyboard(*buttons):
     return {'inline_keyboard': [[{'text': text, 'callback_data': data} for text, data in buttons]]}
 
 
+STALE_HOURS = 72      # una base de Trivy con más horas sin actualizarse se avisa
 WAIT = dict(wait=True)       # el nodo está cargado: la prueba se aplaza
 
 
@@ -635,6 +636,49 @@ class Service:
             more = f'\n… y {len(out) - 15} más en el panel 06.' if len(out) > 15 else ''
             self.say('🩹 <b>Ya hay corrección</b>\n' + html.escape('\n'.join(out[:15])) + more)
         self.save()
+
+    def new_exploited(self, now):
+        """Avisa de la base de datos vieja y de los CVE de tus equipos que se están explotando."""
+        errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
+        try:
+            intel, age = self.node.intelligence()
+            kev = intel.kev()
+        except (AttributeError,) + errors:
+            return
+        if self.due('bd-vieja', 'si' if age is not None and age > STALE_HOURS else None, now):
+            self.say(f'🟠 <b>La base de vulnerabilidades está vieja</b>\nLleva {age} h sin '
+                     'actualizarse: lo que el análisis da por limpio puede no serlo. Revisa que el CT de '
+                     'Monitoring tenga salida a Internet.')
+            self.mark('bd-vieja', 'si', now)
+        if kev is None:
+            return
+        told = set(self.state.setdefault('kev', []))
+        out = []
+        for ct, name in self.node.eligible():
+            try:
+                text = self.node.read(ct, self.central.FINDINGS)
+                rows = json.loads(text) if text else []
+            except errors:
+                continue
+            for row in rows:
+                cve, source = row.get('cve'), str(row.get('fuente', '')).removeprefix('Trivy / ')
+                if cve not in kev or cve in told:
+                    continue
+                told.add(cve)
+                if row.get('corregida', '—') == '—':
+                    how = 'sin corrección publicada: te avisaré cuando salga'
+                elif source == self.central.SYSTEM:
+                    how = ('usa el botón de parches' if ct in self.central.NEVER_PATCH
+                           else 'entra con los parches de las 04:00')
+                else:
+                    how = 'vuelve a desplegar o actualiza la imagen'
+                out.append(f"• {name} · {row.get('paquete')} ({cve}): {how}")
+        if out:
+            more = f'\n… y {len(out) - 15} más.' if len(out) > 15 else ''
+            self.say('🚨 <b>Se están explotando</b> (catálogo KEV de CISA)\n'
+                     + html.escape('\n'.join(out[:15])) + more)
+            self.state['kev'] = sorted(told)
+            self.save()
 
     def new_images(self, now):
         """Imágenes de terceros (bases de datos y demás) con versión nueva. Solo avisa."""
@@ -1338,6 +1382,7 @@ def serve():
                 service.scan(now)
                 service.new_images(now)
                 service.new_fixes(now)
+                service.new_exploited(now)
             service.poll(time.time())
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
             print('Ciclo incompleto:', type(exc).__name__, getattr(exc, 'code', ''),
