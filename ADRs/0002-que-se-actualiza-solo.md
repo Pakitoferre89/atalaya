@@ -25,6 +25,9 @@ El panel de seguridad mostraba fallos con corrección publicada que nada instala
   base, y `npm` si es Node. El despliegue pasa `PARCHES=<fecha>` para que Docker no reutilice la
   capa. Si la propuesta se cierra sin integrar, no se repite.
 - Desplegar, actualizar aplicaciones y cambiar un paquete por otro.
+- Subir una imagen fijada a una versión exacta a la más nueva de su serie. El agente propone el
+  cambio de etiqueta en el `docker-compose.yml`, con las etiquetas publicadas de la propia imagen;
+  las series posteriores no se proponen.
 
 **Avisa**
 

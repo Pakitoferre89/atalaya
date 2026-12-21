@@ -813,6 +813,83 @@ def refresh_images(clean):
     return dict(files=files, text=text)
 
 
+PIN = re.compile(r'^(\d+)\.(\d+)\.(\d+)([a-z]?)$')
+IMAGE_LINE = re.compile(r'^(\s*)image:\s*(["\']?)([^\s"\'#]+)\2[ \t]*(#.*)?$')
+
+
+def tag_key(match):
+    return (int(match[1]), int(match[2]), int(match[3]), match[4])
+
+
+def newer_tag(current, tags):
+    """La versión más nueva de la misma serie (mayor.menor) y con la misma forma, si la hay."""
+    mine = PIN.match(current)
+    if not mine:
+        return None
+    best = None
+    for tag in tags:
+        found = PIN.match(tag)
+        if found and bool(found[4]) == bool(mine[4]) and found.groups()[:2] == mine.groups()[:2] \
+                and tag_key(found) > tag_key(best or mine):
+            best = found
+    return best[0] if best else None
+
+
+def other_series(current, tags):
+    """La versión más nueva de una serie posterior, solo para contarla: no se propone."""
+    mine = PIN.match(current)
+    found = [PIN.match(t) for t in tags if PIN.match(t)]
+    later = [f for f in found if mine and bool(f[4]) == bool(mine[4])
+             and tag_key(f)[:2] > tag_key(mine)[:2]]
+    return max(later, key=tag_key)[0] if later else None
+
+
+def compose_files(clean):
+    for path in sorted(clean.rglob('*')):
+        name = path.name.lower()
+        if re.fullmatch(r'(docker-)?compose.*\.ya?ml', name) and 'dev' not in name \
+                and 'node_modules' not in path.parts and path.is_file() and not path.is_symlink():
+            yield path
+
+
+def pin_images(clean, io):
+    """Imágenes fijadas a una versión exacta con otra más nueva en su serie."""
+    files, lines, notes = {}, [], []
+    for path in compose_files(clean):
+        old = read(path).split('\n')
+        new = list(old)
+        for number, line in enumerate(old):
+            found = IMAGE_LINE.match(line)
+            if not found or '@' in found[3] or '$' in found[3]:
+                continue
+            name, _, tag = found[3].rpartition(':')
+            if not name or '/' in tag or not PIN.match(tag):
+                continue
+            try:
+                tags = io.tags(name)
+            except ERRORS:
+                continue                # un registro que no contesta no es un fallo
+            service = next((m[2] for back in range(number - 1, -1, -1)
+                            if (m := re.match(r'^(\s*)([\w.-]+):\s*$', old[back]))
+                            and len(m[1]) < len(found[1])), '?')
+            latest = newer_tag(tag, tags)
+            other = other_series(latest or tag, tags)
+            if other:
+                notes.append(f'- {service}: {name} {other} (otra serie; no se propone)')
+            if latest:
+                new[number] = line.replace(f'{name}:{tag}', f'{name}:{latest}')
+                lines.append(f'- {service}: {name} {tag} → {latest}')
+        if new != old:
+            files[path.relative_to(clean).as_posix()] = '\n'.join(new)
+    text = ''
+    if files:
+        text = '**Imagen fijada**\n' + '\n'.join(lines) + '\n\nLa versión nueva de la misma serie.'
+        if notes:
+            text += '\nHay series más nuevas:\n' + '\n'.join(notes)
+        text += '\nNo se puede probar aquí: se comprueba al desplegar y, si no arranca, vuelve la anterior.'
+    return dict(files=files, text=text)
+
+
 def propose(repo, io, now=None, send=True, failed=None):
     now = int(time.time()) if now is None else now
     event = dict(tipo='propuesta', repo=repo.split('/')[-1], estado='nada', url='', motivo='',
@@ -829,9 +906,18 @@ def propose(repo, io, now=None, send=True, failed=None):
             files, sections, problems, fixed, left, reasons = {}, [], [], [], [], []
             failed = {} if failed is None else failed
             title, prefix = 'Actualizar dependencias y fallos de seguridad', 'dependencias'
-            for stage in ('seguro', 'mayores', 'paquete', 'imagen'):
+            for stage in ('seguro', 'mayores', 'paquete', 'etiqueta', 'imagen'):
                 if files:
                     break
+                if stage == 'etiqueta':
+                    closed = io.api('GET', f'/repos/{repo}/pulls?state=closed&per_page=100')
+                    if not any(pull['head']['ref'].startswith('agente/etiqueta-')
+                               and not pull.get('merged_at') for pull in closed):
+                        done = pin_images(clean, io)
+                        if done['files']:
+                            title, prefix = 'Imagen fijada al día', 'etiqueta'
+                            files, sections = done['files'], [done['text']]
+                    continue
                 if stage == 'imagen':
                     closed = io.api('GET', f'/repos/{repo}/pulls?state=closed&per_page=100')
                     if not any(pull['head']['ref'].startswith('agente/imagen-')
@@ -1063,6 +1149,35 @@ class Real:
 
     def clone(self, repo, target):
         agente.cloner(self.token)(repo, target)
+
+    @staticmethod
+    def tags(image):
+        """Las etiquetas publicadas de una imagen (ghcr.io o Docker Hub), sin credenciales."""
+        first, _, rest = image.partition('/')
+        if '.' in first or ':' in first:
+            host, path = first, rest
+            registry = host
+            token_url = f'https://{host}/token?scope=repository:{path}:pull'
+        else:
+            path = image if '/' in image else f'library/{image}'
+            registry = 'registry-1.docker.io'
+            token_url = ('https://auth.docker.io/token?service=registry.docker.io'
+                         f'&scope=repository:{path}:pull')
+        headers = {'User-Agent': 'monitoring'}
+        with urllib.request.urlopen(urllib.request.Request(token_url, headers=headers),
+                                    timeout=30) as response:
+            headers['Authorization'] = 'Bearer ' + json.load(response)['token']
+        found, url = [], f'https://{registry}/v2/{path}/tags/list?n=1000'
+        for _ in range(10):
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
+                                        timeout=30) as response:
+                found += json.load(response).get('tags') or []
+                link = response.headers.get('Link', '')
+            more = re.search(r'<([^>]+)>;\s*rel="next"', link)
+            if not more:
+                break
+            url = more[1] if more[1].startswith('http') else f'https://{registry}{more[1]}'
+        return found
 
     pypi = staticmethod(agente.pypi_json)
     osv = staticmethod(agente.osv_json)

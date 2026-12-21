@@ -152,6 +152,131 @@ class ImageWorld(World):
         return super().api(method, path, body)
 
 
+COMPOSE = """services:
+  app:
+    build: .
+    depends_on: [ib-gateway]
+  ib-gateway:
+    image: ghcr.io/gnzsnz/ib-gateway:10.50.1f
+    restart: always
+  db:
+    image: postgres:16-alpine
+  cache:
+    image: "redis:7.2.4"
+"""
+TAGS = {'ghcr.io/gnzsnz/ib-gateway': ['10.50.1e', '10.50.1f', '10.50.1g', '10.50.1l', '10.50.1l-stable',
+                                       '10.50', '10.54.1b', 'latest', 'stable'],
+        'redis': ['7.2.4', '7.2.5', '7.4.1', '7.2', 'latest']}
+
+
+class Pinned(unittest.TestCase):
+    def test_the_newest_of_the_same_series_wins(self):
+        tags = TAGS['ghcr.io/gnzsnz/ib-gateway']
+        self.assertEqual(p.newer_tag('10.50.1f', tags), '10.50.1l')
+
+    def test_other_series_are_not_proposed_but_are_known(self):
+        tags = TAGS['ghcr.io/gnzsnz/ib-gateway']
+        self.assertEqual(p.other_series('10.50.1f', tags), '10.54.1b')
+
+    def test_only_a_pinned_version_is_followed(self):
+        for current in ('10', '8.0', 'latest', '16-alpine', '1.2.3-beta', '${TAG}'):
+            self.assertIsNone(p.newer_tag(current, ['99.99.99', '8.0.9']), current)
+
+    def test_nothing_newer_means_nothing(self):
+        self.assertIsNone(p.newer_tag('10.50.1l', TAGS['ghcr.io/gnzsnz/ib-gateway']))
+
+    def test_the_shape_of_the_tag_is_kept(self):
+        self.assertEqual(p.newer_tag('7.2.4', ['7.2.5', '7.2.5a', '7.2.6-rc1']), '7.2.5')
+
+    def test_a_new_patch_number_beats_a_later_letter(self):
+        self.assertEqual(p.newer_tag('10.50.1f', ['10.50.1g', '10.50.2a']), '10.50.2a')
+
+
+class PinWorld(World):
+    def __init__(self, closed=(), compose=COMPOSE, tags=None):
+        super().__init__(new={'kysely': '0.28.18', 'zod': '3.0.0'})
+        self.closed, self.compose, self.catalog = list(closed), compose, TAGS if tags is None else tags
+        self.asked = []
+
+    def clone(self, repo, target):
+        super().clone(repo, target)
+        (Path(target) / 'docker-compose.yml').write_text(self.compose, encoding='utf-8')
+
+    def tags(self, image):
+        self.asked.append(image)
+        return self.catalog.get(image, [])
+
+    def api(self, method, path, body=None):
+        if 'state=closed' in path:
+            return self.closed
+        return super().api(method, path, body)
+
+
+class PinnedProposal(unittest.TestCase):
+    def test_a_pinned_image_with_a_newer_version_is_proposed(self):
+        world = PinWorld()
+        self.assertEqual(world.propose()['estado'], 'pr')
+        self.assertTrue(world.published['branch'].startswith('agente/etiqueta-'))
+        text = world.published['files']['docker-compose.yml']
+        self.assertIn('image: ghcr.io/gnzsnz/ib-gateway:10.50.1l', text)
+        self.assertNotIn('10.50.1f', text)
+
+    def test_only_the_pinned_lines_change(self):
+        world = PinWorld()
+        world.propose()
+        text = world.published['files']['docker-compose.yml']
+        self.assertIn('image: postgres:16-alpine', text)
+        self.assertIn('image: "redis:7.4.1"' if False else 'image: "redis:7.2.5"', text)
+        self.assertEqual(text.count('restart: always'), 1)
+
+    def test_the_body_names_the_service_the_image_and_the_other_series(self):
+        world = PinWorld()
+        world.propose()
+        body = world.body()
+        self.assertIn('**Imagen fijada**', body)
+        self.assertIn('- ib-gateway: ghcr.io/gnzsnz/ib-gateway 10.50.1f → 10.50.1l', body)
+        self.assertIn('- cache: redis 7.2.4 → 7.2.5', body)
+        self.assertIn('10.54.1b', body)            # otra serie: solo se cuenta
+
+    def test_it_is_only_proposed_when_there_is_nothing_else(self):
+        world = PinWorld()
+        world.new = {'kysely': '0.28.21', 'zod': '3.0.0'}
+        event = world.propose()
+        self.assertEqual(event['estado'], 'pr')
+        self.assertTrue(world.published['branch'].startswith('agente/dependencias-'))
+
+    def test_a_closed_one_is_not_proposed_again(self):
+        world = PinWorld(closed=[{'head': {'ref': 'agente/etiqueta-1'}, 'merged_at': None}])
+        self.assertEqual(world.propose()['estado'], 'nada')
+
+    def test_nothing_to_do_when_everything_is_current_or_floating(self):
+        compose = 'services:\n  a:\n    image: postgres:16-alpine\n  b:\n    image: ghcr.io/gnzsnz/ib-gateway:10.50.1l\n'
+        world = PinWorld(compose=compose)
+        self.assertEqual(world.propose()['estado'], 'nada')
+
+    def test_a_registry_that_does_not_answer_is_not_a_failure(self):
+        world = PinWorld()
+        world.tags = lambda image: (_ for _ in ()).throw(OSError('sin red'))
+        self.assertEqual(world.propose()['estado'], 'nada')
+
+    def test_variables_and_digests_are_left_alone(self):
+        compose = 'services:\n  a:\n    image: x/y:${TAG}\n  b:\n    image: x/z@sha256:abc\n'
+        world = PinWorld(compose=compose)
+        self.assertEqual(world.propose()['estado'], 'nada')
+        self.assertEqual(world.asked, [])
+
+    def test_only_compose_files_are_read(self):
+        world = PinWorld(compose='services:\n  a:\n    image: redis:7.2.4\n')
+        original = world.clone
+
+        def clone(repo, target):
+            original(repo, target)
+            (Path(target) / 'notas.md').write_text('image: redis:7.2.4\n', encoding='utf-8')
+        world.clone = clone
+        world.propose()
+        self.assertEqual(list(world.published['files']), ['docker-compose.yml'])
+
+
 class Proposing(unittest.TestCase):
     def test_a_working_update_becomes_a_pull_request(self):
         world = World()

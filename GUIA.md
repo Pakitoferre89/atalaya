@@ -329,7 +329,14 @@ lo parece o no se puede saber. Es una opinión: el fallo sigue contando. Si el p
 abandonado y conocemos su sucesor, propone el cambio y te dice qué probar.
 
 Las imágenes de terceros (bases de datos y demás) no se actualizan solas: llega un aviso cuando
-hay una nueva. Con el clon de pruebas activado (ver abajo) el aviso llega ya probado y con un
+hay una nueva.
+
+Las que están fijadas a una versión exacta (por ejemplo `ghcr.io/ejemplo/gateway:10.50.1f`) no
+tienen «una nueva» con la misma etiqueta. Para esas, cuando no hay otra propuesta, el agente mira
+las etiquetas publicadas de la propia imagen y abre una propuesta que cambia la etiqueta en el
+`docker-compose.yml` por la más nueva **de la misma serie**. Las series posteriores solo se
+cuentan en la descripción. Tú la integras y despliegas con el botón de siempre: el despliegue baja
+esa imagen y arranca su servicio junto al del proyecto, y si no arranca vuelve la anterior. Con el clon de pruebas activado (ver abajo) el aviso llega ya probado y con un
 botón.
 
 Al añadir un proyecto puedes dar una dirección vista desde su contenedor, por ejemplo

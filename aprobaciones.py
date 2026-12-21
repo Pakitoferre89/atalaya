@@ -211,6 +211,12 @@ def undeployed(name, ct, commits, pulls):
               'falla, vuelve la versión anterior.')
 
 
+def pinned(body):
+    """Los servicios cuya imagen fijada sube de versión, según la propuesta."""
+    block = (body.split('**Imagen fijada**', 1) + [''])[1].split('\n\n', 1)[0]
+    return re.findall(r'^- ([\w.-]+): ', block, re.M)
+
+
 def proposal(name, pull, market):
     """La tarjeta de una propuesta, resumida de su descripción."""
     body = pull.get('body') or ''
@@ -246,6 +252,9 @@ def proposal(name, pull, market):
         text += '\n⚠️ Prueba el inicio de sesión después de desplegar.'
     if '**Imagen**' in body:
         text += '\n🧱 Actualiza el sistema de la imagen; se comprueba al desplegar.'
+    if pinned(body):
+        text += ('\n📌 Cambia la versión fijada de una imagen (' + ', '.join(pinned(body))
+                 + '): se baja y se arranca al desplegar.')
     if '**Cambio de paquete**' in body:
         text += '\n⚠️ Cambia un paquete por otro: prueba lo que lo usa antes de darlo por bueno.'
     if market:
@@ -778,7 +787,7 @@ class Service:
     def deploy(self, offer, now):
         name = offer['target']
         spec, errors = DEPLOY[name], (RuntimeError, OSError, subprocess.TimeoutExpired)
-        ct, service = spec['ct'], spec['service']
+        ct, service, pins = spec['ct'], spec['service'], []
 
         def result(dot, text, state):
             self.say(f'{dot} <b>{name}</b>\n{html.escape(text)}')
@@ -814,6 +823,7 @@ class Service:
                         return result('🟠', 'La propuesta ha cambiado desde el aviso. No se ha '
                                             'integrado nada.', 'fallo')
                     self.hub('PUT', path + '/merge', {'sha': offer['sha']})
+                pins = pinned(pull.get('body') or '')
             have, published = self.heads(spec)
             if have == published:
                 return result('🟢', 'Ya estaba desplegado. No se ha tocado.', 'desplegado')
@@ -823,21 +833,25 @@ class Service:
             snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
             self.node.snapshot(ct, snapshot)
             build = f'docker compose build {service}'
-            up = f'docker compose up -d {service}'
-            images = self.images(spec)
+            every = ' '.join([service] + pins)      # el servicio y las imágenes fijadas que cambian
+            up = f'docker compose up -d {every}'
+            images = self.images(dict(spec, service=every))
             try:
                 self.git(spec, 'git merge --ff-only @{u}')
                 # «--pull»: la imagen base al día, con sus fallos corregidos.
                 day = dt.datetime.fromtimestamp(now).strftime('%Y-%m-%d')
                 self.git(spec, f'docker compose build --pull --build-arg PARCHES={day} {service}',
                          timeout=3600)
+                if pins:
+                    self.git(spec, 'docker compose pull ' + ' '.join(pins), timeout=3600)
             except errors as exc:
                 self.git(spec, f'git reset --hard {have}')
                 return result('🟠', f'No compila; {name} sigue como estaba. '
                                     f'{str(exc)[-200:]}', 'fallo')
             try:
                 self.git(spec, up, timeout=900)
-                reasons = self.started(spec) or (self.pages(spec, 3) if web else []) \
+                reasons = self.started(dict(spec, service=every)) \
+                    or (self.pages(spec, 3) if web else []) \
                     or self.central.worse(before, self.node.health(ct))
             except errors as exc:
                 reasons = [str(exc)[-200:]]
@@ -856,7 +870,8 @@ class Service:
                 else:
                     self.git(spec, build, timeout=3600)
                 self.git(spec, up, timeout=900)
-                missing = self.started(spec) or (self.pages(spec, 3) if web else [])
+                missing = self.started(dict(spec, service=every)) \
+                    or (self.pages(spec, 3) if web else [])
             except errors as exc:
                 missing = [str(exc)[-200:]]
             if missing:

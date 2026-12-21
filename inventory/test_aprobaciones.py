@@ -1494,6 +1494,63 @@ class General(DeployBase):
         self.assertEqual(self.sets(), [self.UP, self.DOWN])
 
 
+class PinnedDeploy(DeployBase):
+    """Una imagen fijada que sube de versión: se baja y se arranca junto al servicio del proyecto."""
+
+    PINNED = ('\n\n**Imagen fijada**\n- ib-gateway: ghcr.io/gnzsnz/ib-gateway 10.50.1f → 10.50.1l\n'
+              '- cache: redis 7.2.4 → 7.2.5\n')
+
+    def setUp(self):
+        super().setUp()
+        self.hub.body += self.PINNED
+
+    def test_the_card_says_which_versions_change(self):
+        self.service.projects(NOW)
+        text = self.bot.texts()[0]
+        self.assertIn('Cambia la versión fijada', text)
+        self.assertIn('ib-gateway', text)
+
+    def test_the_images_are_pulled_before_everything_starts(self):
+        self.accept(self.card())
+        orders = ' ; '.join(self.node.orders())
+        self.assertIn('docker compose pull ib-gateway cache', orders)
+        self.assertLess(orders.index('compose pull'), orders.index('up -d app ib-gateway cache'))
+        self.assertEqual(orders.count('up -d app ib-gateway cache'), 1)
+        self.assertIn('🟢', self.bot.results())
+
+    def test_the_previous_images_of_all_of_them_are_kept_to_go_back(self):
+        seen = []
+        plain = self.node.run
+
+        def run(ct, *args, **options):
+            if '.Config.Image' in args[-1]:
+                seen.append(args[-1])
+            return plain(ct, *args, **options)
+        self.node.run = run
+        self.accept(self.card())
+        self.assertTrue(any('ps -q app ib-gateway cache' in c for c in seen))
+
+    def test_if_it_does_not_start_everything_goes_back(self):
+        self.node.state_of_app = 'restarting '
+        self.accept(self.card())
+        orders = ' ; '.join(self.node.orders())
+        self.assertIn('docker tag sha256:vieja tienda-app', orders)
+        self.assertEqual(orders.count('up -d app ib-gateway cache'), 2)
+        self.assertEqual(self.node.head, 'aaa1111')
+
+    def test_a_normal_proposal_does_not_pull_anything_else(self):
+        self.hub.body = self.hub.body.replace(self.PINNED, '')
+        self.accept(self.card())
+        orders = ' ; '.join(self.node.orders())
+        self.assertNotIn('compose pull', orders)
+        self.assertIn('up -d app', orders)
+
+    def test_services_with_odd_names_are_ignored(self):
+        self.hub.body = self.hub.body.replace('ib-gateway', 'x; rm -rf /')
+        self.accept(self.card())
+        self.assertNotIn('rm -rf', ' ; '.join(self.node.orders()))
+
+
 class Wiring(unittest.TestCase):
     def test_the_service_runs_without_a_sandbox_by_default(self):
         service = app.Service(central, Node(), Telegram(), ME, {})
