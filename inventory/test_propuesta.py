@@ -711,6 +711,18 @@ class Impact(unittest.TestCase):
             [event] = ImpactWorld(reply).assess({})
             self.assertEqual((event['resultado'], event['donde']), ('no se puede saber', ''))
 
+    def test_a_wrong_citation_is_corrected_once_and_then_accepted(self):
+        world = ImpactWorld(verdict(line='1'), verdict(line='2'))
+        [event] = world.assess({})
+        self.assertEqual((event['resultado'], event['donde']), ('te afecta', 'app.py:2'))
+        self.assertIn('no nombra', json.dumps(world.model.asked[1][0], ensure_ascii=False))
+
+    def test_it_does_not_insist_forever_on_a_wrong_citation(self):
+        world = ImpactWorld(*[verdict(line='1')] * 5)
+        [event] = world.assess({})
+        self.assertEqual(event['resultado'], 'no se puede saber')
+        self.assertLessEqual(len(world.model.asked), 3)
+
     def test_the_model_cannot_write_and_gets_the_advisory_as_data(self):
         world = ImpactWorld(use('escribir', ruta='app.py', contenido='x'), verdict())
         world.assess({})
