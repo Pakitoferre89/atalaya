@@ -201,6 +201,22 @@ tocarse nunca: bases de datos, gestores de claves, todo lo crítico. Los horario
 Con los botones de Telegram instalados, también avisa el día que sale la corrección de un fallo
 crítico que no la tenía.
 
+### Por qué siguen apareciendo fallos
+
+Los paneles **06 · Seguridad** y **08 · Agentes** reparten los fallos críticos y altos según quién
+los puede arreglar:
+
+| Causa | Quién lo cierra |
+|---|---|
+| Sin corrección publicada | nadie todavía; Atalaya avisa cuando salga |
+| Parche del sistema | el parche de las 04:00 |
+| Imagen propia | desplegar de nuevo el proyecto |
+| Imagen de terceros | actualizar la imagen (bases de datos y demás) |
+| Programas a mano | actualizarlos a mano |
+
+El 08 solo revisa las dependencias de tus proyectos; su fila **Fuera de tu código** muestra lo
+demás y enlaza al 06, para que un cero ahí no parezca que no queda nada.
+
 ## 8. GitHub (opcional)
 
 Lo usan los agentes de dependencias y los botones de desplegar. Tus repositorios necesitan
@@ -296,10 +312,17 @@ de datos no se tocan.
 Cuando no hay dependencias que subir, propone una vez que cada `Dockerfile` actualice el sistema
 de su base (y `npm`) al construirse. Desde entonces cada despliegue recoge las correcciones.
 
-Al actualizar Vaultwarden, que compila, su contenedor recibe más núcleos, memoria y swap solo
-mientras dura y, pase lo que pase, vuelve a las cifras de uso normal. Los dos juegos de cifras
-(`actualizar` y `normal`) se cambian en `apps_recursos`. Nunca se baja algo que ya fuera mayor
-mientras actualiza.
+Mientras una aplicación se actualiza o un proyecto se construye, su contenedor recibe más núcleos,
+memoria y swap (`recursos_actualizar`: 4 núcleos, 6 GB de RAM y 2 GB de swap por defecto) y, pase
+lo que pase, vuelve a lo que tenía. Como se hace de uno en uno, nunca hay dos subidos a la vez.
+
+- Nunca baja algo que ya fuera mayor.
+- No pide más núcleos de los que tiene el nodo, ni la RAM que no sobra (deja 1 GB de margen). Si
+  no puede saberlo, no sube la memoria.
+- Una aplicación concreta puede tener sus propias cifras en `apps_recursos`, con un juego
+  `actualizar` y otro `normal` al que vuelve siempre.
+- Si no consigue devolverlos, lo avisa por Telegram con las cifras para ponerlas a mano.
+- Los parches de las 04:00 no suben nada.
 
 Si un fallo grave no se arregla subiendo la versión, la IA lee el código y dice si te afecta, no
 lo parece o no se puede saber. Es una opinión: el fallo sigue contando. Si el paquete está

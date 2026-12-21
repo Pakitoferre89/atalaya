@@ -44,9 +44,19 @@ class Node:
         self.status = {}
         self.files = {}
         self.conf = 'arch: amd64\ncores: 1\nmemory: 1024\nswap: 512\n'
+        self.host_free_mb, self.host_cores = 32768, 8
 
     def eligible(self):
         return self.cts
+
+    def host(self, *args):
+        if args[0] == 'nproc':
+            if self.host_cores is None:
+                raise RuntimeError('sin nproc')
+            return f'{self.host_cores}\n'
+        if self.host_free_mb is None:
+            raise RuntimeError('sin /proc/meminfo')
+        return f'{self.host_free_mb}\n'
 
     def free_mb(self, ct):
         return self.space
@@ -221,9 +231,11 @@ class Resources(Base):
         self.accept(self.offer())
         self.assertEqual(self.sets()[1][-6:], ('--cores', '1', '--memory', '1024', '--swap', '512'))
 
-    def test_other_apps_are_left_alone(self):
+    def test_other_apps_get_the_general_profile_and_give_it_back(self):
         self.accept(self.offer_adguard())
-        self.assertEqual(self.sets(), [])
+        self.assertEqual(self.sets(), [
+            ('pct', 'set', '100', '--cores', '4', '--memory', '6144', '--swap', '2048'),
+            ('pct', 'set', '100', '--cores', '1', '--memory', '1024', '--swap', '512')])
 
 
 class Fixes(Base):
@@ -430,8 +442,8 @@ class Scan(Base):
 class Updating(Base):
     def test_snapshot_first_then_update_then_the_new_version(self):
         self.accept(self.offer_adguard())
-        self.assertEqual(self.node.kinds()[:2], ['snapshot', 'orden'])
-        self.assertIn('AdGuardHome --update', self.node.log[1][2])
+        self.assertEqual([k for k in self.node.kinds() if k != 'pct'][:2], ['snapshot', 'orden'])
+        self.assertIn('AdGuardHome --update', next(r[2] for r in self.node.log if r[0] == 'orden'))
         self.assertIn('0.108.0', self.bot.results())
         self.assertIn('Actualizado', self.bot.results())
         self.assertNotIn('rollback', self.node.kinds())
@@ -450,10 +462,11 @@ class Updating(Base):
         self.node.fail, self.node.broken_rollback = 'AdGuardHome --update', True
         self.accept(self.offer_adguard())
         self.assertIn('REVISAR A MANO', self.bot.results())
-        self.assertNotIn('pct', self.node.kinds())
+        deleted = lambda: [r for r in self.node.log if r[:2] == ('pct', 'delsnapshot')]
+        self.assertEqual(deleted(), [])
         self.node.listing = self.node.log[0][2]
         self.service.scan(NOW + 72 * 3600)
-        self.assertNotIn('pct', self.node.kinds())
+        self.assertEqual(deleted(), [])
 
     def test_without_room_nothing_is_touched(self):
         data = self.offer_adguard()
@@ -683,7 +696,7 @@ class Project(Node):
         return [row[2] for row in self.log if row[0] == 'orden']
 
     def kinds(self):
-        return [row[0] for row in self.log if row[0] != 'loki']
+        return [row[0] for row in self.log if row[0] not in ('loki', 'pct')]
 
 
 class Hub:
@@ -1419,6 +1432,66 @@ class RehearsalImages(DeployBase):
         self.assertNotIn('rollback', self.node.kinds())
         self.assertTrue(self.state['keep'])
         self.assertIn('🟠', self.bot.results())
+
+
+class General(DeployBase):
+    """Todo lo que actualiza o construye recibe más máquina solo mientras dura."""
+
+    UP = ('pct', 'set', '102', '--cores', '4', '--memory', '6144', '--swap', '2048')
+    DOWN = ('pct', 'set', '102', '--cores', '1', '--memory', '1024', '--swap', '512')
+
+    def sets(self):
+        return [row for row in self.node.log if row[:2] == ('pct', 'set')]
+
+    def test_a_project_deploy_raises_the_machine_and_gives_it_back(self):
+        self.accept(self.card())
+        self.assertEqual(self.sets(), [self.UP, self.DOWN])
+        build = next(i for i, r in enumerate(self.node.log) if r[0] == 'orden' and 'compose build' in r[2])
+        self.assertLess(self.node.log.index(self.UP), build)
+        self.assertGreater(self.node.log.index(self.DOWN), build)
+
+    def test_it_is_given_back_also_when_the_deploy_fails(self):
+        self.node.broken = 'compose build'
+        self.accept(self.card())
+        self.assertEqual(self.sets(), [self.UP, self.DOWN])
+
+    def test_nothing_is_raised_when_the_general_profile_is_empty(self):
+        with mock.patch.dict(app.CFG, recursos_actualizar={}):
+            self.accept(self.card())
+        self.assertEqual(self.sets(), [])
+
+    def test_the_memory_is_not_raised_if_the_node_cannot_spare_it(self):
+        self.node.host_free_mb = 3000        # sobran 3000 - 1024 de margen < 5120 que faltan
+        self.accept(self.card())
+        self.assertEqual(self.sets()[0],
+                         ('pct', 'set', '102', '--cores', '4', '--swap', '2048'))
+
+    def test_the_memory_is_not_raised_if_the_node_does_not_say_what_it_has(self):
+        self.node.host_free_mb = None
+        self.accept(self.card())
+        self.assertNotIn('--memory', self.sets()[0])
+
+    def test_the_cores_never_go_above_the_node(self):
+        self.node.host_cores = 2
+        self.accept(self.card())
+        self.assertEqual(self.sets()[0][3:5], ('--cores', '2'))
+
+    def test_if_it_cannot_be_given_back_it_says_so(self):
+        plain = self.node.pct
+
+        def pct(*args):
+            if args[:2] == ('set', '102') and '--memory' in args and '1024' in args:
+                raise RuntimeError('ocupado')
+            return plain(*args)
+        self.node.pct = pct
+        self.accept(self.card())
+        self.assertIn('No se han podido devolver los recursos', self.bot.results())
+
+    def test_the_image_refresh_also_gets_the_bigger_machine(self):
+        with mock.patch.object(self.service, 'inside', self.service.inside):
+            self.node.log.clear()
+            self.service.refresh('tienda', NOW)
+        self.assertEqual(self.sets(), [self.UP, self.DOWN])
 
 
 class Wiring(unittest.TestCase):

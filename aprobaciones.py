@@ -563,19 +563,21 @@ class Service:
             host = f'localhost:{local.port}' if local.port else 'localhost'
             return self.pages(dict(spec, ct=clone, url=local._replace(netloc=host).geturl()), 3)
 
-        return self.rehearse(spec['ct'], dict(
+        raised, _ = self.resources(spec['ct'], name)
+        return self.rehearse(spec['ct'], dict(resources=raised,
             online=[self.inside(spec, f'git checkout -q {sha}'),
                     self.inside(spec, f"docker compose build --pull --build-arg PARCHES={day} "
                                       f"{spec['service']}")],
             start=[self.inside(spec, 'docker compose up -d')], check=check))
 
-    def rehearse_image(self, spec):
+    def rehearse_image(self, name, spec):
         def check(clone):
             clone_spec = dict(spec, ct=clone)
             return self.started(clone_spec)
 
+        raised, _ = self.resources(spec['ct'], name)
         return self.rehearse(spec['ct'], dict(
-            online=[self.inside(spec, 'docker compose pull')],
+            resources=raised, online=[self.inside(spec, 'docker compose pull')],
             start=[self.inside(spec, 'docker compose up -d')], check=check))
 
     def new_fixes(self, now):
@@ -646,7 +648,7 @@ class Service:
                     card = (f'🔵 <b>{html.escape(short(name))}: imagen nueva</b>\n'
                             f'<code>{html.escape(image)}</code>\nNo se actualiza sola. Antes de '
                             'hacerlo, copia la base de datos.')
-                    trial = self.rehearse_image(spec)
+                    trial = self.rehearse_image(name, spec)
                     if self.failed(trial):
                         self.say(self.refusal(card, trial))
                     elif trial:
@@ -797,7 +799,7 @@ class Service:
                 except errors + (ValueError, KeyError) as exc:
                     print(f'panel: {exc}', file=sys.stderr, flush=True)
 
-        with self.lock():
+        with self.lock(), self.boost(ct, name):
             if self.node.free_mb(ct) < spec['space']:
                 return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
                                     f'CT {ct}. No se ha tocado.', 'fallo')
@@ -992,7 +994,7 @@ class Service:
             self.say(f'{dot} <b>{html.escape(short(name))}: imagen</b>\n{html.escape(text)}')
             self.record(f'{name} · imagen', dot == '🟢', text, now)
 
-        with self.lock():
+        with self.lock(), self.boost(ct, name):
             if self.node.free_mb(ct) < spec['space']:
                 return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
                                     f'CT {ct}. No se ha tocado.')
@@ -1026,12 +1028,56 @@ class Service:
             return result('🟠', f"Ha vuelto la imagen anterior: {'; '.join(reasons)}. Snapshot "
                                 f'guardado: {snapshot}.')
 
+    def within_node(self, wanted, now):
+        """Lo pedido, sin pasarse de lo que el nodo tiene: ni más núcleos, ni la RAM que no sobra."""
+        wanted = dict(wanted)
+        try:
+            if 'cores' in wanted:
+                wanted['cores'] = min(wanted['cores'], int(self.node.host('nproc').strip()))
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, AttributeError):
+            pass                    # sin saber cuántos hay, se pide lo configurado
+        if 'memory' in wanted:
+            try:
+                free = int(self.node.host('awk', '/MemAvailable/ {print int($2/1024)}',
+                                          '/proc/meminfo').strip())
+                missing = wanted['memory'] - int(now.get('memory', 0))
+                if missing > free - 1024:       # un GB de margen para el nodo
+                    del wanted['memory']
+            except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, AttributeError):
+                del wanted['memory']            # sin saber qué sobra, no se arriesga
+        return wanted
+
+    @contextlib.contextmanager
+    def boost(self, ct, name):
+        """Más máquina mientras dura el cambio; después, lo que había, pase lo que pase."""
+        errors = (RuntimeError, subprocess.TimeoutExpired)
+        back = []
+        try:
+            raised, back = self.resources(ct, name)
+            if raised:
+                self.node.pct('set', str(ct), *raised)
+        except errors as exc:
+            print(f'recursos del CT {ct}: {exc}', file=sys.stderr, flush=True)
+            back = []
+        try:
+            yield
+        finally:
+            if back:
+                try:
+                    self.node.pct('set', str(ct), *back)
+                except errors:
+                    self.say(f'🟠 <b>CT {ct}</b>\nNo se han podido devolver los recursos: '
+                             f'{" ".join(back)}. Ponlos a mano.')
+
     def resources(self, ct, name):
         """Lo que hay que cambiar para actualizar y con qué se deja como estaba."""
-        wanted = CFG['apps_recursos'].get(name) or {}
+        wanted = CFG['apps_recursos'].get(name)
+        if wanted is None:           # sin cifras propias: el perfil general
+            wanted = CFG.get('recursos_actualizar') or {}
         normal = wanted.get('normal') or {}
         wanted = wanted.get('actualizar', {} if normal else wanted)
         now = dict(re.findall(r'^(cores|memory|swap): *(\d+)', self.node.pct('config', str(ct)), re.M))
+        wanted = self.within_node(wanted, now)
         raised, back = [], []
         for key in ('cores', 'memory', 'swap'):
             # Sin la línea «cores» el CT ya usa todos los núcleos.

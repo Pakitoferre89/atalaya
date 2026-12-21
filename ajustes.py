@@ -20,6 +20,7 @@ DEFAULTS = dict(
         'actualizar': {'cores': 4, 'memory': 8192, 'swap': 2048},
         'normal': {'cores': 2, 'memory': 2048, 'swap': 1024}}},
     sandbox={'activo': False, 'automatico': False},   # CT clon para probar antes de tocar
+    recursos_actualizar={'cores': 4, 'memory': 6144, 'swap': 2048},   # para toda app o despliegue
     acortar=[],                   # trozos que sobran en los nombres de los paneles
     piezas=[],                    # lo que se marcó al instalar
 )

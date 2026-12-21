@@ -33,8 +33,10 @@ El panel de seguridad mostraba fallos con corrección publicada que nada instala
 
 **Recursos temporales**
 
-- Las aplicaciones que compilan reciben más núcleos, memoria y swap solo mientras se actualizan y
-  vuelven siempre a las cifras de uso normal (`apps_recursos`: `actualizar` y `normal`).
+- Toda aplicación que se actualiza y todo proyecto que se construye reciben más núcleos, memoria y
+  swap solo mientras dura (`recursos_actualizar`; `apps_recursos` para cifras propias) y vuelven
+  siempre a lo que tenían. Sin pasarse de lo que el nodo tiene: ni núcleos de más ni la RAM que
+  no sobra.
 
 ## Alternativas descartadas
 
