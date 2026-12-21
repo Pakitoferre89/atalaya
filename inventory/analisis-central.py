@@ -119,6 +119,7 @@ def summary(findings, targets):
 
 SERIOUS = ('critica', 'alta')
 LIKELY = 0.10          # EPSS: probabilidad de explotación a partir de la cual se cuenta como probable
+DETAIL_MAX = 30        # CVE listados por tipo y equipo (el agente admite 200 filas); los totales son exactos
 
 
 def intelligence(findings, targets, intel, age):
@@ -147,8 +148,27 @@ def intelligence(findings, targets, intel, age):
         rows.append((target, 'otra_fuente', count(target, lambda f: f['cve'] in other)))
     if age is not None:
         rows.append(('Trivy', 'bd_horas', age))
-    return [dict(nombre='Inteligencia CVE', inteligencia=True, objetivo=target, tipo=kind, total=total,
-                 origen=MARK) for target, kind, total in rows]
+    totals = [dict(nombre='Inteligencia CVE', inteligencia=True, objetivo=target, tipo=kind,
+                   total=total, origen=MARK) for target, kind, total in rows]
+    return totals + detail(unique, targets, kev, scores, other)
+
+
+def detail(unique, targets, kev, scores, other):
+    """Qué CVE hay detrás de cada total, para poder pinchar en la tarjeta. Los más probables primero."""
+    chance = lambda f: (scores or {}).get(f['cve'], 0)
+    kinds = (('explotado', lambda f: kev is not None and f['cve'] in kev),
+             ('epss_alto', lambda f: scores is not None and chance(f) >= LIKELY),
+             ('otra_fuente', lambda f: f['cve'] in other))
+    listed = []
+    for kind, test in kinds:
+        chosen = [f for f in unique if f.get('fuente', '').removeprefix('Trivy / ') in targets and test(f)]
+        chosen.sort(key=lambda f: -chance(f))
+        listed += [dict(nombre='Inteligencia CVE', inteligencia_cve=True, tipo=kind,
+                        objetivo=f.get('fuente', '').removeprefix('Trivy / '), cve=f['cve'],
+                        paquete=f.get('paquete', '-'), version=f.get('version', '-'),
+                        corregida=f.get('corregida', '—'), epss=round(chance(f) * 100),
+                        origen=MARK) for f in chosen[:DETAIL_MAX]]
+    return listed
 
 
 def enrich(node, findings, targets):
@@ -172,6 +192,8 @@ def limit(rows, findings):
     def rank(row):
         if row.get('resumen') or row.get('inteligencia'):
             return (-1, 0)
+        if row.get('inteligencia_cve'):
+            return (-1, 3)
         if row.get('nombre') == UNWATCHED:
             return (-1, 1)
         if row.get('nombre') == CHANGE:

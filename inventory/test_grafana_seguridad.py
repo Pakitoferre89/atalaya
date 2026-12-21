@@ -30,6 +30,9 @@ class Collector(unittest.TestCase):
                  total=3, origen='analisis-central'),
             dict(nombre='Inteligencia CVE', inteligencia=True, objetivo='Trivy', tipo='bd_horas',
                  total=30, origen='analisis-central'),
+            dict(nombre='Inteligencia CVE', inteligencia_cve=True, objetivo='web',
+                 tipo='explotado', cve='CVE-2024-0001', paquete='openssl', version='1.0',
+                 corregida='—', epss=23, origen='analisis-central'),
         ]}
         import time
         return scope['metrics']({'ct-102': (time.time(), report)}, time.time())
@@ -42,6 +45,23 @@ class Collector(unittest.TestCase):
         metrics = self.metrics()
         self.assertIn('infra_cve_inteligencia{equipo="ct-102",objetivo="web",tipo="explotado"} 3.0', metrics)
         self.assertIn('infra_cve_db_edad_horas{equipo="ct-102"} 30.0', metrics)
+
+    def test_each_cve_of_what_matters_first_becomes_a_metric(self):
+        line = next(l for l in self.metrics().splitlines() if l.startswith('infra_cve_detalle{'))
+        for part in ('equipo="ct-102"', 'objetivo="web"', 'tipo="explotado"', 'cve="CVE-2024-0001"',
+                     'paquete="openssl"', 'version="1.0"'):
+            self.assertIn(part, line)
+        self.assertTrue(line.endswith(' 23.0'))
+
+    def test_the_list_is_not_counted_as_components(self):
+        self.assertFalse([l for l in self.metrics().splitlines()
+                          if l.startswith('infra_aplicacion{') and 'CVE-2024-0001' in l])
+
+    def test_a_collector_with_the_old_patches_gets_the_list(self):
+        source = (root / 'upgrade' / 'collector.py').read_text(encoding='utf-8')
+        old = source.replace(panel.ANCHOR, panel.ANCHOR + panel.PATCH + panel.INTEL)
+        self.assertIn("'cve_detalle'", panel.patch_collector(old))
+        self.assertEqual(panel.patch_collector(old).count("'cve_inteligencia'"), 1)
 
     def test_totals_are_not_listed_as_components(self):
         listed = [l for l in self.metrics().splitlines() if l.startswith('infra_aplicacion{')]
@@ -90,6 +110,50 @@ class Priorities(unittest.TestCase):
         steps = next(p['value'] for p in override['properties'] if p['id'] == 'thresholds')['steps']
         self.assertEqual([s['value'] for s in steps], [None, 72])
         self.assertEqual(steps[-1]['color'], 'red')
+
+
+class DetailOfPriorities(unittest.TestCase):
+    def setUp(self):
+        self.doc = panel.dashboard()
+        self.cards = next(p for p in self.doc['panels'] if p['title'] == 'Qué importa primero')
+        self.table = next(p for p in self.doc['panels']
+                          if p['title'].startswith('Detalle de qué importa primero'))
+
+    def test_the_detail_table_asks_for_the_chosen_kind(self):
+        expr = self.table['targets'][0]['expr']
+        self.assertIn('infra_cve_detalle', expr)
+        self.assertIn('tipo="$tipo"', expr)
+        self.assertTrue(self.table['targets'][0]['instant'])
+
+    def test_the_kind_is_a_dashboard_variable_with_the_three_kinds(self):
+        var = next(v for v in self.doc['templating']['list'] if v['name'] == 'tipo')
+        self.assertEqual([o['value'] for o in var['options']], ['explotado', 'epss_alto', 'otra_fuente'])
+
+    def test_each_cve_opens_its_record(self):
+        override = next(o for o in self.table['fieldConfig']['overrides']
+                        if o['matcher']['options'] == 'CVE')
+        self.assertIn('osv.dev', json.dumps(override))
+
+    def test_the_three_first_cards_open_the_table_for_their_kind(self):
+        for name, kind in (('Explotados activamente', 'explotado'),
+                           ('Probables (EPSS ≥ 10 %)', 'epss_alto'),
+                           ('Otra fuente sí tiene arreglo', 'otra_fuente')):
+            props = [p for o in self.cards['fieldConfig']['overrides']
+                     if o['matcher']['options'] == name for p in o['properties']]
+            links = next(p['value'] for p in props if p['id'] == 'links')
+            self.assertIn(f'var-tipo={kind}', links[0]['url'])
+            self.assertIn(f'viewPanel={self.table["id"]}&', links[0]['url'])
+
+    def test_the_age_card_has_no_link(self):
+        props = [p['id'] for o in self.cards['fieldConfig']['overrides']
+                 if o['matcher']['options'] == 'Base de datos (horas)' for p in o['properties']]
+        self.assertNotIn('links', props)
+
+    def test_no_placeholder_is_left(self):
+        self.assertNotIn('__DETALLE__', json.dumps(self.doc))
+
+    def test_the_table_is_not_inside_a_row(self):
+        self.assertIn(self.table, self.doc['panels'])
 
 
 class Rankings(unittest.TestCase):

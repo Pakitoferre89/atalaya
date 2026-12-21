@@ -1755,6 +1755,15 @@ def link_containers(doc):
                  'properties': [{'id': 'custom.hidden', 'value': True}]})
 
 
+def link_detail(doc):
+    """Las tarjetas de «Qué importa primero» abren el detalle con el número que tenga ahora."""
+    detail = find(doc, 'Detalle de qué importa primero')
+    if detail:
+        text = re.sub(r'viewPanel=\d+(&var-tipo=)', lambda m: f'viewPanel={detail["id"]}{m.group(1)}',
+                      json.dumps(doc))
+        doc.update(json.loads(text))
+
+
 def redesign(doc):
     if TAG in doc.get('tags', []):
         raise ValueError('El rediseño ya está instalado. Usa «revertir» antes de reinstalar.')
@@ -1767,6 +1776,7 @@ def redesign(doc):
         panel['id'] = ident
     if doc['uid'] == 'infra-seguridad':
         link_containers(doc)
+        link_detail(doc)
     doc['tags'] = doc.get('tags', []) + [TAG]
     doc['graphTooltip'] = 1
     doc['links'] = [{'type': 'link', 'title': title, 'url': '/d/' + uid, 'keepTime': True}

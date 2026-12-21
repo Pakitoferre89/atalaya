@@ -33,6 +33,14 @@ INTEL = """            if row.get('inteligencia'):
 """
 
 
+DETAIL = """            if row.get('inteligencia_cve'):
+                m('cve_detalle', int(row.get('epss') or 0), objetivo=str(row['objetivo'])[:96],
+                  tipo=str(row['tipo'])[:16], cve=str(row['cve'])[:32],
+                  paquete=str(row.get('paquete', '-'))[:96], version=str(row.get('version', '-'))[:96])
+                continue
+"""
+
+
 def patch_collector(source):
     if source.count(ANCHOR) != 1:
         raise ValueError('El colector instalado no se reconoce; no se modifica.')
@@ -40,6 +48,8 @@ def patch_collector(source):
         source = source.replace(ANCHOR, ANCHOR + PATCH)
     if "'cve_inteligencia'" not in source:
         source = source.replace(ANCHOR, ANCHOR + INTEL)
+    if "'cve_detalle'" not in source:
+        source = source.replace(ANCHOR, ANCHOR + DETAIL)
     return source
 
 
@@ -257,6 +267,10 @@ def priority_panel():
                  {'decimals': 0, 'noValue': 'sin datos', 'color': {'mode': 'fixed', 'fixedColor': 'blue'}},
                  overrides=[paint(names[0], 'dark-red'), paint(names[1], 'orange'),
                             paint(names[2], 'green'),
+                            *[override(name, links=[{
+                                'title': 'Ver cuáles son', 'url': '/d/' + UID +
+                                '?viewPanel=__DETALLE__&var-tipo=' + kind + '&${__url_time_range}'}])
+                              for name, kind in KINDS],
                             {'matcher': {'id': 'byName', 'options': names[3]},
                              'properties': [old, {'id': 'color', 'value': {'mode': 'thresholds'}},
                                             {'id': 'unit', 'value': 'h'}]}],
@@ -265,6 +279,34 @@ def priority_panel():
                              'corrección para los que OSV.dev sí conoce una versión corregida. '
                              'Base de datos: horas desde la última actualización de Trivy (rojo '
                              'desde 72). «sin datos» no significa «ninguno».')
+
+
+KINDS = [('Explotados activamente', 'explotado'), ('Probables (EPSS ≥ 10 %)', 'epss_alto'),
+         ('Otra fuente sí tiene arreglo', 'otra_fuente')]
+DETAIL_TITLE = 'Detalle de qué importa primero · elige el tipo en «Detalle»'
+
+
+def detail_panel(y):
+    """Los CVE que hay detrás de cada tarjeta de «Qué importa primero»."""
+    expr = 'infra_cve_detalle{equipo=~"$equipo",objetivo=~"$objetivo",tipo="$tipo"}'
+    link = [{'title': 'Abrir ficha del CVE', 'targetBlank': True,
+             'url': 'https://osv.dev/vulnerability/${__value.raw}'}]
+    renames = {'maquina': 'Equipo', 'objetivo': 'Contenedor o sistema', 'cve': 'CVE',
+               'paquete': 'Paquete', 'version': 'Instalada', 'Value': 'EPSS (%)'}
+    result = table(0, DETAIL_TITLE, {'x': 0, 'y': y, 'w': 24, 'h': 12},
+                   [target(named(expr), table=True)],
+                   [organize(['Time', 'equipo', 'instance', 'job', 'tipo', '__name__'], renames)],
+                   [override('CVE', links=link), override('EPSS (%)', width=110, unit='percent',
+                    thresholds=steps((None, '#6e7180'), (10, 'orange'), (50, 'red')))], 'EPSS (%)')
+    result['description'] = ('Muestra los 30 más probables de cada tipo en cada equipo; el total de '
+                             'la tarjeta es exacto. EPSS: probabilidad de explotación según FIRST.')
+    return result
+
+
+def resolve_detail(doc):
+    """Los enlaces de las tarjetas apuntan al panel de detalle, sea cual sea su número."""
+    found = next(p for p in doc['panels'] if p.get('title') == DETAIL_TITLE)
+    return json.loads(json.dumps(doc).replace('__DETALLE__', str(found['id'])))
 
 
 def severity_donut():
@@ -433,19 +475,21 @@ def dashboard():
         if item['gridPos']['y'] >= priority['gridPos']['y']:
             item['gridPos']['y'] += priority['gridPos']['h']
     panels.append(priority)
+    panels.append(detail_panel(max(p['gridPos']['y'] + p['gridPos']['h'] for p in panels)))
     variables = [
         query_variable('equipo', 'Equipo', f'query_result({NAMES})',
                        '/equipo="(?<value>[^"]+)".*maquina="(?<text>[^"]+)"/'),
         query_variable('objetivo', 'Contenedor o sistema', 'label_values(infra_cve_total, objetivo)'),
         query_variable('severidad', 'Severidad', 'label_values(infra_aviso, prioridad)'),
         choice('correccion', 'Corrección', [('Todos', '.*'), ('Solo con corrección', '[^—].*')]),
+        choice('tipo', 'Detalle', [(name, kind) for name, kind in KINDS]),
     ]
-    return number({'uid': UID, 'title': '06 · Seguridad | CVE y software', 'schemaVersion': 39,
+    return resolve_detail(number({'uid': UID, 'title': '06 · Seguridad | CVE y software', 'schemaVersion': 39,
                    'tags': ['infra', 'seguridad'], 'time': {'from': 'now-30d', 'to': 'now'},
                    'refresh': '5m', 'templating': {'list': variables}, 'panels': panels,
                    'graphTooltip': 1,
                    'links': [{'type': 'link', 'title': title, 'url': '/d/' + uid} for title, uid in
-                             (('Resumen', 'infra-inicio'), ('Equipos', 'infra-servicios'))]})
+                             (('Resumen', 'infra-inicio'), ('Equipos', 'infra-servicios'))]}))
 
 
 # --- Fusión de «02 · Inventario» y «10 · Agentes» ----------------------------

@@ -65,7 +65,11 @@ def finding(cve, level='alta', fixed='—', source='Trivy / web'):
 class Intelligence(unittest.TestCase):
     def rows(self, findings, intel, age=5, targets=('web', 'Paquetes del CT')):
         found = central.intelligence(findings, list(targets), intel, age)
-        return {(r['objetivo'], r['tipo']): r['total'] for r in found}
+        return {(r['objetivo'], r['tipo']): r['total'] for r in found if r.get('inteligencia')}
+
+    def detail(self, findings, intel, targets=('web', 'Paquetes del CT')):
+        found = central.intelligence(findings, list(targets), intel, 5)
+        return [r for r in found if r.get('inteligencia_cve')]
 
     def test_what_is_exploited_is_counted_by_target(self):
         found = self.rows([finding('CVE-2024-0001'), finding('CVE-2024-0002', source='Trivy / Paquetes del CT')],
@@ -100,17 +104,60 @@ class Intelligence(unittest.TestCase):
         rows = central.intelligence([finding('CVE-2024-0001')], ['web'],
                                     FakeIntel(kev={'CVE-2024-0001'}, epss={}), 1)
         for row in rows:
-            self.assertTrue(row['inteligencia'])
+            self.assertTrue(row.get('inteligencia') or row.get('inteligencia_cve'))
             self.assertNotIn('resumen', row)
             self.assertEqual(row['origen'], central.MARK)
+
+    def test_every_counted_cve_is_also_listed_with_its_data(self):
+        found = self.detail([finding('CVE-2024-0001'), finding('CVE-2024-0002'),
+                             finding('CVE-2024-0003', source='Trivy / Paquetes del CT')],
+                            FakeIntel(kev={'CVE-2024-0001'}, epss={'CVE-2024-0002': 0.234,
+                                                                   'CVE-2024-0003': 0.5}))
+        by = {(r['tipo'], r['cve']): r for r in found}
+        self.assertEqual(set(by), {('explotado', 'CVE-2024-0001'), ('epss_alto', 'CVE-2024-0002'),
+                                   ('epss_alto', 'CVE-2024-0003')})
+        row = by[('epss_alto', 'CVE-2024-0002')]
+        self.assertEqual((row['objetivo'], row['paquete'], row['version'], row['epss']),
+                         ('web', 'p', '1', 23))
+        self.assertEqual(by[('epss_alto', 'CVE-2024-0003')]['objetivo'], 'Paquetes del CT')
+        self.assertNotIn('total', row)
+        self.assertNotIn('inteligencia', row)
+
+    def test_the_list_matches_the_counts(self):
+        findings = [finding('CVE-2024-0001'), finding('CVE-2024-0002'), finding('CVE-2024-0003')]
+        intel = FakeIntel(kev={'CVE-2024-0001', 'CVE-2024-0002'}, epss={}, fixes={'CVE-2024-0003'})
+        counts = self.rows(findings, intel)
+        listed = self.detail(findings, FakeIntel(kev={'CVE-2024-0001', 'CVE-2024-0002'}, epss={},
+                                                 fixes={'CVE-2024-0003'}))
+        for kind in ('explotado', 'otra_fuente'):
+            self.assertEqual(counts[('web', kind)],
+                             len([r for r in listed if r['tipo'] == kind and r['objetivo'] == 'web']))
+
+    def test_a_source_without_data_lists_nothing(self):
+        self.assertEqual(self.detail([finding('CVE-2024-0001')], FakeIntel(kev=None, epss=None)), [])
+
+    def test_the_list_is_cut_per_kind(self):
+        many = [finding(f'CVE-2024-{n:04d}') for n in range(1000, 1000 + central.DETAIL_MAX + 40)]
+        found = self.detail(many, FakeIntel(kev={f['cve'] for f in many}, epss={}))
+        self.assertEqual(len(found), central.DETAIL_MAX)
+
+    def test_the_most_likely_come_first_when_it_is_cut(self):
+        many = [finding(f'CVE-2024-{n:04d}') for n in range(1000, 1000 + central.DETAIL_MAX + 5)]
+        scores = {f['cve']: 0.2 for f in many}
+        scores['CVE-2024-1000'] = 0.99
+        found = self.detail(many, FakeIntel(kev=set(), epss=scores))
+        self.assertIn('CVE-2024-1000', [r['cve'] for r in found])
 
     def test_they_stay_at_the_top_when_the_list_is_cut(self):
         rows = [dict(nombre=f'c{n}', dependencia='x', version='1', origen=central.MARK)
                 for n in range(300)]
         rows.append(dict(nombre='Inteligencia CVE', inteligencia=True, objetivo='web', tipo='explotado',
                          total=1, origen=central.MARK))
+        rows.append(dict(nombre='Inteligencia CVE', inteligencia_cve=True, objetivo='web',
+                         tipo='explotado', cve='CVE-2024-0001', origen=central.MARK))
         kept, _ = central.limit(rows, [])
-        self.assertIn('Inteligencia CVE', [r['nombre'] for r in kept])
+        self.assertEqual([r.get('inteligencia') or r.get('inteligencia_cve') for r in kept
+                          if r['nombre'] == 'Inteligencia CVE'], [True, True])
 
     def test_a_failure_never_stops_the_analysis(self):
         class Broken:

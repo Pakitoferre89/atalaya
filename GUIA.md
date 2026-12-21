@@ -223,6 +223,11 @@ Encima de eso, el panel **06** tiene una fila **Qué importa primero**:
 - **Base de datos:** horas desde la última actualización de Trivy. Con más de 72 h se pone en rojo y
   avisa Telegram, porque con datos viejos un «limpio» no vale.
 
+Pincha en cualquiera de las tres primeras tarjetas y se abre la tabla **Detalle de qué importa
+primero** con los CVE que hay detrás: equipo, contenedor, paquete, versión instalada y su EPSS, cada
+CVE con enlace a su ficha. El selector **Detalle** de arriba cambia de tipo. La tabla muestra los 30
+más probables de cada tipo en cada equipo; el número de la tarjeta es siempre el total exacto.
+
 Solo se descargan listas públicas y a OSV.dev solo se envía el identificador del CVE. Si no hay
 red se usa la última copia; si tiene más de 7 días el panel dice **sin datos**, que no significa
 «ninguno».

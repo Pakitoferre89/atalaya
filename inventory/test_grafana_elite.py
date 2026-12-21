@@ -690,6 +690,28 @@ class ContainerClick(Base):
                 self.assertTrue(styles(panel)[hidden]['custom.hidden'])
 
 
+class PriorityClick(Base):
+    def test_the_cards_still_open_the_detail_after_the_ids_are_renumbered(self):
+        doc = self.after['infra-seguridad']
+        detail = next(p for p in every(doc) if p['title'].startswith('Detalle de qué importa primero'))
+        cards = next(p for p in every(doc) if p['title'] == 'Qué importa primero')
+        urls = [prop['value'][0]['url'] for o in cards['fieldConfig']['overrides']
+                for prop in o['properties'] if prop['id'] == 'links']
+        self.assertEqual(len(urls), 3)
+        for url in urls:
+            self.assertIn(f'viewPanel={detail["id"]}&', url)
+
+
+    def test_the_link_follows_the_table_whatever_its_number(self):
+        doc = {'panels': [
+            {'id': 1, 'type': 'stat', 'title': 'Qué importa primero', 'gridPos': {},
+             'fieldConfig': {'overrides': [{'properties': [{'id': 'links', 'value': [
+                 {'url': '/d/infra-seguridad?viewPanel=7&var-tipo=explotado&x'}]}]}]}},
+            {'id': 42, 'type': 'table', 'title': 'Detalle de qué importa primero · x', 'gridPos': {}}]}
+        elite.link_detail(doc)
+        self.assertIn('viewPanel=42&var-tipo=explotado', json.dumps(doc))
+
+
 class LetThrough(Base):
     """Lo que Cloudflare no bloquea y llega a las webs."""
 
