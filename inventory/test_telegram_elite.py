@@ -311,6 +311,12 @@ class Events(unittest.TestCase):
     def test_without_loki_the_rest_still_works(self):
         self.assertEqual(self.run_at(broken=True, attacks=[({'web': 'm.es'}, 63)]), [])
 
+    def test_the_summary_counts_patches_that_carry_a_time(self):
+        patch = {'equipo': 'ct-102', 'dependencia': 'Actualizado', 'version': '2',
+                 'declarada': '2026-12-19 18:46'}
+        card = avisos.summary(lambda expr: [], lambda expr: [], [patch], NAMES, [], NOW + 3600)
+        self.assertIn('Tienda: Actualizado', card['text'])
+
     def test_daily_summary_once_at_nine(self):
         nine = 11 * 60 - 20  # de las 22:20 a las 09:00 del día siguiente
         data = dict(webs=[({'web': 'a.es'}, 1), ({'web': 'b.es'}, 0)],

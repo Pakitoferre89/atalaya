@@ -237,14 +237,28 @@ def diff(before, after, day):
             if before[target].get(name, version) != version]
 
 
-def security_updates(simulation):
-    """De `apt-get -s upgrade`: seguridad y revisiones estables de Debian, nada de terceros.
+def security_details(simulation):
+    """De `apt-get -s upgrade`: (paquete, versión actual, versión nueva) de seguridad y de
+    revisiones estables de Debian, nada de terceros.
 
     Muchas correcciones llegan con la revisión (13.8), no por el repositorio de seguridad.
     """
-    return [line.split()[1] for line in simulation.splitlines()
-            if line.startswith('Inst ')
-            and ('-security' in line.lower() or re.search(r'[( ]Debian:', line))]
+    found = []
+    for line in simulation.splitlines():
+        if line.startswith('Inst ') and ('-security' in line.lower()
+                                         or re.search(r'[( ]Debian:', line)):
+            match = re.match(r'Inst (\S+)(?: \[([^\]]*)\])? \((\S+)', line)
+            if match:
+                found.append((match.group(1), match.group(2) or '', match.group(3)))
+    return found
+
+
+def security_updates(simulation):
+    return [name for name, _, _ in security_details(simulation)]
+
+
+def stamp():
+    return datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
 
 
 def worse(before, after):
@@ -269,7 +283,8 @@ def patch(node, ct, simulate=False):
     if not simulate and not (node.patch_status(ct) or {}).get('estado', '').startswith('REVISAR'):
         node.expire(ct)
     node.refresh(ct)
-    packages = security_updates(node.simulation(ct))
+    details = security_details(node.simulation(ct))
+    packages = [name for name, _, _ in details]
     if not packages:
         print(f'    CT {ct}: sin parches de seguridad pendientes')
         return
@@ -284,8 +299,8 @@ def patch(node, ct, simulate=False):
 
     def record(state, count=0, failed=None):
         print(f'    CT {ct}: {state}', flush=True)
-        node.save_patch(ct, dict(fecha=datetime.date.today().isoformat(), estado=state,
-                                 paquetes=count, fallidos=failed))
+        node.save_patch(ct, dict(fecha=stamp(), estado=state, paquetes=count, fallidos=failed,
+                                 detalle=[f'{n} {old} → {new}' for n, old, new in details][:20]))
         return True
 
     if node.free_mb(ct) < MIN_FREE_MB:
@@ -378,7 +393,7 @@ def analyze(node, ct):
     rows += [dict(nombre=UNWATCHED, dependencia=name, version='—', declarada=why, origen=MARK)
              for name, why in unwatched]
     current = versions([r for r in rows if r['nombre'] not in (UNWATCHED, CHANGE)])
-    today = datetime.date.today().isoformat()
+    today = stamp()
     log = (diff(known, current, today) + history.get('cambios', []))[:MAX_CHANGES]
     rows += log
     patched = node.patch_status(ct)

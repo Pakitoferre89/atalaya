@@ -200,6 +200,12 @@ repositorio oficial.
 | 06:00 | analiza todos los contenedores |
 | cada hora | analiza lo nuevo o cambiado |
 
+Lo que Debian publica entre las 04:00 de un día y las del siguiente no espera: con el botón de
+Telegram (que se ofrece tras cada escaneo de 6 horas) se aplica al momento. La tarjeta dice, por
+paquete, la versión de la que se parte y a la que se llega y, si el análisis lo sabe, qué fallos
+arregla (hasta tres por paquete). Al terminar, el resultado repite qué se instaló. En el panel 06,
+«Qué se ha actualizado» y «Parches automáticos» llevan fecha y hora.
+
 **Antes de dejarlo solo**, marca en el menú (**Contenedores que no se parchean**) los que no deben
 tocarse nunca: bases de datos, gestores de claves, todo lo crítico. Los horarios se cambian en
 **Horarios**.

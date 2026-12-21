@@ -222,7 +222,7 @@ def summary(prometheus, loki, patches, names, opened, now):
                for labels, value in prometheus('infra_seguridad > 0')]
     recent = {local(now - age).strftime('%Y-%m-%d') for age in (0, 86400)}
     patched = [f"{names.get(row.get('equipo'), row.get('equipo', '-'))}: {row.get('dependencia')}"
-               for row in patches if row.get('declarada') in recent]
+               for row in patches if str(row.get('declarada', ''))[:10] in recent]
     rows = [('Webs', f'{len(webs) - len(down)} de {len(webs)}'
                      + (' · caídas: ' + ', '.join(down) if down else '')),
             ('Incidencias abiertas', str(len(opened))),

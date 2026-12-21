@@ -533,7 +533,7 @@ class History(unittest.TestCase):
         self.assertEqual([r for r in first if r['nombre'] == 'Cambio'], [])
         change = [r for r in second if r['nombre'] == 'Cambio']
         self.assertEqual([(r['dependencia'], r['version']) for r in change], [('web · node', '1 → 2')])
-        self.assertRegex(change[0]['declarada'], r'^\d{4}-\d{2}-\d{2}$')
+        self.assertRegex(change[0]['declarada'], r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$')
 
     def test_the_change_stays_in_later_runs(self):
         node, _, _ = self.run_twice()
@@ -644,6 +644,18 @@ class Patching(unittest.TestCase):
 
     def test_security_and_debian_stable_are_chosen_but_not_third_parties(self):
         self.assertEqual(central.security_updates(SIMULATION), ['openssl', 'vim', 'libc6', 'tzdata'])
+
+    def test_each_update_comes_with_its_versions(self):
+        self.assertEqual(central.security_details(SIMULATION)[:2],
+                         [('openssl', '1', '2'), ('vim', '1', '2')])
+        self.assertEqual(central.security_details('Inst nuevo (3 Debian-Security:13 [amd64])'),
+                         [('nuevo', '', '3')])
+
+    def test_the_result_says_when_and_what(self):
+        node = self.run_patch(PatchNode())
+        self.assertRegex(node.saved['fecha'], r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$')
+        self.assertEqual(node.saved['detalle'][0], 'openssl 1 → 2')
+        self.assertEqual(len(node.saved['detalle']), 4)
 
     def test_it_snapshots_before_installing(self):
         node = self.run_patch(PatchNode())

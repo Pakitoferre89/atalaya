@@ -364,7 +364,28 @@ class Service:
 
     def pending(self, ct):
         self.node.refresh(ct)
-        return self.central.security_updates(self.node.simulation(ct))
+        return self.central.security_details(self.node.simulation(ct))
+
+    def fixed_by(self, ct, details):
+        """Línea por paquete: versiones y, si el análisis lo sabe, qué fallos arregla."""
+        fixes = {}
+        try:
+            text = self.node.read(ct, self.central.FINDINGS)
+            for row in json.loads(text) if text else []:
+                if str(row.get('fuente', '')).startswith('Trivy / '):
+                    fixes.setdefault((row.get('paquete'), row.get('corregida')), []).append(
+                        f"{row.get('cve')} ({row.get('prioridad')})")
+        except (ValueError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired):
+            fixes = {}
+        lines = []
+        for name, old, new in details[:8]:
+            line = f'{name} {old} → {new}'.replace('  ', ' ')
+            if fixes.get((name, new)):
+                line += ' · ' + ', '.join(fixes[(name, new)][:3])
+            lines.append(line)
+        if len(details) > 8:
+            lines.append(f'… y {len(details) - 8} más')
+        return lines
 
     def scan(self, now):
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
@@ -375,14 +396,15 @@ class Service:
         for ct, machine in cts.items():
             try:
                 with self.lock():
-                    packages = self.pending(ct)
+                    details = self.pending(ct)
+                    packages = [name for name, _, _ in details]
                     self.expire(ct, now)
             except errors as exc:
                 print(f'CT {ct}: {exc}', file=sys.stderr, flush=True)
                 continue
             value = ' '.join(sorted(packages)) or None
             if self.due(f'parches-{ct}', value, now):
-                names = ', '.join(packages[:12]) + (' …' if len(packages) > 12 else '')
+                names = '\n'.join(self.fixed_by(ct, details))
                 count = '1 parche' if len(packages) == 1 else f'{len(packages)} parches'
                 self.offer('parches', ct, f'🟠 <b>{count} de seguridad</b>\n{html.escape(machine)}'
                                           f' (CT {ct})\n\n<blockquote>{html.escape(names)}'
@@ -1076,7 +1098,10 @@ class Service:
             if not done:
                 state = 'No había nada que instalar, o esos mismos parches ya fallaron antes.'
             dot = '🟢' if state.startswith('Actualizado') else '🔴'
-            self.say(f'{dot} <b>Parches · {html.escape(machine)}</b>\n{html.escape(state)}')
+            listed = '\n'.join((self.node.patch_status(ct) or {}).get('detalle', [])[:12]) \
+                if dot == '🟢' else ''
+            self.say(f'{dot} <b>Parches · {html.escape(machine)}</b>\n{html.escape(state)}'
+                     + (f'\n<blockquote>{html.escape(listed)}</blockquote>' if listed else ''))
             self.record(f'Parches · {machine}', dot == '🟢', state, time.time())
             if done:     # después de avisar: si el análisis falla, el resultado ya llegó
                 self.central.analyze(self.node, ct)

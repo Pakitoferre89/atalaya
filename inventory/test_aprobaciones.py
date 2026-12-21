@@ -502,6 +502,45 @@ class Scan(Base):
             self.assertIn(part, text)
         self.assertEqual(len(self.bot.calls), 2)
 
+    def test_the_card_shows_versions(self):
+        self.node.packages = {100: ['openssl']}
+        self.service.scan(NOW)
+        self.assertIn('openssl 1 → 2', '\n'.join(self.bot.texts()))
+
+    def test_the_card_names_the_failures_each_patch_fixes(self):
+        self.node.packages = {100: ['openssl', 'curl']}
+        self.node.files[100] = json.dumps([
+            {'fuente': 'Trivy / debian 13', 'paquete': 'openssl', 'corregida': '2',
+             'cve': 'CVE-9', 'prioridad': 'critica'},
+            {'fuente': 'Trivy / debian 13', 'paquete': 'openssl', 'corregida': '—',
+             'cve': 'CVE-8', 'prioridad': 'alta'}])
+        self.service.scan(NOW)
+        text = '\n'.join(self.bot.texts())
+        self.assertIn('CVE-9 (critica)', text)
+        self.assertNotIn('CVE-8', text)
+
+    def test_a_long_list_is_cut(self):
+        self.node.packages = {100: [f'p{i}' for i in range(12)]}
+        self.service.scan(NOW)
+        text = '\n'.join(self.bot.texts())
+        self.assertIn('p7 1 → 2', text)
+        self.assertNotIn('p8 1 → 2', text)
+        self.assertIn('4 más', text)
+
+    def test_the_result_lists_what_was_installed(self):
+        self.node.packages = {102: ['openssl']}
+        self.service.scan(NOW)
+        base = central.patch
+
+        def patch(node, ct):
+            base(node, ct)
+            node.status[ct] = {'estado': 'Actualizado', 'detalle': ['openssl 1 → 2']}
+            return True
+
+        central.patch = patch
+        self.accept(self.bot.buttons()[0])
+        self.assertIn('openssl 1 → 2', self.bot.results())
+
     def test_the_trading_confirmation_mentions_the_market(self):
         self.node.packages = {102: ['openssl']}
         self.service.scan(NOW)
