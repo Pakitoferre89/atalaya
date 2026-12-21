@@ -327,6 +327,16 @@ las direcciones IP, los correos, las contraseñas, los tokens y cualquier cadena
 parezca. No ve el tráfico (IP ni navegador de quien visita). Como mucho 6 diagnósticos al día, y
 solo de errores de menos de una hora. La clave del servidor de IA no sale del contenedor de agentes.
 
+**Proponer arreglo.** Si la IA concluye que la causa está en el código del proyecto (lo dice en
+la última línea: «Arreglo en código: sí») y el proyecto tiene `repo` en `despliegues`, el mensaje
+trae un botón **Proponer arreglo**. Al confirmarlo, el agente clona el repositorio, deja que la IA
+prepare el cambio mínimo, comprueba que las pruebas y la compilación del proyecto no empeoran y
+abre un PR en una rama `agente/arreglo-…`, con el diagnóstico en la descripción. **No integra ni
+despliega nada**: eso sigue siendo cosa tuya, con los botones de siempre. Si no hay cambio, si las
+comprobaciones empeoran o si ya hay una propuesta del agente abierta, no abre otro PR y te lo
+cuenta. Por ahora solo arregla proyectos de npm. Si la causa no está en el código (disco, red,
+datos), no sale el botón.
+
 ## 10. Botones de desplegar (opcional)
 
 Hace falta el bot del [apartado 4](#4-telegram-opcional) y el token de escritura del

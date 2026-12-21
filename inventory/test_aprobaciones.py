@@ -257,6 +257,70 @@ class Diagnose(Base):
         self.service.diagnose(NOW)
         self.assertEqual((self.bot.texts(), self.node.inputs), ([], []))
 
+    FIXABLE = 'Causa probable: la conexión.\nArreglo en código: sí'
+
+    def fixable(self, answer=None):
+        self.node.outputs['diagnosticar'] = answer or self.FIXABLE
+        self.node.outputs['arreglar'] = json.dumps(
+            dict(estado='pr', url='https://github.com/usuario/club_reservas/pull/9', motivo=''))
+        self.service.diagnose(NOW)
+
+    def last_card(self):
+        body = next(b for m, b in reversed(self.bot.calls) if m == 'sendMessage')
+        links = [x['url'] for row in body.get('reply_markup', {}).get('inline_keyboard', [])
+                 for x in row if 'url' in x]
+        return body['text'] + ' ' + ' '.join(links)
+
+    def test_a_cause_in_the_code_offers_a_fix(self):
+        self.fixable()
+        offer, = self.state['offers'].values()
+        self.assertEqual((offer['kind'], offer['target']), ('arreglo', 'club_reservas'))
+        self.assertEqual(len(self.bot.buttons()), 1)
+        self.assertIn('Diagnóstico · v.es', self.sent())
+
+    def test_a_cause_outside_the_code_only_tells(self):
+        self.fixable('Causa probable: disco lleno.\nArreglo en código: no')
+        self.assertEqual(self.state.get('offers', {}), {})
+        self.assertIn('disco lleno', self.sent())
+
+    def test_a_project_without_repository_gets_no_button(self):
+        with mock.patch.dict(app.DEPLOY['club_reservas'], repo=None):
+            self.fixable()
+        self.assertEqual(self.state.get('offers', {}), {})
+
+    def test_the_warning_says_nothing_is_merged_or_deployed(self):
+        self.fixable()
+        self.press(self.bot.buttons()[0])
+        warning = self.bot.texts()[-1]
+        self.assertIn('PR', warning)
+        self.assertIn('No integra ni despliega', warning)
+
+    def test_confirming_asks_the_agent_for_the_fix_with_the_diagnosis(self):
+        self.fixable()
+        self.node.inputs.clear()
+        self.accept(self.bot.buttons()[0])
+        (ct, command, text), = self.node.inputs
+        self.assertEqual(ct, 111)
+        self.assertIn('arreglar usuario/club_reservas', command)
+        self.assertIn('Arreglo en código: sí', text)
+        self.assertIn('pull/9', self.last_card())
+        self.assertIn('🟢', self.last_card())
+
+    def test_a_fix_that_cannot_be_made_says_why(self):
+        self.fixable()
+        self.node.outputs['arreglar'] = json.dumps(
+            dict(estado='nada', url='', motivo='La causa no está en el código.'))
+        self.accept(self.bot.buttons()[0])
+        self.assertIn('La causa no está en el código.', self.bot.results())
+        self.assertNotIn('🟢', self.bot.results())
+
+    def test_a_proposal_already_waiting_is_linked(self):
+        self.fixable()
+        self.node.outputs['arreglar'] = json.dumps(
+            dict(estado='pendiente', url='https://github.com/usuario/club_reservas/pull/3', motivo=''))
+        self.accept(self.bot.buttons()[0])
+        self.assertIn('pull/3', self.last_card())
+
     def test_the_same_incident_is_not_repeated(self):
         self.service.diagnose(NOW)
         self.service.diagnose(NOW + 30)

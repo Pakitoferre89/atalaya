@@ -81,6 +81,7 @@ WEBS = CFG['webs']                      # dominio -> proyecto, si no se quiere b
 DIAGNOSE = CFG['ia_diagnostico']        # la IA investiga los errores 5xx de las webs publicadas
 SUSPECTS = '/var/lib/infra/avisos/state.json'     # estado de telegram-elite, en el CT de Monitoring
 DIAGNOSES_PER_DAY = 6
+FIXABLE = re.compile(r'^\s*arreglo en c[oó]digo:\s*s[ií]\s*\.?\s*$', re.I | re.M)
 RISKY = ('Saltos de versión mayor', 'Cambio de paquete')    # propuestas que se prueban antes
 
 
@@ -781,9 +782,14 @@ class Service:
                       flush=True)
                 continue
             if answer:
-                self.say(f'🤖 <b>Diagnóstico · {html.escape(item["web"])}</b>\n'
-                         f'{html.escape(answer[:1200])}\n\n<i>Hipótesis de la IA con los errores '
-                         'de la app, sin IP ni correos. Puede equivocarse.</i>')
+                text = (f'🤖 <b>Diagnóstico · {html.escape(item["web"])}</b>\n'
+                        f'{html.escape(answer[:1200])}\n\n<i>Hipótesis de la IA con los errores '
+                        'de la app, sin IP ni correos. Puede equivocarse.</i>')
+                if FIXABLE.search(answer) and DEPLOY.get(project, {}).get('repo'):
+                    self.offer('arreglo', project, text, now, button='Proponer arreglo',
+                               diagnostico=answer[:1500])
+                else:
+                    self.say(text)
 
     def new_exploited(self, now):
         """Avisa de la base de datos vieja y de los CVE de tus equipos que se están explotando."""
@@ -1169,6 +1175,8 @@ class Service:
                 text += ' Comprueba que el mercado esté cerrado.'
         elif offer['kind'] == 'app':
             text = APPS.get(offer['target'], {}).get('warning', '')
+        elif offer['kind'] == 'arreglo':
+            text = 'Crea una rama y un PR en GitHub. No integra ni despliega nada.'
         elif offer['kind'] == 'imagen':
             text = ('Se hace un snapshot, se baja la imagen nueva y el servicio se reinicia. '
                     'Antes, copia la base de datos: si hay que deshacer, no se restaura.')
@@ -1189,6 +1197,8 @@ class Service:
             elif offer['kind'] == 'app' and offer['target'] in APPS \
                     and APPS[offer['target']]['ct'] in cts:
                 self.update(offer['target'], now)
+            elif offer['kind'] == 'arreglo' and DEPLOY.get(offer['target'], {}).get('repo'):
+                self.remedy(offer['target'], offer.get('diagnostico', ''))
             elif offer['kind'] == 'imagen' and offer['target'].partition('|')[0] in DEPLOY \
                     and DEPLOY[offer['target'].partition('|')[0]]['ct'] in cts:
                 self.refresh(offer['target'].partition('|')[0], now)
@@ -1197,6 +1207,30 @@ class Service:
         except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
             self.say('🔴 <b>Ha fallado</b>\n' + html.escape(str(exc)[-300:])
                      + '\nRevisa el equipo.')
+
+    def remedy(self, project, diagnosis):
+        """El agente prepara el arreglo y abre un PR: no se integra ni se despliega nada."""
+        agents = next((ct for ct, name in self.node.eligible() if name == AGENTS), None)
+        if agents is None:
+            raise RuntimeError('No encuentro el equipo de agentes.')
+        out = self.node.run(agents, 'python3', '/opt/agente/propuesta.py', 'arreglar',
+                            DEPLOY[project]['repo'], input=diagnosis, timeout=900)
+        try:
+            event = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError) as exc:
+            raise RuntimeError('El agente no contestó bien: ' + out.strip()[-200:]) from exc
+        link = event.get('url', '')
+        if event.get('estado') == 'pr':
+            self.say(f'🟢 <b>Arreglo propuesto · {html.escape(project)}</b>\n'
+                     'Revisa el PR; no se integra solo.',
+                     {'inline_keyboard': [[{'text': 'Ver el PR', 'url': link}]]})
+        elif event.get('estado') == 'pendiente':
+            self.say(f'🟡 <b>Ya hay una propuesta esperándote · {html.escape(project)}</b>\n'
+                     'Revísala antes de pedir otra.',
+                     {'inline_keyboard': [[{'text': 'Ver el PR', 'url': link}]]})
+        else:
+            self.say(f'🔴 <b>Sin arreglo · {html.escape(project)}</b>\n'
+                     + html.escape(event.get('motivo') or 'La IA no ha propuesto ningún cambio.'))
 
     def patch(self, ct, machine):
         with self.lock():

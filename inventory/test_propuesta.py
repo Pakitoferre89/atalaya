@@ -1051,6 +1051,65 @@ class Refused(unittest.TestCase):
         self.assertEqual([b['type'] for b in sent[1][1]['content']], ['tool_use'])
 
 
+class Remedy(unittest.TestCase):
+    DIAGNOSIS = 'Causa probable: la conexión a MySQL.\nArreglo en código: sí'
+
+    def test_it_reads_whether_the_cause_is_in_the_code(self):
+        self.assertTrue(p.fixable('Causa: X\nArreglo en código: sí'))
+        self.assertTrue(p.fixable('Causa: X\narreglo en codigo: Sí.'))
+        self.assertFalse(p.fixable('Causa: X\nArreglo en código: no'))
+        self.assertFalse(p.fixable('Causa: arreglo en código: sí, quizá'))
+        self.assertFalse(p.fixable('Causa: X'))
+
+    def test_the_diagnosis_asks_for_that_line(self):
+        self.assertIn('Arreglo en código', p.DIAGNOSIS)
+
+    def test_a_pull_request_with_the_diagnosis_and_the_change(self):
+        model = Model(use('escribir', ruta='src/a.ts', contenido='nuevo'),
+                      use('terminar', explicacion='He añadido la opción.'))
+        world = World(model=model)
+        event = p.remedy('yo/app', self.DIAGNOSIS, world, now=NOW)
+        self.assertEqual((event['estado'], event['url']), ('pr', 'https://github.com/yo/app/pull/7'))
+        self.assertTrue(world.published['branch'].startswith('agente/arreglo-'))
+        self.assertEqual(world.published['files'], {'src/a.ts': 'nuevo'})
+        body = world.body()
+        for text in ('conexión a MySQL', 'He añadido la opción.', 'No se integra solo'):
+            self.assertIn(text, body)
+        self.assertIn('conexión a MySQL', model.asked[0][0][0]['content'])
+
+    def test_nothing_changed_nothing_proposed(self):
+        world = World(model=Model(use('terminar', explicacion='No está en el código.')))
+        event = p.remedy('yo/app', self.DIAGNOSIS, world, now=NOW)
+        self.assertEqual(event['estado'], 'nada')
+        self.assertIn('No está en el código', event['motivo'])
+        self.assertIsNone(world.published)
+
+    def test_a_change_that_breaks_the_checks_is_not_proposed(self):
+        def broken(folder, step):
+            if step == 'run test' and (folder / 'src/a.ts').read_text() == 'nuevo':
+                return 'falla algo'
+        model = Model(use('escribir', ruta='src/a.ts', contenido='nuevo'),
+                      use('terminar', explicacion='Listo.'))
+        world = World(model=model, broken=broken)
+        event = p.remedy('yo/app', self.DIAGNOSIS, world, now=NOW)
+        self.assertEqual(event['estado'], 'fallo')
+        self.assertIsNone(world.published)
+
+    def test_an_open_proposal_is_not_duplicated(self):
+        model = Model()
+        world = World(model=model, pulls=[{'head': {'ref': 'agente/dependencias-1'},
+                                           'html_url': 'https://github.com/yo/app/pull/3'}])
+        event = p.remedy('yo/app', self.DIAGNOSIS, world, now=NOW)
+        self.assertEqual((event['estado'], event['url']),
+                         ('pendiente', 'https://github.com/yo/app/pull/3'))
+        self.assertEqual(model.asked, [])
+
+    def test_a_project_without_npm_says_so(self):
+        world = World(model=Model())
+        world.clone = lambda repo, target: Path(target).mkdir(parents=True, exist_ok=True)
+        self.assertEqual(p.remedy('yo/app', self.DIAGNOSIS, world, now=NOW)['estado'], 'fallo')
+
+
 class Installing(unittest.TestCase):
     def test_no_model_is_named_so_omniroute_uses_its_own(self):
         self.assertNotIn('model', p.request_body([], []))
