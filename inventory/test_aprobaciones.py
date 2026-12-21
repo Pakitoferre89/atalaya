@@ -80,7 +80,7 @@ class Node:
             if key in command:
                 if isinstance(text, Exception):
                     raise text
-                return text
+                return text(ct) if callable(text) else text
         if ct in self.after:
             self.versions[ct] = self.after[ct]
         return ''
@@ -215,7 +215,7 @@ class Diagnose(Base):
 
     def setUp(self):
         super().setUp()
-        self.node.cts.append((111, 'agentes'))
+        self.node.cts += [(111, 'agentes'), (108, 'reservas')]
         self.node.files[110] = json.dumps({'investigar': [{'web': 'v.es', 'hora': NOW - 60}]})
         self.node.outputs = {
             'ps -a': 'reservas-back-1 Up 5 minutes (healthy)\nreservas-mysql-1 Up 5 minutes\n',
@@ -283,10 +283,39 @@ class Diagnose(Base):
         self.service.diagnose(NOW + 10)          # sigue funcionando
         self.assertIn('Causa: otra', self.sent())
 
-    def test_without_the_list_of_webs_nothing_is_read(self):
-        with mock.patch.dict(app.WEBS, clear=True):
+    def test_it_can_be_switched_off(self):
+        with mock.patch.object(app, 'DIAGNOSE', False):
             self.service.diagnose(NOW)
         self.assertEqual(self.node.inputs, [])
+
+    def serve_from(self, address, web='auto.es'):
+        self.node.files[110] = json.dumps({'investigar': [{'web': web, 'hora': NOW - 60}]})
+        self.node.outputs['wget'] = json.dumps({'data': {'result': [
+            {'metric': {'web': web, 'destino': address + ':8080'}}]}})
+        self.node.outputs['hostname -I'] = lambda ct: '192.168.1.50 ' if ct == 108 else '10.0.0.9 '
+
+    def test_any_published_web_is_found_by_where_it_points(self):
+        self.serve_from('192.168.1.50')
+        self.service.diagnose(NOW)
+        self.assertIn('Diagnóstico · auto.es', self.sent())
+        self.assertTrue([c for k, ct, c in self.node.log if k == 'orden' and ct == 108
+                         and 'docker logs' in c])
+
+    def test_a_web_that_points_outside_the_node_is_ignored(self):
+        self.serve_from('192.168.1.99')
+        self.service.diagnose(NOW)
+        self.assertEqual((self.bot.texts(), self.node.inputs), ([], []))
+
+    def test_a_name_that_could_break_the_query_is_not_looked_up(self):
+        self.serve_from('192.168.1.50', web='x"}) or vector(1')
+        self.service.diagnose(NOW)
+        self.assertEqual(self.node.inputs, [])
+        self.assertFalse([c for k, ct, c in self.node.log if 'wget' in c])
+
+    def test_the_list_of_webs_wins_without_asking_prometheus(self):
+        self.service.diagnose(NOW)
+        self.assertIn('Diagnóstico · v.es', self.sent())
+        self.assertFalse([c for k, ct, c in self.node.log if 'wget' in c])
 
     def test_a_long_answer_is_cut(self):
         self.node.outputs['diagnosticar'] = 'a ' * 2000

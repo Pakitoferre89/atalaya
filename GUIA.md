@@ -311,8 +311,11 @@ Si una web empieza a dar errores del servidor, Telegram ya avisa. Con esto, la I
 el porqué y lo manda en un segundo mensaje: causa probable, la línea que la apoya, qué hacer,
 urgencia y confianza. Es una **hipótesis**, no ejecuta nada ni toca ningún contenedor.
 
-Para activarlo hay que decir qué proyecto está detrás de cada dominio, en
-`/etc/atalaya/config.json`, con el nombre que tiene en `despliegues`:
+Funciona con cualquier web publicada que Monitoring vigile: se mira a qué dirección apunta
+(la que Nginx Proxy Manager tiene como destino) y se investiga el contenedor del nodo que tenga
+esa IP. Si la web apunta a algo que no es un contenedor de este nodo, no se investiga. Se apaga con
+`"ia_diagnostico": false` en `/etc/atalaya/config.json`. Si quieres fijar a mano qué hay detrás de
+un dominio, con el nombre que tiene en `despliegues`:
 
 ```json
 "webs": {"mi-web.example.com": "mi_proyecto"}

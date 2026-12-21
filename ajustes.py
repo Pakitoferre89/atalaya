@@ -18,7 +18,8 @@ DEFAULTS = dict(
     despliegues={},               # proyectos propios con docker compose
     no_parchear=[],               # CT que nunca se parchean solos
     ips_propias=[],               # tus IP públicas: sus accesos fallidos no avisan
-    webs={},                      # dominio -> proyecto de «despliegues»: la IA investiga sus 5xx
+    webs={},                      # dominio -> proyecto de «despliegues» (opcional: si no, se busca)
+    ia_diagnostico=True,          # la IA investiga los errores 5xx de las webs publicadas
     apps_recursos={'vaultwarden': {                # más máquina solo mientras se actualiza
         'actualizar': {'cores': 4, 'memory': 8192, 'swap': 2048},
         'normal': {'cores': 2, 'memory': 2048, 'swap': 1024}}},

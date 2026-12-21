@@ -77,7 +77,8 @@ APPS = {key: dict(CATALOG[key], ct=ct) for key, ct in CFG['apps'].items() if key
 
 # Proyectos propios desplegados con docker compose: git pull y reconstruir.
 DEPLOY = CFG['despliegues']
-WEBS = CFG['webs']                      # dominio -> proyecto: la IA investiga sus errores 5xx
+WEBS = CFG['webs']                      # dominio -> proyecto, si no se quiere buscar
+DIAGNOSE = CFG['ia_diagnostico']        # la IA investiga los errores 5xx de las webs publicadas
 SUSPECTS = '/var/lib/infra/avisos/state.json'     # estado de telegram-elite, en el CT de Monitoring
 DIAGNOSES_PER_DAY = 6
 RISKY = ('Saltos de versión mayor', 'Cambio de paquete')    # propuestas que se prueban antes
@@ -720,9 +721,32 @@ class Service:
                 parts += [f'== Rutas con 5xx · {name}', routes.strip()]
         return redact('\n'.join(parts))
 
+    def owner(self, web):
+        """(nombre, CT) de lo que hay detrás de una web: lo que diga `webs` o, si no, a dónde apunta."""
+        if WEBS.get(web) in DEPLOY:
+            return WEBS[web], DEPLOY[WEBS[web]]['ct']
+        if not re.fullmatch(r'[\w.-]+', str(web)):
+            return None
+        query = urllib.parse.quote(f'infra_web{{web="{web}"}}', safe='')
+        try:
+            target = json.loads(self.node.run(
+                MONITOR, 'docker', 'exec', 'infra-monitor-prometheus-1', 'wget', '-qO-',
+                f'http://localhost:9090/api/v1/query?query={query}', timeout=30)
+            )['data']['result'][0]['metric']['destino']
+        except (ValueError, KeyError, IndexError):
+            return None
+        address = target.rsplit(':', 1)[0]
+        for ct, name in self.node.eligible():
+            if ct == MONITOR:
+                continue
+            with contextlib.suppress(RuntimeError, OSError, subprocess.TimeoutExpired):
+                if address in self.node.run(ct, 'hostname', '-I').split():
+                    return name, ct
+        return None
+
     def diagnose(self, now):
-        """Un 5xx nuevo en una web conocida: la IA del CT de agentes mira el porqué y lo cuenta."""
-        if not WEBS:
+        """Un 5xx nuevo en una web publicada: la IA del CT de agentes mira el porqué y lo cuenta."""
+        if not DIAGNOSE:
             return
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
         try:
@@ -741,14 +765,16 @@ class Service:
                 continue
             self.state['diagnosed'] = when          # de una vez: si falla no se repite
             self.save()
-            project = WEBS.get(item.get('web'))
-            if project not in DEPLOY or agents is None or spent['n'] >= DIAGNOSES_PER_DAY:
-                print(f"Sin diagnóstico para {item.get('web')}", file=sys.stderr, flush=True)
-                continue
-            spent['n'] += 1
             try:
+                found = self.owner(item.get('web')) if agents is not None \
+                    and spent['n'] < DIAGNOSES_PER_DAY else None
+                if not found:
+                    print(f"Sin diagnóstico para {item.get('web')}", file=sys.stderr, flush=True)
+                    continue
+                spent['n'] += 1
+                project, ct = found
                 answer = self.node.run(agents, 'python3', '/opt/agente/propuesta.py', 'diagnosticar',
-                                       input=self.evidence(item['web'], project, DEPLOY[project]),
+                                       input=self.evidence(item['web'], project, {'ct': ct}),
                                        timeout=180).strip()
             except errors as exc:
                 print(f'Diagnóstico de {item.get("web")}: {str(exc)[-200:]}', file=sys.stderr,
