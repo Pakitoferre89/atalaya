@@ -47,6 +47,7 @@ Se abre un menú. Después se vuelve a él con `atalaya`.
 | 🛡️ | **CVE y parches** | analiza cada contenedor e imagen con Trivy, destaca lo que se explota de verdad (CISA KEV, EPSS) y parchea de madrugada |
 | 🚀 | **Botones** | actualiza aplicaciones y despliega tus proyectos, con snapshot y marcha atrás |
 | 🤖 | **Agentes** | revisan tus dependencias, arreglan el código si hace falta y abren la propuesta |
+| 🩺 | **Diagnóstico con IA** | si una web da errores 5xx, la IA investiga el porqué y te lo cuenta; si la causa está en el código, abre un PR con el arreglo |
 | ☁️ | **Cloudflare** (opcional) | detalle de ataques bloqueados |
 
 **Cloudflare, OPNsense y Nginx Proxy Manager no son obligatorios.** Sin ellos todo lo demás
@@ -81,6 +82,20 @@ Los horarios del análisis, los parches y los agentes se cambian en el menú. Lo
 prioridad baja, con tope de CPU y espera a que el nodo esté tranquilo
 ([ADR 0004](ADRs/0004-el-trabajo-pesado-cede.md)).
 
+### 🩺 Cuando una web falla
+
+1. Telegram te avisa de que una web de las que vigila Monitoring da errores 5xx.
+2. La IA lee el estado de los contenedores, las líneas de error recientes y las rutas que fallan
+   (sin IP, correos, contraseñas ni tokens) y manda en el mismo chat la causa probable, qué hacer
+   y con cuánta confianza.
+3. Si dice que la causa está en el código de tu proyecto, el agente prepara un arreglo, comprueba
+   que las pruebas y la compilación no empeoran y abre un **PR**. Nunca lo integra ni lo
+   despliega: eso es cosa tuya.
+
+Sabe arreglar npm, Python, Go, Java, PHP, Ruby y Rust. Si no puede comprobar el cambio, el PR sale
+en borrador y lo dice. Es una hipótesis de una IA: puede equivocarse. Detalles y cómo apagarlo en
+la [guía](GUIA.md#diagnóstico-de-errores-5xx-opcional).
+
 ### 🚦 Qué hace solo y qué te pregunta
 
 | ✅ Solo | ✋ Con tu botón | 📣 Solo avisa |
@@ -88,6 +103,7 @@ prioridad baja, con tope de CPU y espera a que el nodo esté tranquilo
 | parches del sistema, con snapshot | desplegar un proyecto | imágenes de bases de datos con versión nueva (con el clon de pruebas, ya probadas y con botón) |
 | análisis e inventario | actualizar una aplicación | fallos críticos sin corrección, y cuándo sale |
 | vigilar caídas y picos de tráfico | integrar una propuesta del agente | si un fallo sin arreglo te afecta |
+| diagnosticar errores 5xx y abrir un PR con el arreglo (máx. 2 al día) | integrar ese PR y desplegarlo | |
 | 🧪 probar en un clon sin red lo que más riesgo tiene (opcional) | | |
 
 Puedes dejar contenedores fuera de los parches (**Contenedores que no se parchean**).
