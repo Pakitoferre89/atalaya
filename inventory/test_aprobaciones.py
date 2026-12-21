@@ -1282,6 +1282,37 @@ class Rehearsal(Base):
         self.assertEqual(self.node.sets() if hasattr(self.node, 'sets') else [], [])
 
 
+class BusyNode(Base):
+    """Con el nodo cargado, lo que usa un clon se aplaza; lo que el usuario pulsa, no."""
+
+    def setUp(self):
+        super().setUp()
+        self.box = FakeBox()
+        self.service.box = self.box
+        self.published['adguard'] = '0.108.0'
+        self.node.versions[999] = '0.108.0'
+        self.service.quiet = lambda: False
+
+    def test_an_app_trial_is_postponed_and_not_forgotten(self):
+        self.service.scan(NOW)
+        self.assertEqual(self.box.asked, [])
+        self.assertEqual([t for t in self.bot.texts() if 'AdGuard' in t], [])
+        self.service.quiet = lambda: True
+        self.service.scan(NOW + 7 * 3600)
+        self.assertEqual(len(self.box.asked), 1)
+        self.assertTrue(self.bot.buttons())
+
+    def test_without_a_sandbox_the_load_does_not_matter(self):
+        self.service.box = None
+        self.service.scan(NOW)
+        self.assertTrue(self.bot.buttons())
+
+    def test_a_card_that_needs_no_trial_is_not_held_back(self):
+        self.service.box = FakeBox()
+        self.service.rehearse_pull = lambda name, spec, pull: None
+        self.assertIsNone(self.service.rehearse_pull('a', {}, {}))
+
+
 class RehearsalProjects(DeployBase):
     def setUp(self):
         super().setUp()
@@ -1296,6 +1327,17 @@ class RehearsalProjects(DeployBase):
             self.service.projects(NOW)
             self.assertEqual(len(self.box.asked), 1, title)
             self.assertIn('Probado en un clon', self.bot.texts()[-1])
+
+    def test_a_busy_node_postpones_the_trial_and_the_card(self):
+        self.hub.title = 'Cambio de paquete'
+        self.service.quiet = lambda: False
+        self.service.projects(NOW)
+        self.assertEqual(self.box.asked, [])
+        self.assertEqual(self.bot.buttons(), [])
+        self.service.quiet = lambda: True
+        self.service.projects(NOW + 3600)
+        self.assertEqual(len(self.box.asked), 1)
+        self.assertTrue(self.bot.buttons())
 
     def test_a_normal_update_is_not_tried(self):
         self.service.projects(NOW)

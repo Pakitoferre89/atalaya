@@ -27,6 +27,8 @@ TOKEN = Path('/etc/agente/token')
 RESULT = Path('/var/lib/agente/ultimo.json')
 
 # Nada de scripts ni de node_modules: npm solo compara la lista de versiones.
+CARGA_MAXIMA = 5.0           # load de 5 min; el nodo tiene 12 núcleos
+ESPERA = 90 * 60              # lo pesado espera hasta 90 min y, si no, queda para el siguiente turno
 SAFE = ('--json', '--package-lock-only', '--ignore-scripts')
 SEVERITY = {'critical': 'crítica', 'high': 'alta', 'moderate': 'media', 'low': 'baja'}
 
@@ -274,15 +276,42 @@ def merged(path, **values):
     return {**old, **values}
 
 
+def load5(path='/proc/loadavg'):
+    """La carga media de 5 minutos del nodo (dentro del CT se ve la de todo el nodo)."""
+    try:
+        return float(Path(path).read_text(encoding='utf-8').split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0.0        # sin lectura no se frena nada
+
+
+def calm(limit=CARGA_MAXIMA, wait=ESPERA, sleep=time.sleep, clock=time.time, load=load5,
+         step=300):
+    """Espera a que el nodo esté tranquilo. Falso si sigue cargado pasado el tiempo."""
+    end = clock() + wait
+    while load() > limit:
+        if clock() >= end:
+            return False
+        sleep(step)
+    return True
+
+
 def units(script):
     return {
         'agente.service': ('[Unit]\nDescription=Repaso de dependencias\nAfter=network-online.target\n'
                            'Wants=network-online.target\n\n[Service]\nType=oneshot\nUser=agente\n'
-                           f'ExecStart=/usr/bin/python3 {script} revisar\n'),
+                           f'ExecStart=/usr/bin/python3 {script} revisar\n'
+                           'Nice=15\nIOSchedulingClass=idle\nCPUQuota=400%\nCPUWeight=20\n'),
         'agente.timer': ('[Unit]\nDescription=Repaso de dependencias\n\n[Timer]\n'
                          'OnCalendar=*-*-* 07:00\nPersistent=true\n\n'
                          '[Install]\nWantedBy=timers.target\n'),
     }
+
+
+def refresh_units(script, folder=Path('/etc/systemd/system'), run=subprocess.run):
+    """Reescribe las unidades sin preguntar nada; los horarios cambiados aparte se respetan."""
+    for name, text in units(script).items():
+        (folder / name).write_text(text, encoding='utf-8')
+    run(['systemctl', 'daemon-reload'])
 
 
 def install():
@@ -341,6 +370,9 @@ def check(folder):
             folder, target, dirs_exist_ok=True,
             ignore=shutil.ignore_patterns('node_modules', '.git')), run_npm, int(time.time()))
     else:
+        if not calm():
+            print('El nodo está cargado: el repaso queda para el siguiente turno.')
+            return
         repos = json.loads(CONFIG.read_text(encoding='utf-8'))['repos']
         started = int(time.time())
         events = report(repos, cloner(TOKEN.read_text().strip()), run_npm, started)
@@ -353,9 +385,11 @@ def check(folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('accion', choices=('instalar', 'revisar'))
+    parser.add_argument('accion', choices=('instalar', 'revisar', 'unidades'))
     parser.add_argument('--carpeta')
     args = parser.parse_args()
+    if args.accion == 'unidades':
+        return refresh_units(HOME.joinpath('agente.py').as_posix())
     install() if args.accion == 'instalar' else check(args.carpeta)
 
 

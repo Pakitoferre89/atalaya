@@ -298,12 +298,17 @@ def keyboard(*buttons):
     return {'inline_keyboard': [[{'text': text, 'callback_data': data} for text, data in buttons]]}
 
 
+WAIT = dict(wait=True)       # el nodo está cargado: la prueba se aplaza
+
+
 class Service:
     def __init__(self, central, node, post, user, state, latest=github, lock=shared_lock,
-                 sleep=time.sleep, save=lambda: None, hub=None, token='', box=None):
+                 sleep=time.sleep, save=lambda: None, hub=None, token='', box=None, quiet=None):
         self.central, self.node, self.post, self.user = central, node, post, user
         self.state, self.latest, self.lock, self.sleep, self.save = state, latest, lock, sleep, save
         self.hub, self.token, self.box = hub, token, box
+        # con el nodo cargado, lo que necesita un clon espera al siguiente turno
+        self.quiet = quiet or (lambda: ajustes.calm(CFG['carga']['maxima'], 0))
         self.said = []
         self.pushed = 0
 
@@ -404,6 +409,8 @@ class Service:
                 card = (f"🔵 <b>Versión nueva · {spec['title']}</b>\nCT {spec['ct']}\n\n"
                         f'<blockquote>{have} → {published}</blockquote>')
                 trial = self.rehearse_app(name, have)
+                if trial is WAIT:
+                    continue
                 if self.failed(trial):
                     self.say(self.refusal(card, trial))
                 else:
@@ -514,6 +521,8 @@ class Service:
         """Prueba el cambio en un clon sin red. Sin clon de pruebas configurado, no hace nada."""
         if not self.box:
             return None
+        if not self.quiet():
+            return WAIT
         with self.lock():
             return self.box.probe(ct, plan)
 
@@ -658,6 +667,8 @@ class Service:
                             f'<code>{html.escape(image)}</code>\nNo se actualiza sola. Antes de '
                             'hacerlo, copia la base de datos.')
                     trial = self.rehearse_image(name, spec)
+                    if trial is WAIT:
+                        continue
                     if self.failed(trial):
                         self.say(self.refusal(card, trial))
                     elif trial:
@@ -701,6 +712,8 @@ class Service:
             if self.due('pr-' + name, sha, now):
                 card = proposal(name, pull, spec.get('market'))
                 trial = self.rehearse_pull(name, spec, pull)
+                if trial is WAIT:
+                    return
                 if self.failed(trial):
                     self.say(self.refusal(card, trial))
                 else:

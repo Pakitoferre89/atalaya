@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root))
@@ -275,6 +276,79 @@ class PinnedProposal(unittest.TestCase):
         world.clone = clone
         world.propose()
         self.assertEqual(list(world.published['files']), ['docker-compose.yml'])
+
+
+class Gentle(unittest.TestCase):
+    def test_the_units_ask_to_yield(self):
+        text = p.units('/opt/agente/propuesta.py')['agente-propuestas.service']
+        for line in ('Nice=15', 'IOSchedulingClass=idle', 'CPUQuota=400%', 'CPUWeight=20'):
+            self.assertIn(line, text)
+
+    def test_the_proposals_run_at_night_by_default(self):
+        self.assertIn('OnCalendar=*-*-* 01:00',
+                      p.units('/x')['agente-propuestas.timer'])
+
+    def test_the_children_get_few_cores_and_a_low_priority(self):
+        calls = []
+        with mock.patch.object(p.os, 'sched_getaffinity', lambda pid: {0, 1, 2, 3, 4, 5, 6, 7},
+                               create=True), \
+                mock.patch.object(p.os, 'sched_setaffinity', lambda pid, cpus: calls.append(
+                    ('cpus', sorted(cpus))), create=True), \
+                mock.patch.object(p.os, 'nice', lambda value: calls.append(('nice', value)),
+                                  create=True):
+            p.limit_cpu(2)()
+        self.assertEqual(calls, [('cpus', [0, 1]), ('nice', 10)])
+
+    def test_a_machine_with_one_core_is_not_left_without_any(self):
+        calls = []
+        with mock.patch.object(p.os, 'sched_getaffinity', lambda pid: {3}, create=True), \
+                mock.patch.object(p.os, 'sched_setaffinity', lambda pid, cpus: calls.append(
+                    sorted(cpus)), create=True), \
+                mock.patch.object(p.os, 'nice', lambda value: None, create=True):
+            p.limit_cpu(2)()
+        self.assertEqual(calls, [[3]])
+
+    def test_tests_run_with_that_limit(self):
+        seen = {}
+
+        class Process:
+            def wait(self, timeout=None):
+                return 0
+
+            def poll(self):
+                return 0
+
+        def popen(command, **kwargs):
+            seen.update(kwargs)
+            return Process()
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(p.subprocess, 'Popen', popen):
+            p.Real('t').execute(folder, ['true'])
+        self.assertTrue(callable(seen.get('preexec_fn')))
+
+    def test_refreshing_the_units_rewrites_them_without_asking_anything(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ran = []
+            p.refresh_units('/opt/agente/propuesta.py', Path(folder), ran.append)
+            self.assertIn('CPUQuota=400%',
+                          (Path(folder) / 'agente-propuestas.service').read_text(encoding='utf-8'))
+            self.assertEqual(ran, [['systemctl', 'daemon-reload']])
+
+    def test_a_busy_node_postpones_each_repository(self):
+        asked = []
+        world = World()
+        events = p.propose_all(['yo/app', 'yo/otro'], world, NOW, True, {},
+                               calm=lambda *args, **kwargs: asked.append(1) or False)
+        self.assertEqual(len(asked), 2)
+        self.assertEqual([e['estado'] for e in events], ['nada', 'nada'])
+        self.assertIn('cargado', events[0]['motivo'])
+        self.assertEqual(world.published, None)
+
+    def test_a_quiet_node_proposes_as_usual(self):
+        world = ImageWorld()
+        events = p.propose_all(['yo/app'], world, NOW, True, {}, calm=lambda *a, **k: True)
+        self.assertEqual(events[0]['estado'], 'pr')
 
 
 class Proposing(unittest.TestCase):
@@ -953,10 +1027,10 @@ class Installing(unittest.TestCase):
         self.assertIn('ia=dict(url=url)', source)
         self.assertNotIn('/v1/models', source)
 
-    def test_it_proposes_every_day_after_the_review(self):
+    def test_it_proposes_every_day_at_night(self):
         units = p.units('/opt/agente/propuesta.py')
         self.assertIn('propuesta.py proponer', units['agente-propuestas.service'])
-        self.assertIn('07:30', units['agente-propuestas.timer'])
+        self.assertIn('01:00', units['agente-propuestas.timer'])
 
 
 if __name__ == '__main__':

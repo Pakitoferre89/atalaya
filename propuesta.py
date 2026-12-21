@@ -30,6 +30,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import agente
 
 USER = 'compila'
+NUCLEOS = 2         # núcleos para las pruebas y compilaciones de los repositorios
 WORK = Path('/var/tmp/agente-build')       # ruta corta: hay dependencias locales relativas
 TOKEN = Path('/etc/agente/escritura')
 KEY = Path('/etc/agente/ia')
@@ -890,6 +891,20 @@ def pin_images(clean, io):
     return dict(files=files, text=text)
 
 
+def propose_all(repos, io, now, send, failed, calm=None):
+    """Un repositorio tras otro; cada uno es una tanda de pruebas y espera a que el nodo esté tranquilo."""
+    calm = calm or agente.calm
+    events = []
+    for repo in repos:
+        if not calm():
+            events.append(dict(tipo='propuesta', repo=repo.split('/')[-1], estado='nada', url='',
+                               motivo='El nodo está cargado: queda para el siguiente turno.',
+                               hora=now))
+            continue
+        events.append(propose(repo, io, now, send=send, failed=failed.setdefault(repo, {})))
+    return events
+
+
 def propose(repo, io, now=None, send=True, failed=None):
     now = int(time.time()) if now is None else now
     event = dict(tipo='propuesta', repo=repo.split('/')[-1], estado='nada', url='', motivo='',
@@ -1117,6 +1132,16 @@ def assess(repo, io, now, left, cache):
 
 # --- En real ------------------------------------------------------------------
 
+def limit_cpu(count):
+    """Para el proceso hijo: pocos núcleos y baja prioridad, sin tocar los scripts del repositorio."""
+    def apply():
+        if hasattr(os, 'sched_setaffinity'):
+            own = sorted(os.sched_getaffinity(0))
+            os.sched_setaffinity(0, set(own[:max(1, count)]))
+        os.nice(10)
+    return apply
+
+
 class Real:
     def __init__(self, token, ai=None):
         self.token = token
@@ -1221,12 +1246,13 @@ class Real:
             who = dict(user=USER, group=USER, extra_groups=[]) if root else {}
             process = subprocess.Popen(command, cwd=folder, env=clean_env(home),
                                        stdout=log, stderr=subprocess.STDOUT,
-                                       start_new_session=True, **who)
+                                       start_new_session=True,
+                                       preexec_fn=limit_cpu(NUCLEOS), **who)
             try:
-                code = process.wait(timeout=1800)
+                code = process.wait(timeout=2700)
             except subprocess.TimeoutExpired:
                 code = 1
-                log.write('\nHa tardado más de 30 minutos.'.encode())
+                log.write('\nHa tardado más de 45 minutos.'.encode())
             finally:
                 if root:    # que no quede nada corriendo: ni servidores ni procesos sueltos
                     subprocess.run(['pkill', '-KILL', '-u', USER], capture_output=True)
@@ -1277,11 +1303,19 @@ def units(script):
         'agente-propuestas.service': (
             '[Unit]\nDescription=Propuestas de dependencias\nAfter=network-online.target\n'
             'Wants=network-online.target\n\n[Service]\nType=oneshot\n'
-            f'ExecStart=/usr/bin/python3 {script} proponer\n'),
+            f'ExecStart=/usr/bin/python3 {script} proponer\n'
+            'Nice=15\nIOSchedulingClass=idle\nCPUQuota=400%\nCPUWeight=20\n'),
         'agente-propuestas.timer': (
             '[Unit]\nDescription=Propuestas de dependencias\n\n[Timer]\n'
-            'OnCalendar=*-*-* 07:30\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n'),
+            'OnCalendar=*-*-* 01:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n'),
     }
+
+
+def refresh_units(script, folder=Path('/etc/systemd/system'), run=subprocess.run):
+    """Reescribe las unidades sin preguntar nada; los horarios cambiados aparte se respetan."""
+    for name, text in units(script).items():
+        (folder / name).write_text(text, encoding='utf-8')
+    run(['systemctl', 'daemon-reload'])
 
 
 def secret(path, value):
@@ -1348,7 +1382,7 @@ def save(events):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('accion', choices=('instalar', 'probar', 'proponer', 'anadir'))
+    parser.add_argument('accion', choices=('instalar', 'probar', 'proponer', 'anadir', 'unidades'))
     parser.add_argument('repos', nargs='*')
     args = parser.parse_args()
     action = args.accion
@@ -1356,12 +1390,13 @@ def main():
         return install()
     if action == 'anadir':
         return add(args.repos)
+    if action == 'unidades':
+        return refresh_units((agente.HOME / 'propuesta.py').as_posix())
     config = json.loads(agente.CONFIG.read_text(encoding='utf-8'))
     io = Real(TOKEN.read_text().strip(), dict(config['ia'], key=KEY.read_text().strip()))
     now = int(time.time())      # la misma para todos: el panel enseña la última tanda
     failed = agente.merged(MAJORS)     # saltos que ya fallaron con esa versión
-    events = [propose(repo, io, now, send=action == 'proponer',
-                      failed=failed.setdefault(repo, {})) for repo in config['proponer']]
+    events = propose_all(config['proponer'], io, now, action == 'proponer', failed)
     cache = agente.merged(IMPACT)
     impacts = []
     for repo, event in zip(config['proponer'], events):

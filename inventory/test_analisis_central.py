@@ -17,6 +17,32 @@ central = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(central)
 
 
+class Gentle(unittest.TestCase):
+    def test_the_units_ask_to_yield(self):
+        units = central.units('/root/analisis-central.py')
+        for name in ('analisis-cve', 'analisis-cve-parches', 'analisis-cve-nuevos'):
+            self.assertIn('Nice=10', units[name + '.service'])
+            self.assertIn('IOSchedulingClass=best-effort', units[name + '.service'])
+            self.assertIn('IOSchedulingPriority=7', units[name + '.service'])
+
+    def test_the_heavy_jobs_wait_for_a_calm_node(self):
+        asked = []
+
+        def calm(limit, wait):
+            asked.append((limit, wait))
+            return False
+        for action in ('analizar', 'parchear'):
+            self.assertFalse(central.ready(action, calm=calm), action)
+        self.assertEqual(asked[0], (5.0, 5400))
+
+    def test_the_rest_does_not_wait(self):
+        for action in ('revisar', 'vigilar', 'programar'):
+            self.assertTrue(central.ready(action, calm=lambda *args: False), action)
+
+    def test_a_calm_node_starts_at_once(self):
+        self.assertTrue(central.ready('parchear', calm=lambda *args: True))
+
+
 def report(packages=(), vulns=(), family='debian'):
     return {
         'Metadata': {'OS': {'Family': family}},

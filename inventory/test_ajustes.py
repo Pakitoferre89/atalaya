@@ -19,6 +19,28 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(cfg['sandbox'], {'activo': False, 'automatico': False})
 
 
+class Load(unittest.TestCase):
+    def test_the_limit_has_a_default_and_can_be_changed(self):
+        cfg = ajustes.load(Path(tempfile.gettempdir()) / 'no-existe-atalaya.json')
+        self.assertEqual(cfg['carga'], {'maxima': 5.0})
+
+    def test_calm_does_not_wait_when_the_wait_is_zero(self):
+        slept = []
+        self.assertFalse(ajustes.calm(5, 0, sleep=slept.append, load=lambda: 9))
+        self.assertEqual(slept, [])
+        self.assertTrue(ajustes.calm(5, 0, load=lambda: 2))
+
+    def test_it_waits_in_steps_and_gives_up(self):
+        now = [0]
+        sleep = lambda seconds: now.__setitem__(0, now[0] + seconds)
+        self.assertFalse(ajustes.calm(5, 600, sleep=sleep, clock=lambda: now[0],
+                                      load=lambda: 9, step=300))
+        self.assertEqual(now[0], 600)
+
+    def test_no_reading_means_calm(self):
+        self.assertEqual(ajustes.load5(Path('/no/existe/loadavg')), 0.0)
+
+
 class OwnContainers(unittest.TestCase):
     def test_a_project_names_its_containers_by_folder_and_service(self):
         cfg = {'despliegues': {

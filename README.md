@@ -69,15 +69,17 @@ flowchart TD
 
 | Hora | Qué pasa |
 |---|---|
+| 01:00 | propuestas: rama, cambios comprobados y botón en Telegram (de noche: son lo más pesado) |
 | 04:00 | parches de seguridad y revisiones estables de Debian, con marcha atrás si algo deja de funcionar |
 | 06:00 | análisis de vulnerabilidades de todo |
 | 07:00 | repaso de las dependencias de tus proyectos |
-| 07:30 | propuestas: rama, cambios comprobados y botón en Telegram |
 | 09:00 | resumen del día en Telegram |
 | cada hora | se analiza lo nuevo o cambiado |
 | cada 6 horas | se buscan parches, versiones nuevas y correcciones que antes no existían |
 
-Los horarios del análisis, los parches y los agentes se cambian en el menú.
+Los horarios del análisis, los parches y los agentes se cambian en el menú. Lo pesado va con
+prioridad baja, con tope de CPU y espera a que el nodo esté tranquilo
+([ADR 0004](ADRs/0004-el-trabajo-pesado-cede.md)).
 
 ### 🚦 Qué hace solo y qué te pregunta
 

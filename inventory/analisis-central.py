@@ -629,10 +629,19 @@ def units(script):
             ('analisis-cve-parches', 'parchear', 'Parches de seguridad automáticos', '*-*-* 04:00'),
             ('analisis-cve-nuevos', 'vigilar', 'CVE de lo nuevo o cambiado', 'hourly')):
         found[name + '.service'] = (f'[Unit]\nDescription={title}\n\n[Service]\nType=oneshot\n'
-                                    f'ExecStart=/usr/bin/python3 {script} {action}\n')
+                                    f'ExecStart=/usr/bin/python3 {script} {action}\n'
+                                    'Nice=10\nIOSchedulingClass=best-effort\nIOSchedulingPriority=7\n')
         found[name + '.timer'] = (f'[Unit]\nDescription={title}\n\n[Timer]\nOnCalendar={when}\n'
                                   'Persistent=true\n\n[Install]\nWantedBy=timers.target\n')
     return found
+
+
+def ready(action, calm=None):
+    """Lo pesado espera a que el nodo esté tranquilo; si no lo está, queda para otro turno."""
+    if action not in ('analizar', 'parchear'):
+        return True
+    calm = calm or ajustes.calm
+    return calm(ajustes.load()['carga']['maxima'], 90 * 60)
 
 
 def schedule():
@@ -714,6 +723,9 @@ def main():
         import fcntl  # solo existe en Linux
         lock = open('/run/analisis-cve.lock', 'w')
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if not ready(args.accion):
+            print('El nodo está cargado: queda para el siguiente turno.')
+            return 0
     if args.accion == 'vigilar':
         enrol(node, excluded(read_local('analisis-excluir.txt')))
     cts = node.eligible()

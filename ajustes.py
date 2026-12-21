@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 DEFAULTS = dict(
@@ -21,9 +22,27 @@ DEFAULTS = dict(
         'normal': {'cores': 2, 'memory': 2048, 'swap': 1024}}},
     sandbox={'activo': False, 'automatico': False},   # CT clon para probar antes de tocar
     recursos_actualizar={'cores': 4, 'memory': 6144, 'swap': 2048},   # para toda app o despliegue
+    carga={'maxima': 5.0},        # el trabajo pesado espera si el load de 5 min pasa de esto
     acortar=[],                   # trozos que sobran en los nombres de los paneles
     piezas=[],                    # lo que se marcó al instalar
 )
+
+
+def load5(path='/proc/loadavg'):
+    try:
+        return float(Path(path).read_text(encoding='utf-8').split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0.0        # sin lectura no se frena nada
+
+
+def calm(limit, wait, sleep=time.sleep, clock=time.time, load=load5, step=300):
+    """Espera a que el nodo esté tranquilo. Falso si sigue cargado pasado el tiempo."""
+    end = clock() + wait
+    while load() > limit:
+        if clock() >= end:
+            return False
+        sleep(step)
+    return True
 
 
 def location():

@@ -178,6 +178,61 @@ class Setup(unittest.TestCase):
         self.assertIn('User=agente', units['agente.service'])
 
 
+class Gentle(unittest.TestCase):
+    """Lo pesado cede ante el resto del nodo: prioridad baja, tope de CPU y espera si está cargado."""
+
+    def test_the_units_ask_to_yield(self):
+        for text in (agent.units('/x/agente.py')['agente.service'],):
+            for line in ('Nice=15', 'IOSchedulingClass=idle', 'CPUQuota=400%', 'CPUWeight=20'):
+                self.assertIn(line, text)
+
+    def test_it_starts_at_once_when_the_node_is_quiet(self):
+        slept = []
+        self.assertTrue(agent.calm(5, 600, sleep=slept.append, load=lambda: 1.0))
+        self.assertEqual(slept, [])
+
+    def test_it_waits_until_the_load_drops(self):
+        loads, slept, now = iter([9, 8, 3]), [], [0]
+        sleep = lambda seconds: (slept.append(seconds), now.__setitem__(0, now[0] + seconds))
+        self.assertTrue(agent.calm(5, 3600, sleep=sleep, clock=lambda: now[0],
+                                   load=lambda: next(loads), step=300))
+        self.assertEqual(slept, [300, 300])
+
+    def test_it_gives_up_after_the_wait(self):
+        now = [0]
+        sleep = lambda seconds: now.__setitem__(0, now[0] + seconds)
+        self.assertFalse(agent.calm(5, 900, sleep=sleep, clock=lambda: now[0],
+                                    load=lambda: 9, step=300))
+        self.assertEqual(now[0], 900)
+
+    def test_the_load_is_the_five_minute_average(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, 'loadavg')
+            path.write_text('1.50 6.25 3.00 2/1366 1307133\n', encoding='utf-8')
+            self.assertEqual(agent.load5(path), 6.25)
+
+    def test_without_a_reading_it_does_not_hold_anything_back(self):
+        self.assertEqual(agent.load5(Path('/no/existe/loadavg')), 0.0)
+
+    def test_a_busy_node_leaves_the_review_for_the_next_turn(self):
+        original, config = agent.calm, agent.CONFIG
+        self.addCleanup(lambda: (setattr(agent, 'calm', original), setattr(agent, 'CONFIG', config)))
+        agent.calm = lambda *args, **kwargs: False
+        agent.CONFIG = Path('/no/existe/config.json')
+        agent.check(None)          # no lee nada ni falla: lo deja para otro turno
+
+    def test_refreshing_the_units_rewrites_them_and_keeps_the_schedule_overrides(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder)
+            (target / 'agente.timer.d').mkdir()
+            (target / 'agente.timer.d/atalaya.conf').write_text('[Timer]\nOnCalendar=*-*-* 09:00\n')
+            ran = []
+            agent.refresh_units('/opt/agente/agente.py', target, ran.append)
+            self.assertIn('Nice=15', (target / 'agente.service').read_text(encoding='utf-8'))
+            self.assertIn('09:00', (target / 'agente.timer.d/atalaya.conf').read_text())
+            self.assertEqual(ran, [['systemctl', 'daemon-reload']])
+
+
 PYPI = {
     'flask/json': {'info': {'version': '3.1.0'}, 'releases': {
         '2.0.0': [{}], '2.3.0': [{}], '2.4.0': [{'yanked': True}], '2.9.0rc1': [{}],

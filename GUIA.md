@@ -369,6 +369,34 @@ Ensayo antes de activarlo, sin cambiar nada:
 python3 /root/sandbox.py probar 100
 ```
 
+### Que el nodo no se resienta
+
+Compilar y pasar las pruebas de tus proyectos es lo que más CPU gasta. Para que no se note en el resto:
+
+- **Prioridad baja y tope de CPU.** Los servicios del agente de dependencias y de propuestas llevan
+  `Nice=15`, `IOSchedulingClass=idle` y `CPUQuota=400%` (4 núcleos como mucho). El análisis y los
+  parches del nodo llevan prioridad baja también.
+- **Pocos núcleos para las pruebas.** Cada orden que lanza sobre tus repositorios (instalar,
+  pruebas, compilar) usa 2 núcleos y prioridad baja, sin tocar los scripts de cada proyecto.
+  Tardan más, pero no importa: nadie espera.
+- **Espera si el nodo va cargado.** Antes de cada tarea pesada el agente mira la carga de 5
+  minutos. Si pasa de 5 (con 12 núcleos), espera hasta 90 minutos y, si sigue igual, lo deja para el
+  siguiente turno. Las pruebas en el clon y las comprobaciones de imágenes se aplazan al siguiente
+  escaneo. Lo que tú pulsas con un botón no espera nunca. El límite se cambia con
+  `"carga": {"maxima": 5.0}` en `/etc/atalaya/config.json`.
+- **Horarios sin solaparse.** Las propuestas van a la 01:00, los parches a las 04:00, el análisis
+  a las 06:00 y el repaso a las 07:00.
+- **Menos prioridad del CT en Proxmox.** Para que reparta la CPU a favor del resto de CTs:
+  `pct set <CT de agentes> --cpuunits 256` (los demás tienen 1024).
+
+Si ya tienes instalado el agente, aplica los límites en las unidades existentes sin volver a
+instalar, desde el CT de agentes:
+
+```bash
+python3 /opt/agente/agente.py unidades
+python3 /opt/agente/propuesta.py unidades
+```
+
 ## 11. Si algo falla
 
 | Qué ves | Qué hacer |
