@@ -43,6 +43,8 @@ class Node:
         self.listing = ''
         self.status = {}
         self.files = {}
+        self.outputs = {}         # trozo de la orden -> lo que contesta
+        self.inputs = []          # (ct, orden, entrada) de lo que se pasa por la entrada
         self.conf = 'arch: amd64\ncores: 1\nmemory: 1024\nswap: 512\n'
         self.host_free_mb, self.host_cores = 32768, 8
 
@@ -70,8 +72,15 @@ class Node:
         if 'is-active' in command:
             return 'active\n'
         self.log.append(('orden', ct, command))
+        if input is not None:
+            self.inputs.append((ct, command, input))
         if self.fail and self.fail in command:
             raise RuntimeError('salió con error')
+        for key, text in self.outputs.items():
+            if key in command:
+                if isinstance(text, Exception):
+                    raise text
+                return text
         if ct in self.after:
             self.versions[ct] = self.after[ct]
         return ''
@@ -174,6 +183,115 @@ class Base(unittest.TestCase):
     def accept(self, data, now=NOW):
         self.press(data, now)
         self.press(self.bot.buttons()[0], now)
+
+
+class Redaction(unittest.TestCase):
+    def test_nothing_personal_survives(self):
+        text = ('POST /login 500 from 203.0.113.7 user ana@example.com Bearer abc.def '
+                'password=hunter2 token: "s3cr3t" ip6 2001:db8::1 '
+                'jwt eyJhbGciOi.eyJzdWIiOi.SflKxwRJSM key=Zx9Yw8Vv7Uu6Tt5Ss4Rr3Qq2 '
+                'abcdef0123456789abcdef0123456789')
+        clean = app.redact(text)
+        for leaked in ('203.0.113.7', 'ana@example.com', 'abc.def', 'hunter2', 's3cr3t',
+                       '2001:db8', 'eyJhbGciOi', 'Zx9Yw8Vv7Uu6Tt5Ss4Rr3Qq2',
+                       'abcdef0123456789abcdef0123456789'):
+            self.assertNotIn(leaked, clean)
+        self.assertIn('POST /login 500', clean)
+
+    def test_times_are_not_taken_for_addresses(self):
+        self.assertEqual(app.redact('a las 19:57:59 falla'), 'a las 19:57:59 falla')
+
+    def test_the_clues_stay(self):
+        line = ('Error: PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED caching_sha2_password '
+                '/usr/src/app/src/db/connection.js:12')
+        self.assertEqual(app.redact(line), line)
+
+    def test_it_is_cut(self):
+        self.assertEqual(len(app.redact('x ' * 10000)), 6000)
+
+
+class Diagnose(Base):
+    """Un 5xx nuevo en una web conocida: la IA mira el porqué y lo cuenta."""
+
+    def setUp(self):
+        super().setUp()
+        self.node.cts.append((111, 'agentes'))
+        self.node.files[110] = json.dumps({'investigar': [{'web': 'v.es', 'hora': NOW - 60}]})
+        self.node.outputs = {
+            'ps -a': 'reservas-back-1 Up 5 minutes (healthy)\nreservas-mysql-1 Up 5 minutes\n',
+            'grep -iE': 'Error: PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED desde 203.0.113.7\n',
+            'uniq -c': '     13 POST /api/auth/login 500\n',
+            'diagnosticar': 'Causa probable: MySQL se reinició y la app no puede autenticarse.'}
+
+    def sent(self):
+        return '\n'.join(self.bot.texts())
+
+    def test_the_diagnosis_reaches_telegram(self):
+        self.service.diagnose(NOW)
+        text = self.sent()
+        self.assertIn('Diagnóstico · v.es', text)
+        self.assertIn('MySQL se reinició', text)
+        self.assertIn('Puede equivocarse', text)
+
+    def test_the_model_only_sees_clean_evidence(self):
+        self.service.diagnose(NOW)
+        (ct, command, evidence), = self.node.inputs
+        self.assertEqual(ct, 111)
+        self.assertIn('diagnosticar', command)
+        self.assertIn('PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED', evidence)
+        self.assertIn('POST /api/auth/login 500', evidence)
+        self.assertIn('reservas-mysql-1 Up', evidence)
+        self.assertNotIn('203.0.113.7', evidence)
+
+    def test_the_evidence_is_read_only(self):
+        self.service.diagnose(NOW)
+        commands = [c for kind, ct, c in self.node.log if kind == 'orden' and ct == 108]
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertRegex(command, r'docker (ps|logs)')
+            for forbidden in ('restart', 'rm ', 'kill', 'stop', 'exec', 'compose'):
+                self.assertNotIn(forbidden, command)
+
+    def test_a_web_without_a_project_is_ignored(self):
+        self.node.files[110] = json.dumps({'investigar': [{'web': 'otra.es', 'hora': NOW - 60}]})
+        self.service.diagnose(NOW)
+        self.assertEqual((self.bot.texts(), self.node.inputs), ([], []))
+
+    def test_the_same_incident_is_not_repeated(self):
+        self.service.diagnose(NOW)
+        self.service.diagnose(NOW + 30)
+        self.assertEqual(len(self.node.inputs), 1)
+
+    def test_an_old_incident_is_not_investigated(self):
+        self.node.files[110] = json.dumps({'investigar': [{'web': 'v.es', 'hora': NOW - 7200}]})
+        self.service.diagnose(NOW)
+        self.assertEqual(self.node.inputs, [])
+
+    def test_at_most_six_a_day(self):
+        for i in range(8):
+            self.node.files[110] = json.dumps(
+                {'investigar': [{'web': 'v.es', 'hora': NOW - 60 + i}]})
+            self.service.diagnose(NOW + i)
+        self.assertEqual(len(self.node.inputs), 6)
+
+    def test_a_silent_model_sends_nothing(self):
+        self.node.outputs['diagnosticar'] = RuntimeError('la IA respondió 500')
+        self.service.diagnose(NOW)
+        self.assertEqual(self.bot.texts(), [])
+        self.node.files[110] = json.dumps({'investigar': [{'web': 'v.es', 'hora': NOW + 5}]})
+        self.node.outputs['diagnosticar'] = 'Causa: otra'
+        self.service.diagnose(NOW + 10)          # sigue funcionando
+        self.assertIn('Causa: otra', self.sent())
+
+    def test_without_the_list_of_webs_nothing_is_read(self):
+        with mock.patch.dict(app.WEBS, clear=True):
+            self.service.diagnose(NOW)
+        self.assertEqual(self.node.inputs, [])
+
+    def test_a_long_answer_is_cut(self):
+        self.node.outputs['diagnosticar'] = 'a ' * 2000
+        self.service.diagnose(NOW)
+        self.assertLess(len(self.sent()), 1600)
 
 
 class Resources(Base):

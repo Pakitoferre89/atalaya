@@ -7,6 +7,7 @@
     "club_reservas": {"ct": 108, "repo": "usuario/club_reservas", "folder": "/opt/reservas", "space": 3000, "service": "reservas-back whatsapp-bot front"},
     "quiniela_2026": {"ct": 109, "repo": "usuario/quiniela_2026", "folder": "/home/ana/quiniela", "space": 1500, "service": "quiniela", "foreign": true}
   },
+  "webs": {"v.es": "club_reservas"},
   "no_parchear": [102, 103, 108],
   "acortar": ["club_", "reservas-"]
 }

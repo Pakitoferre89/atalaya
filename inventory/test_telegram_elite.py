@@ -256,6 +256,23 @@ class Events(unittest.TestCase):
             avisos.OWN = ()
         self.assertTrue(any(r'ip!~`203\.0\.113\.7`' in q for q in queries))
 
+    def test_a_new_server_error_is_left_to_investigate(self):
+        errors = [({'tipo': 'Errores 5xx', 'web': 'v.es', 'cantidad': '13'}, 1)]
+        self.run_at(incidents=errors)
+        state = json.loads(self.path.read_text(encoding='utf-8'))
+        self.assertEqual([i['web'] for i in state['investigar']], ['v.es'])
+        self.assertEqual(state['investigar'][0]['hora'], NOW)
+        self.run_at(minute=5, incidents=errors)               # dentro del cooldown: no se repite
+        state = json.loads(self.path.read_text(encoding='utf-8'))
+        self.assertEqual(len(state['investigar']), 1)
+
+    def test_other_incidents_are_not_investigated(self):
+        self.run_at(incidents=[({'tipo': 'Pico de tráfico', 'web': 'v.es', 'cantidad': '420'}, 1),
+                               ({'tipo': 'Accesos denegados', 'ip': '8.8.8.8', 'web': 'v.es',
+                                 'cantidad': '25'}, 1)])
+        state = json.loads(self.path.read_text(encoding='utf-8'))
+        self.assertEqual(state.get('investigar', []), [])
+
     def test_an_attack_and_an_answered_secret(self):
         sent = self.run_at(attacks=[({'web': 'm.es'}, 63)],
                            secrets=[({'web': 's.es', 'ip': '1.1.1.1', 'ruta': '/.env',

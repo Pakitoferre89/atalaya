@@ -77,7 +77,28 @@ APPS = {key: dict(CATALOG[key], ct=ct) for key, ct in CFG['apps'].items() if key
 
 # Proyectos propios desplegados con docker compose: git pull y reconstruir.
 DEPLOY = CFG['despliegues']
+WEBS = CFG['webs']                      # dominio -> proyecto: la IA investiga sus errores 5xx
+SUSPECTS = '/var/lib/infra/avisos/state.json'     # estado de telegram-elite, en el CT de Monitoring
+DIAGNOSES_PER_DAY = 6
 RISKY = ('Saltos de versión mayor', 'Cambio de paquete')    # propuestas que se prueban antes
+
+
+def redact(text):
+    """Lo que sale hacia la IA: sin IP, correos, claves ni cadenas que parezcan un token."""
+    def token(match):
+        found = match.group(0)
+        return '[token]' if re.search(r'\d', found) and re.search(r'[A-Za-z]', found) else found
+
+    text = re.sub(r'eyJ[\w-]+\.[\w-]+\.[\w-]+', '[token]', text)
+    text = re.sub(r'(?i)bearer\s+\S+', 'Bearer [oculto]', text)
+    text = re.sub(r'(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|authorization|key)'
+                  r'(["\']?\s*[:=]\s*["\']?)[^\s"\',;&]+', r'\1\2[oculto]', text)
+    text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', '[correo]', text)
+    text = re.sub(r'(?<![\w:.])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![\w:])',
+                  lambda m: '[ip]' if '::' in m[0] or m[0].count(':') >= 5 else m[0], text)
+    text = re.sub(r'\b\d{1,3}(?:\.\d{1,3}){3}\b', '[ip]', text)
+    text = re.sub(r'[A-Za-z0-9_+=-]{24,}', token, text)
+    return text[:6000]
 
 
 def market(ct):
@@ -677,6 +698,66 @@ class Service:
                      '<a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog'
                      f'?search_api_fulltext={cve}">CISA</a>')
         return text
+
+    def evidence(self, web, project, spec):
+        """Pruebas de solo lectura del CT del proyecto: estado, errores recientes y rutas con 5xx."""
+        ct = spec['ct']
+        listing = self.node.run(ct, 'sh', '-c', "docker ps -a --format '{{.Names}} {{.Status}}'")
+        parts = [f'Web: {web} (proyecto {project})', '== Contenedores', listing.strip()]
+        names = [line.split()[0] for line in listing.splitlines()
+                 if line.strip() and re.fullmatch(r'[\w.-]+', line.split()[0])]
+        for name in names:
+            errors = self.node.run(
+                ct, 'sh', '-c', f'docker logs --since 15m --tail 300 {name} 2>&1 | '
+                                'grep -iE "error|fail|fatal|exception|denied|refused|timeout" | tail -15')
+            if errors.strip():
+                parts += [f'== Errores recientes · {name}', errors.strip()]
+            routes = self.node.run(
+                ct, 'sh', '-c', f'docker logs --since 10m {name} 2>&1 | grep -E "\\" 5[0-9][0-9] " | '
+                                "sed -E 's/^.*\"([A-Z]+) ([^ ?\"]*)[^\"]*\" (5[0-9][0-9]) .*$/\\1 \\2 \\3/' | "
+                                'sort | uniq -c | sort -rn | head -10')
+            if routes.strip():
+                parts += [f'== Rutas con 5xx · {name}', routes.strip()]
+        return redact('\n'.join(parts))
+
+    def diagnose(self, now):
+        """Un 5xx nuevo en una web conocida: la IA del CT de agentes mira el porqué y lo cuenta."""
+        if not WEBS:
+            return
+        errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
+        try:
+            text = self.node.read(MONITOR, SUSPECTS)
+            items = json.loads(text).get('investigar', []) if text else []
+        except errors:
+            return
+        agents = next((ct for ct, name in self.node.eligible() if name == AGENTS), None)
+        day = dt.datetime.fromtimestamp(now).strftime('%Y-%m-%d')
+        spent = self.state.setdefault('diagnoses', {})
+        if spent.get('day') != day:
+            spent.update(day=day, n=0)
+        for item in sorted(items, key=lambda i: i.get('hora', 0)):
+            when = item.get('hora', 0)
+            if when <= self.state.get('diagnosed', 0) or now - when > 3600:
+                continue
+            self.state['diagnosed'] = when          # de una vez: si falla no se repite
+            self.save()
+            project = WEBS.get(item.get('web'))
+            if project not in DEPLOY or agents is None or spent['n'] >= DIAGNOSES_PER_DAY:
+                print(f"Sin diagnóstico para {item.get('web')}", file=sys.stderr, flush=True)
+                continue
+            spent['n'] += 1
+            try:
+                answer = self.node.run(agents, 'python3', '/opt/agente/propuesta.py', 'diagnosticar',
+                                       input=self.evidence(item['web'], project, DEPLOY[project]),
+                                       timeout=180).strip()
+            except errors as exc:
+                print(f'Diagnóstico de {item.get("web")}: {str(exc)[-200:]}', file=sys.stderr,
+                      flush=True)
+                continue
+            if answer:
+                self.say(f'🤖 <b>Diagnóstico · {html.escape(item["web"])}</b>\n'
+                         f'{html.escape(answer[:1200])}\n\n<i>Hipótesis de la IA con los errores '
+                         'de la app, sin IP ni correos. Puede equivocarse.</i>')
 
     def new_exploited(self, now):
         """Avisa de la base de datos vieja y de los CVE de tus equipos que se están explotando."""
@@ -1440,6 +1521,7 @@ def serve():
                 service.new_images(now)
                 service.new_fixes(now)
                 service.new_exploited(now)
+            service.diagnose(now)
             service.poll(time.time())
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
             print('Ciclo incompleto:', type(exc).__name__, getattr(exc, 'code', ''),

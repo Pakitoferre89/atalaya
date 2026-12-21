@@ -16,6 +16,37 @@ spec.loader.exec_module(p)
 NOW = 1797715200
 
 
+class Diagnosis(unittest.TestCase):
+    def ask(self, evidence='== Contenedores\nweb Up', reply=None, status=None):
+        sent = []
+
+        def opener(request, timeout=0):
+            if status:
+                raise p.urllib.error.HTTPError('u', status, 'x', {}, __import__('io').BytesIO(b'no'))
+            sent.append(json.loads(request.data))
+            body = json.dumps({'content': [{'type': 'text', 'text': reply or 'Causa: X'}]})
+            return mock.MagicMock(__enter__=lambda s: __import__('io').BytesIO(body.encode()),
+                                  __exit__=lambda *a: False)
+
+        with mock.patch.object(p.urllib.request, 'urlopen', opener):
+            return p.diagnose(evidence, dict(url='http://ia:1/', key='k')), sent
+
+    def test_the_model_gets_the_evidence_without_tools(self):
+        text, sent = self.ask('== Contenedores\nweb Up 5 minutes')
+        self.assertEqual(text, 'Causa: X')
+        self.assertNotIn('tools', sent[0])
+        self.assertIn('castellano', sent[0]['system'])
+        self.assertIn('web Up 5 minutes', sent[0]['messages'][0]['content'])
+
+    def test_text_blocks_only_and_tool_calls_are_dropped(self):
+        text, _ = self.ask(reply='Causa: Y<invoke name="x">')
+        self.assertEqual(text, 'Causa: Y')
+
+    def test_a_refusal_is_a_clean_error(self):
+        with self.assertRaises(RuntimeError):
+            self.ask(status=500)
+
+
 def lock(versions, extra=None):
     packages = {'': {}}
     packages.update({'node_modules/' + n: {'version': v} for n, v in versions.items()})

@@ -70,6 +70,7 @@ class Loading(unittest.TestCase):
             self.assertEqual(cfg[key], {})
         for key in ('no_parchear', 'acortar', 'piezas', 'ips_propias'):
             self.assertEqual(cfg[key], [])
+        self.assertEqual(cfg['webs'], {})
 
     def test_what_is_saved_comes_back_over_the_defaults(self):
         ajustes.save({'monitoring_ip': '10.0.0.5'}, self.path)

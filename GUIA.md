@@ -305,6 +305,25 @@ Marca **Agentes de dependencias**. Pedirá, en este orden:
 
 Los agentes proponen cambios en una rama. **Nada se integra sin que tú lo apruebes.**
 
+### Diagnóstico de errores 5xx (opcional)
+
+Si una web empieza a dar errores del servidor, Telegram ya avisa. Con esto, la IA además investiga
+el porqué y lo manda en un segundo mensaje: causa probable, la línea que la apoya, qué hacer,
+urgencia y confianza. Es una **hipótesis**, no ejecuta nada ni toca ningún contenedor.
+
+Para activarlo hay que decir qué proyecto está detrás de cada dominio, en
+`/etc/atalaya/config.json`, con el nombre que tiene en `despliegues`:
+
+```json
+"webs": {"mi-web.example.com": "mi_proyecto"}
+```
+
+Qué ve la IA: el estado de los contenedores de ese proyecto, las líneas de error recientes de sus
+logs y las rutas que dieron 5xx (método, ruta y número de veces). Antes de salir del nodo se quitan
+las direcciones IP, los correos, las contraseñas, los tokens y cualquier cadena larga que se les
+parezca. No ve el tráfico (IP ni navegador de quien visita). Como mucho 6 diagnósticos al día, y
+solo de errores de menos de una hora. La clave del servidor de IA no sale del contenedor de agentes.
+
 ## 10. Botones de desplegar (opcional)
 
 Hace falta el bot del [apartado 4](#4-telegram-opcional) y el token de escritura del

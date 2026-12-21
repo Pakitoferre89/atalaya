@@ -306,6 +306,33 @@ def request_body(messages, tools):
     return body
 
 
+DIAGNOSIS = (
+    'Eres un ingeniero de sistemas. Recibes pruebas ya limpiadas (sin IP, correos ni claves) de '
+    'una web que responde con errores 5xx: estado de sus contenedores, líneas de error recientes '
+    'y las rutas que fallan. Responde en castellano, solo texto y en menos de 900 caracteres, con: '
+    'Causa probable; Prueba (la línea que la apoya); Qué hacer; Urgencia (baja, media o alta) y '
+    'Confianza (baja, media o alta). Es una hipótesis: si las pruebas no bastan, di «sin pistas» y '
+    'qué mirar. No pidas ni inventes contraseñas ni claves y no propongas borrar datos.')
+
+
+def diagnose(evidence, ai):
+    """Una consulta al modelo, sin herramientas: la causa probable de unos errores."""
+    body = dict(max_tokens=1200, system=DIAGNOSIS,
+                messages=[{'role': 'user', 'content': evidence[:20000]}])
+    request = urllib.request.Request(
+        ai['url'].rstrip('/') + '/v1/messages', data=json.dumps(body).encode(),
+        headers={'content-type': 'application/json', 'anthropic-version': '2023-06-01',
+                 'authorization': 'Bearer ' + ai['key']})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            reply = json.load(response)
+    except urllib.error.HTTPError as exc:
+        detail = ' '.join(exc.read().decode('utf-8', 'replace').split())
+        raise RuntimeError(f'la IA respondió {exc.code}: {detail[:200]}') from exc
+    text = ' '.join(b.get('text', '') for b in reply.get('content', []) if b.get('type') == 'text')
+    return re.split(r'<(?:invoke|tool_call|function)', text)[0].strip()[:1500]
+
+
 def explain(io, changes, level):
     question = ('Explica en castellano, en tres frases como mucho y solo en texto, qué riesgo '
                 f'tiene subir estas dependencias. Comprobación ya hecha: el proyecto {level}.\n'
@@ -1382,7 +1409,8 @@ def save(events):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('accion', choices=('instalar', 'probar', 'proponer', 'anadir', 'unidades'))
+    parser.add_argument('accion', choices=('instalar', 'probar', 'proponer', 'anadir', 'unidades',
+                                           'diagnosticar'))
     parser.add_argument('repos', nargs='*')
     args = parser.parse_args()
     action = args.accion
@@ -1393,6 +1421,9 @@ def main():
     if action == 'unidades':
         return refresh_units((agente.HOME / 'propuesta.py').as_posix())
     config = json.loads(agente.CONFIG.read_text(encoding='utf-8'))
+    if action == 'diagnosticar':        # la evidencia llega por la entrada; la clave no sale de aquí
+        print(diagnose(sys.stdin.read(), dict(config['ia'], key=KEY.read_text().strip())))
+        return 0
     io = Real(TOKEN.read_text().strip(), dict(config['ia'], key=KEY.read_text().strip()))
     now = int(time.time())      # la misma para todos: el panel enseña la última tanda
     failed = agente.merged(MAJORS)     # saltos que ya fallaron con esa versión

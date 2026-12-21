@@ -320,6 +320,10 @@ def cycle(state, alerts, patches, names, send_card, now, gateways=(), happened=N
     sent = {k: t for k, t in state.get('events', {}).items()
             if now - t < (ATTACK_COOLDOWN if k.startswith('Ataque|') else COOLDOWN)}
     news = [item for key, item in (happened or {}).items() if key not in sent]
+    left = state.setdefault('investigar', [])      # lo recoge aprobaciones.py para la IA
+    left += [dict(web=item['web'], hora=int(now)) for key, item in (happened or {}).items()
+             if key not in sent and key.startswith('Errores del servidor|') and item.get('web')]
+    del left[:-20]
     sent.update({key: now for key in (happened or {}) if key not in sent})
     state['events'] = sent
     queue += [card(group, now) for group in by_subject(news)]
