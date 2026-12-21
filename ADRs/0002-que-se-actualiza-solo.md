@@ -33,8 +33,8 @@ El panel de seguridad mostraba fallos con corrección publicada que nada instala
 
 **Recursos temporales**
 
-- Las aplicaciones que compilan reciben más núcleos, memoria y swap solo mientras se actualizan
-  (`apps_recursos`).
+- Las aplicaciones que compilan reciben más núcleos, memoria y swap solo mientras se actualizan y
+  vuelven siempre a las cifras de uso normal (`apps_recursos`: `actualizar` y `normal`).
 
 ## Alternativas descartadas
 
@@ -42,7 +42,8 @@ El panel de seguridad mostraba fallos con corrección publicada que nada instala
   lo que corre encima.
 - **Que el agente reciba los hallazgos de cada imagen:** más piezas para el mismo resultado, porque
   actualizar la base al construir no depende de qué fallo sea.
-- **Actualizar las bases de datos solas:** requiere copia previa; queda para después.
+- **Actualizar las bases de datos solas:** requiere copia previa; se ofrecen con botón después
+  de probarlas en un clon ([ADR 0003](0003-probar-en-un-clon.md)).
 
 ## Consecuencias
 

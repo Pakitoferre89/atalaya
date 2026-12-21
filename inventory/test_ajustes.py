@@ -13,6 +13,28 @@ ajustes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ajustes)
 
 
+class Sandbox(unittest.TestCase):
+    def test_the_test_clone_is_off_and_manual_until_the_owner_says_otherwise(self):
+        cfg = ajustes.load(Path(tempfile.gettempdir()) / 'no-existe-atalaya.json')
+        self.assertEqual(cfg['sandbox'], {'activo': False, 'automatico': False})
+
+
+class OwnContainers(unittest.TestCase):
+    def test_a_project_names_its_containers_by_folder_and_service(self):
+        cfg = {'despliegues': {
+            'tienda': {'folder': '/root/tienda', 'service': 'app'},
+            'club': {'folder': '/opt/Club', 'service': 'back bot front'}}}
+        pattern = ajustes.own_pattern(cfg)
+        import re
+        for name in ('tienda-app-1', 'club-back-1', 'club-bot-2', 'club-front-1'):
+            self.assertTrue(re.fullmatch(pattern, name), name)
+        for name in ('tienda-db-1', 'club-mysql-1', 'otra-app-1'):
+            self.assertFalse(re.fullmatch(pattern, name), name)
+
+    def test_without_projects_it_matches_nothing(self):
+        self.assertEqual(ajustes.own_pattern({'despliegues': {}}), '')
+
+
 class Loading(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

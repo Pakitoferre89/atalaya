@@ -39,6 +39,7 @@ PVE = ('max by(equipo,maquina) (label_replace(label_replace('
        '"equipo", "ct-$1", "recurso", "lxc/(.+)"), "maquina", "$1", "nombre", "(.+)") >= bool 0)')
 NAMES = ('max by(equipo,maquina) (topk by(equipo) (1, ' + PVE + ')) or on(equipo) '
          'max by(equipo,maquina) (last_over_time(infra_ficha[24h] @ end()) >= bool 0)')
+OWN = ''        # contenedores de tus proyectos; los pone la configuración al instalar
 TOTAL = 'infra_cve_total{equipo=~"$equipo",objetivo=~"$objetivo"%s}'
 FINDING = 'infra_aviso{equipo=~"$equipo",fuente=~"Trivy / ($objetivo)",corregida=~"%s",prioridad=~"%s"}'
 LEVELS = [('critica', 4, 'Crítica', 'dark-red'), ('alta', 3, 'Alta', 'orange'),
@@ -198,6 +199,33 @@ def paint(name, color):
             'properties': [{'id': 'color', 'value': {'mode': 'fixed', 'fixedColor': color}}]}
 
 
+def causes_panel(own, total=TOTAL):
+    """Qué arregla cada fallo grave: separa lo que espera, lo que se parchea y lo que hay que desplegar."""
+    serious = ',prioridad=~"critica|alta"'
+    third = 'Paquetes del CT|Programas a mano' + (f'|{own}' if own else '')
+    kinds = [
+        ('Sin corrección publicada', ',corregible="no"', 'gray',
+         'Nadie puede arreglarlos todavía. Te avisaré cuando salga la corrección.'),
+        ('Parche del sistema', ',corregible="si",objetivo="Paquetes del CT"', 'green',
+         'Los parches de las 04:00 los instalan solos.'),
+        ('Imagen propia', f',corregible="si",objetivo=~"{own or "^$"}"', 'orange',
+         'Se arreglan al desplegar de nuevo tu proyecto.'),
+        ('Imagen de terceros', f',corregible="si",objetivo!~"{third}"', 'purple',
+         'Bases de datos y otras imágenes: hay que actualizar la imagen.'),
+        ('Programas a mano', ',corregible="si",objetivo="Programas a mano"', 'yellow',
+         'Instalados fuera de apt: se actualizan a mano.')]
+    return chart('stat', 'Qué los arregla', (0, 8, 24, 5),
+                 [instant(f'sum({total % (extra + serious)}) or vector(0)', chr(65 + i), legend=name)
+                  for i, (name, extra, _, _) in enumerate(kinds)],
+                 {'colorMode': 'background', 'graphMode': 'none', 'textMode': 'value_and_name',
+                  'justifyMode': 'center', 'orientation': 'auto', 'wideLayout': False,
+                  'reduceOptions': {'calcs': ['lastNotNull']}},
+                 {'decimals': 0, 'color': {'mode': 'fixed', 'fixedColor': 'blue'}},
+                 overrides=[paint(name, color) for name, _, color, _ in kinds],
+                 description='Críticos y altos según quién los puede arreglar. ' +
+                             ' '.join(f'{name}: {hint}' for name, _, _, hint in kinds))
+
+
 def severity_donut():
     return chart('piechart', 'Reparto por gravedad', (0, 4, 6, 12),
                  [instant(f'sum by(prioridad) ({TOTAL % ""})', legend='{{prioridad}}')],
@@ -354,6 +382,11 @@ def dashboard():
     panels += updates()
     for item in panels[6:]:  # las tarjetas ocupan dos filas
         item['gridPos']['y'] += 4
+    causes = causes_panel(OWN)
+    for item in panels:  # hueco para «Qué los arregla», justo bajo las tarjetas
+        if item['gridPos']['y'] >= causes['gridPos']['y']:
+            item['gridPos']['y'] += causes['gridPos']['h']
+    panels.append(causes)
     variables = [
         query_variable('equipo', 'Equipo', f'query_result({NAMES})',
                        '/equipo="(?<value>[^"]+)".*maquina="(?<text>[^"]+)"/'),
@@ -575,7 +608,9 @@ def main():
     cfg = ajustes.load()
     subprocess.run(['pct', 'exec', str(cfg['monitoring_ct']), '--', 'python3', '-', args.accion,
                     '--dentro'],
-                   input=Path(__file__).read_text(encoding='utf-8'), text=True, check=True)
+                   input=ajustes.localize(Path(__file__).read_text(encoding='utf-8'),
+                                          OWN=ajustes.own_pattern(cfg)),
+                   text=True, check=True)
 
 
 if __name__ == '__main__':

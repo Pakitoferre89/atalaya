@@ -16,7 +16,10 @@ DEFAULTS = dict(
     apps={},                      # aplicación conocida -> CT: {"adguard": 100}
     despliegues={},               # proyectos propios con docker compose
     no_parchear=[],               # CT que nunca se parchean solos
-    apps_recursos={'vaultwarden': {'cores': 4, 'memory': 6144, 'swap': 2048}},  # solo al actualizar
+    apps_recursos={'vaultwarden': {                # más máquina solo mientras se actualiza
+        'actualizar': {'cores': 4, 'memory': 8192, 'swap': 2048},
+        'normal': {'cores': 2, 'memory': 2048, 'swap': 1024}}},
+    sandbox={'activo': False, 'automatico': False},   # CT clon para probar antes de tocar
     acortar=[],                   # trozos que sobran en los nombres de los paneles
     piezas=[],                    # lo que se marcó al instalar
 )
@@ -43,6 +46,18 @@ def save(values, path=None):
     temporary = path.with_name(path.name + '.nuevo')
     temporary.write_text(json.dumps(values, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     os.replace(temporary, path)
+
+
+def own_pattern(cfg):
+    """Expresión que reconoce los contenedores de tus proyectos (carpeta-servicio-N)."""
+    names = []
+    for spec in (cfg.get('despliegues') or {}).values():
+        folder = Path(str(spec.get('folder', ''))).name.lower()
+        for service in str(spec.get('service', '')).split():
+            parts = (folder, service.lower())
+            if all(re.fullmatch(r'[\w.-]+', part) for part in parts):
+                names.append('-'.join(p.replace('.', '[.]') for p in parts) + '-[0-9]+')
+    return '|'.join(names)
 
 
 def grafana(cfg):

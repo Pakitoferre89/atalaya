@@ -108,7 +108,7 @@ class Visual(unittest.TestCase):
             self.assertEqual(panels[title]['type'], 'bargauge')
 
     def test_card_titles_fit(self):
-        cards = [p for p in self.all() if p['type'] == 'stat' and not p['title'].startswith('Sem')]
+        cards = [p for p in self.all() if p['type'] == 'stat' and not p['title'].startswith(('Sem', 'Qué los'))]
         self.assertEqual({p['gridPos']['w'] for p in cards}, {8})
 
     def test_trend_is_visible_with_little_history(self):
@@ -255,6 +255,52 @@ class Fusion(unittest.TestCase):
         self.assertEqual([(l['title'], l['url']) for l in panel.relink(doc)['links']],
                          [('Equipos', '/d/infra-servicios'), ('NPM', '/d/infra-npm'),
                           ('Seguridad', '/d/infra-seguridad')])
+
+
+class Causes(unittest.TestCase):
+    def setUp(self):
+        self.panel = panel.causes_panel('tienda-app-[0-9]+')
+        self.queries = {t['legendFormat']: t['expr'] for t in self.panel['targets']}
+
+    def test_five_causes_in_one_chart(self):
+        self.assertEqual(self.panel['title'], 'Qué los arregla')
+        self.assertEqual(list(self.queries), [
+            'Sin corrección publicada', 'Parche del sistema', 'Imagen propia',
+            'Imagen de terceros', 'Programas a mano'])
+
+    def test_what_has_no_fix_is_told_apart_from_what_has_one(self):
+        self.assertIn('corregible="no"', self.queries['Sin corrección publicada'])
+        for name in list(self.queries)[1:]:
+            self.assertIn('corregible="si"', self.queries[name], name)
+
+    def test_each_fixable_one_goes_to_exactly_one_cause(self):
+        self.assertIn('objetivo="Paquetes del CT"', self.queries['Parche del sistema'])
+        self.assertIn('objetivo=~"tienda-app-[0-9]+"', self.queries['Imagen propia'])
+        third = self.queries['Imagen de terceros']
+        for text in ('Paquetes del CT', 'Programas a mano', 'tienda-app-[0-9]+'):
+            self.assertIn(text, third)
+        self.assertIn('objetivo!~', third)
+        self.assertIn('objetivo="Programas a mano"', self.queries['Programas a mano'])
+
+    def test_only_serious_ones_are_counted_and_zero_shows_as_zero(self):
+        for expr in self.queries.values():
+            self.assertIn('prioridad=~"critica|alta"', expr)
+            self.assertTrue(expr.endswith('or vector(0)'))
+
+    def test_without_own_projects_nothing_is_called_own(self):
+        none = panel.causes_panel('')
+        own = [t for t in none['targets'] if t['legendFormat'] == 'Imagen propia'][0]['expr']
+        self.assertIn('^$', own)
+
+    def test_it_is_in_the_security_dashboard_right_under_the_cards(self):
+        doc = panel.dashboard()
+        found = [p for p in doc['panels'] if p['title'] == 'Qué los arregla']
+        self.assertEqual(len(found), 1)
+        grid = found[0]['gridPos']
+        self.assertEqual((grid['x'], grid['y']), (0, 8))
+        below = [p for p in doc['panels'] if p is not found[0] and p['gridPos']['y'] < 8 + grid['h']
+                 and p['gridPos']['y'] >= 8]
+        self.assertEqual(below, [])
 
 
 if __name__ == '__main__':

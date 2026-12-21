@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Un CT clon para probar un cambio antes de tocar el CT de verdad. Ejecutar en el nodo Proxmox.
+
+    python3 sandbox.py probar 103     # clona, arranca sin red, comprueba la salud y lo borra
+
+Cada prueba crea su propio clon y lo destruye al acabar, salga como salga. El clon nace sin red:
+tiene los secretos del CT original (bots, claves) y no debe hablar con nadie. Solo se le da red
+mientras descarga, con todo lo que corre parado, y siempre con una dirección propia por DHCP
+(nunca la del CT real, que se pisaría).
+"""
+import argparse
+import re
+import sys
+import time
+
+MARK = 'atalaya-sandbox'        # va en la descripción del clon; solo se borra lo que la lleva
+PREFIX = 'sandbox-'
+RESERVE_MB = 2048               # sitio que queda libre aparte del clon
+BOOT = 60                       # segundos para que el clon arranque y sus servicios se asienten
+UNITS = {'M': 1, 'G': 1024, 'T': 1024 * 1024}
+
+
+def enabled(cfg):
+    return bool((cfg.get('sandbox') or {}).get('activo'))
+
+
+def size_mb(config):
+    found = re.search(r'^rootfs:.*?\bsize=(\d+)([MGT])', config, re.M)
+    return int(found.group(1)) * UNITS[found.group(2)] if found else None
+
+
+def storage(config):
+    found = re.search(r'^rootfs: *([^:,\s]+):', config, re.M)
+    return found.group(1) if found else None
+
+
+def network(config, up):
+    """La tarjeta de red del clon: sin la dirección ni la puerta del CT real, ni su MAC."""
+    found = re.search(r'^net0: *(\S+)', config, re.M)
+    if not found:
+        raise RuntimeError('el CT no tiene net0')
+    keep = [part for part in found.group(1).split(',')
+            if part.split('=')[0] not in ('ip', 'ip6', 'gw', 'gw6', 'hwaddr', 'link_down')]
+    return ','.join(keep + ['ip=dhcp'] + ([] if up else ['link_down=1']))
+
+
+class Sandbox:
+    def __init__(self, node, judge, sleep=time.sleep, clock=time.time):
+        self.node, self.judge, self.sleep, self.clock = node, judge, sleep, clock
+
+    # --- limpieza -----------------------------------------------------------
+    def sweep(self):
+        """Borra los clones que quedaron de un corte. Solo los que llevan nombre Y marca."""
+        gone = []
+        for line in self.node.pct('list').splitlines()[1:]:
+            fields = line.split()
+            if len(fields) < 2 or not fields[0].isdigit() or not fields[-1].startswith(PREFIX):
+                continue
+            ct = int(fields[0])
+            try:
+                config = self.node.pct('config', str(ct))
+            except RuntimeError:
+                continue
+            if re.search(rf'^description: *{MARK}\s*$', config, re.M):
+                self.destroy(ct)
+                gone.append(ct)
+        return gone
+
+    def destroy(self, clone):
+        try:
+            self.node.pct('stop', str(clone))
+        except RuntimeError:
+            pass                    # ya estaba parado
+        self.node.pct('destroy', str(clone), '--purge')
+
+    # --- sitio --------------------------------------------------------------
+    def room(self, config):
+        """Por qué no cabe un clon, o None si cabe."""
+        size, name = size_mb(config), storage(config)
+        if not size or not name:
+            return 'no sé cuánto ocupa el CT, así que no se clona'
+        rows = self.node.host('pvesm', 'status', '--storage', name).splitlines()[1:]
+        try:
+            free = int(rows[0].split()[5]) // 1024
+        except (IndexError, ValueError):
+            return f'no puedo leer el espacio libre de {name}'
+        need = int(size * 1.2) + RESERVE_MB
+        if free < need:
+            return f'poco espacio en {name}: hacen falta {need} MB y hay {free} MB'
+        return None
+
+    # --- la prueba ----------------------------------------------------------
+    def probe(self, ct, plan):
+        """Clona, aplica el plan sin red y dice si todo sigue en pie. Siempre borra el clon.
+
+        plan: online (órdenes que descargan, con red), start (órdenes ya sin red), services (los
+        que se paran antes de abrir la red), resources (pct set del clon), check (comprobación
+        propia: recibe el CT clon y devuelve problemas).
+        """
+        began = self.clock()
+        self.sweep()
+        config = self.node.pct('config', str(ct))
+        why = self.room(config)
+        if why:
+            return self.report(False, False, [f'No se ha probado: {why}.'], began)
+        snapshot, clone, notes = f'sandbox_{int(began)}', None, []
+        try:
+            self.node.snapshot(ct, snapshot)
+            clone = int(self.node.host('pvesh', 'get', '/cluster/nextid').strip())
+            self.node.pct('clone', str(ct), str(clone), '--full', '--snapname', snapshot,
+                          '--hostname', f'{PREFIX}{ct}', '--description', MARK)
+            self.node.pct('set', str(clone), '--net0', network(config, up=False))
+            if plan.get('resources'):
+                self.node.pct('set', str(clone), *plan['resources'])
+            self.node.pct('start', str(clone))
+            self.sleep(BOOT)
+            self.node.run(clone, 'rm', '-f', '/etc/infra/key')     # que no se anuncie al monitor
+            before = self.node.health(clone)
+            self.settle(clone, config, plan)
+            self.sleep(plan.get('settle', BOOT))
+            notes += self.judge(before, self.node.health(clone))
+            if plan.get('check'):
+                notes += plan['check'](clone)
+            ok = not notes
+        except (RuntimeError, OSError) as exc:
+            ok, notes = False, [str(exc)[-300:]]
+        finally:
+            left = self.cleanup(ct, snapshot, clone)
+        return self.report(ok, True, notes + left, began)
+
+    def settle(self, clone, config, plan):
+        quiet = ['docker stop $(docker ps -q) 2>/dev/null || true']
+        quiet += [f'systemctl stop {name}' for name in plan.get('services', [])]
+        if plan.get('online'):
+            for command in quiet:
+                self.node.run(clone, 'sh', '-c', command, timeout=300)
+            self.connect(clone, config)
+            try:
+                for command in plan['online']:
+                    self.node.run(clone, 'sh', '-c', command, timeout=3 * 3600)
+            finally:
+                self.node.pct('set', str(clone), '--net0', network(config, up=False))
+        for command in plan.get('start', []):
+            self.node.run(clone, 'sh', '-c', command, timeout=1800)
+
+    def connect(self, clone, config):
+        self.node.pct('set', str(clone), '--net0', network(config, up=True))
+        self.sleep(5)
+        self.node.run(clone, 'sh', '-c',
+                      'dhclient -1 eth0 2>/dev/null || udhcpc -q -i eth0 2>/dev/null || '
+                      'networkctl reload 2>/dev/null || true', timeout=60)
+        for _ in range(6):
+            if self.node.run(clone, 'sh', '-c', 'ip -4 route show default').strip():
+                return
+            self.sleep(5)
+        raise RuntimeError('el clon no consigue red para descargar')
+
+    def cleanup(self, ct, snapshot, clone):
+        left = []
+        if clone is not None:
+            try:
+                self.destroy(clone)
+            except RuntimeError as exc:
+                left.append(f'No se ha podido borrar el clon {clone}: {str(exc)[-100:]}')
+        try:
+            self.node.pct('delsnapshot', str(ct), snapshot)
+        except RuntimeError as exc:
+            left.append(f'No se ha podido borrar el snapshot {snapshot}: {str(exc)[-100:]}')
+        return left
+
+    def report(self, ok, tested, notes, began):
+        minutes = max(1, round((self.clock() - began) / 60))
+        return dict(ok=ok, tested=tested, notes=notes, minutes=minutes)
+
+
+def main():
+    import importlib.util
+    from pathlib import Path
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('accion', choices=('probar',))
+    parser.add_argument('ct', type=int)
+    args = parser.parse_args()
+    here = Path(__file__).resolve().parent
+    path = next((p for p in (here / 'analisis-central.py', here / 'inventory/analisis-central.py')
+                 if p.is_file()), None)
+    if not path:
+        raise SystemExit('Falta analisis-central.py junto a este script.')
+    spec = importlib.util.spec_from_file_location('central', path)
+    central = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(central)
+    import fcntl
+    with open('/run/analisis-cve.lock', 'w') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        box = Sandbox(central.Node(), central.worse)
+        result = box.probe(args.ct, dict(online=[], start=[]))
+    print('Probado' if result['tested'] else 'Sin probar', '·', 'bien' if result['ok'] else 'MAL',
+          '·', f"{result['minutes']} min")
+    for note in result['notes']:
+        print(' -', note)
+    sys.exit(0 if result['ok'] else 1)
+
+
+if __name__ == '__main__':
+    main()

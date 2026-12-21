@@ -77,6 +77,7 @@ APPS = {key: dict(CATALOG[key], ct=ct) for key, ct in CFG['apps'].items() if key
 
 # Proyectos propios desplegados con docker compose: git pull y reconstruir.
 DEPLOY = CFG['despliegues']
+RISKY = ('Saltos de versión mayor', 'Cambio de paquete')    # propuestas que se prueban antes
 
 
 def market(ct):
@@ -290,10 +291,10 @@ def keyboard(*buttons):
 
 class Service:
     def __init__(self, central, node, post, user, state, latest=github, lock=shared_lock,
-                 sleep=time.sleep, save=lambda: None, hub=None, token=''):
+                 sleep=time.sleep, save=lambda: None, hub=None, token='', box=None):
         self.central, self.node, self.post, self.user = central, node, post, user
         self.state, self.latest, self.lock, self.sleep, self.save = state, latest, lock, sleep, save
-        self.hub, self.token = hub, token
+        self.hub, self.token, self.box = hub, token, box
         self.said = []
         self.pushed = 0
 
@@ -391,9 +392,13 @@ class Service:
                 print(f'{name}: GitHub no contesta: {exc}', file=sys.stderr, flush=True)
                 continue
             if self.due('app-' + name, published if newer(published, have) else None, now):
-                self.offer('app', name, f"🔵 <b>Versión nueva · {spec['title']}</b>\n"
-                                        f"CT {spec['ct']}\n\n<blockquote>{have} → {published}"
-                                        '</blockquote>', now)
+                card = (f"🔵 <b>Versión nueva · {spec['title']}</b>\nCT {spec['ct']}\n\n"
+                        f'<blockquote>{have} → {published}</blockquote>')
+                trial = self.rehearse_app(name, have)
+                if self.failed(trial):
+                    self.say(self.refusal(card, trial))
+                else:
+                    self.offer('app', name, card + self.tested(trial), now)
                 self.mark('app-' + name, published, now)
         self.state['scanned'] = now
         self.save()
@@ -480,10 +485,7 @@ class Service:
     # --- Proyectos propios con Docker ---------------------------------------
 
     def git(self, spec, command, timeout=300, **options):
-        trust = ''
-        if spec.get('foreign'):     # carpeta de otro usuario: se confía solo en esta orden
-            trust = f'git() {{ command git -c safe.directory={spec["folder"]} "$@"; }}; '
-        return self.node.run(spec['ct'], 'sh', '-c', f"cd {spec['folder']} && {trust}{command}",
+        return self.node.run(spec['ct'], 'sh', '-c', self.inside(spec, command),
                              timeout=timeout, **options)
 
     def heads(self, spec):
@@ -497,6 +499,84 @@ class Service:
                 'GIT_CONFIG_KEY_0=http.https://github.com/.extraheader '
                 'GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic $t" && ')
         return self.git(spec, auth + command, input=header + '\n').split()
+
+    # --- Pruebas en un clon -----------------------------------------------
+    def rehearse(self, ct, plan):
+        """Prueba el cambio en un clon sin red. Sin clon de pruebas configurado, no hace nada."""
+        if not self.box:
+            return None
+        with self.lock():
+            return self.box.probe(ct, plan)
+
+    @staticmethod
+    def failed(trial):
+        return bool(trial) and trial['tested'] and not trial['ok']
+
+    @staticmethod
+    def tested(trial):
+        """La línea de la tarjeta: qué se probó y cómo salió."""
+        if not trial:
+            return ''
+        if not trial['tested']:
+            return '\n\n⚠️ <b>Sin probar</b>: ' + html.escape(' '.join(trial['notes']))[:300]
+        return (f"\n\n🧪 <b>Probado en un clon sin red</b>: arranca y responde · "
+                f"{trial['minutes']} min")
+
+    @staticmethod
+    def refusal(card, trial):
+        reasons = html.escape('; '.join(trial['notes']))[:600]
+        return (card.split('\n\n')[0] + '\n\n🔴 <b>No se actualiza.</b> La prueba en un clon ha '
+                f'fallado y el CT real no se ha tocado:\n<blockquote>{reasons}</blockquote>')
+
+    def inside(self, spec, command):
+        """La orden tal como se ejecuta dentro del CT del proyecto, en su carpeta."""
+        trust = ''
+        if spec.get('foreign'):     # carpeta de otro usuario: se confía solo en esta orden
+            trust = f'git() {{ command git -c safe.directory={spec["folder"]} "$@"; }}; '
+        return f"cd {spec['folder']} && {trust}{command}"
+
+    def rehearse_app(self, name, have):
+        spec = APPS[name]
+        raised, _ = self.resources(spec['ct'], name) if self.box else ([], [])
+
+        def check(clone):
+            try:
+                new = number(self.node.run(clone, 'sh', '-c', spec['version']))
+            except (RuntimeError, subprocess.TimeoutExpired):
+                new = None
+            problems = [] if new and newer(new, have) else [f'la versión sigue en {have}']
+            return problems + self.active(dict(spec, ct=clone))
+
+        return self.rehearse(spec['ct'], dict(online=[spec['update']], services=spec['services'],
+                                              resources=raised, check=check))
+
+    def rehearse_pull(self, name, spec, pull):
+        sha = pull['head']['sha']
+        if pull.get('title') not in RISKY or not re.fullmatch(r'[0-9a-f]{3,40}', sha):
+            return None
+        day = dt.datetime.now().strftime('%Y-%m-%d')
+
+        def check(clone):
+            if not spec.get('url'):
+                return []
+            local = urllib.parse.urlsplit(spec['url'])
+            host = f'localhost:{local.port}' if local.port else 'localhost'
+            return self.pages(dict(spec, ct=clone, url=local._replace(netloc=host).geturl()), 3)
+
+        return self.rehearse(spec['ct'], dict(
+            online=[self.inside(spec, f'git checkout -q {sha}'),
+                    self.inside(spec, f"docker compose build --pull --build-arg PARCHES={day} "
+                                      f"{spec['service']}")],
+            start=[self.inside(spec, 'docker compose up -d')], check=check))
+
+    def rehearse_image(self, spec):
+        def check(clone):
+            clone_spec = dict(spec, ct=clone)
+            return self.started(clone_spec)
+
+        return self.rehearse(spec['ct'], dict(
+            online=[self.inside(spec, 'docker compose pull')],
+            start=[self.inside(spec, 'docker compose up -d')], check=check))
 
     def new_fixes(self, now):
         """Fallos críticos sin corrección: avisa el día que se publica una."""
@@ -563,9 +643,17 @@ class Service:
                     continue
                 key = f'{name}|{image}'
                 if digest not in digests and told.get(key) != digest:
-                    self.say(f'🔵 <b>{html.escape(short(name))}: imagen nueva</b>\n'
-                             f'<code>{html.escape(image)}</code>\nNo se actualiza sola. Antes de '
-                             'hacerlo, copia la base de datos.')
+                    card = (f'🔵 <b>{html.escape(short(name))}: imagen nueva</b>\n'
+                            f'<code>{html.escape(image)}</code>\nNo se actualiza sola. Antes de '
+                            'hacerlo, copia la base de datos.')
+                    trial = self.rehearse_image(spec)
+                    if self.failed(trial):
+                        self.say(self.refusal(card, trial))
+                    elif trial:
+                        self.offer('imagen', f'{name}|{image}', card + self.tested(trial), now,
+                                   'Actualizar la imagen')
+                    else:
+                        self.say(card)
                     told[key] = digest
         self.save()
 
@@ -600,8 +688,13 @@ class Service:
             pull = waiting[0]
             sha = pull['head']['sha']
             if self.due('pr-' + name, sha, now):
-                self.offer('desplegar', name, proposal(name, pull, spec.get('market')), now,
-                           'Integrar y desplegar', pull['html_url'], pull=pull['number'], sha=sha)
+                card = proposal(name, pull, spec.get('market'))
+                trial = self.rehearse_pull(name, spec, pull)
+                if self.failed(trial):
+                    self.say(self.refusal(card, trial))
+                else:
+                    self.offer('desplegar', name, card + self.tested(trial), now,
+                               'Integrar y desplegar', pull['html_url'], pull=pull['number'], sha=sha)
                 self.mark('pr-' + name, sha, now)
             return
         if self.due('codigo-' + name, published if changes else None, now):
@@ -841,6 +934,9 @@ class Service:
                 text += ' Comprueba que el mercado esté cerrado.'
         elif offer['kind'] == 'app':
             text = APPS.get(offer['target'], {}).get('warning', '')
+        elif offer['kind'] == 'imagen':
+            text = ('Se hace un snapshot, se baja la imagen nueva y el servicio se reinicia. '
+                    'Antes, copia la base de datos: si hay que deshacer, no se restaura.')
         else:
             text = 'Se hace un snapshot antes y puede reiniciar el equipo.'
             if market(offer['target']):
@@ -858,6 +954,9 @@ class Service:
             elif offer['kind'] == 'app' and offer['target'] in APPS \
                     and APPS[offer['target']]['ct'] in cts:
                 self.update(offer['target'], now)
+            elif offer['kind'] == 'imagen' and offer['target'].partition('|')[0] in DEPLOY \
+                    and DEPLOY[offer['target'].partition('|')[0]]['ct'] in cts:
+                self.refresh(offer['target'].partition('|')[0], now)
             else:
                 self.say('No se ha hecho nada: ese equipo no está disponible.')
         except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
@@ -884,17 +983,66 @@ class Service:
                 stopped.append(f'el servicio {service} no está activo')
         return stopped
 
+    def refresh(self, name, now):
+        """Baja la imagen nueva de un servicio de terceros. Si no arranca, vuelve la anterior."""
+        spec, errors = DEPLOY[name], (RuntimeError, OSError, subprocess.TimeoutExpired)
+        ct = spec['ct']
+
+        def result(dot, text):
+            self.say(f'{dot} <b>{html.escape(short(name))}: imagen</b>\n{html.escape(text)}')
+            self.record(f'{name} · imagen', dot == '🟢', text, now)
+
+        with self.lock():
+            if self.node.free_mb(ct) < spec['space']:
+                return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
+                                    f'CT {ct}. No se ha tocado.')
+            before = self.node.health(ct)
+            snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
+            self.node.snapshot(ct, snapshot)
+            command = ("docker inspect --format '{{.Image}} {{.Config.Image}}' "
+                       '$(docker compose ps -q)')
+            old = sorted({tuple(line.split()) for line in self.git(spec, command).split('\n')
+                          if len(line.split()) == 2})
+            try:
+                self.git(spec, 'docker compose pull', timeout=3600)
+                self.git(spec, 'docker compose up -d', timeout=900)
+                reasons = self.started(spec) or self.central.worse(before, self.node.health(ct))
+            except errors as exc:
+                reasons = [str(exc)[-200:]]
+            if not reasons:
+                return result('🟢', f'Actualizada y en marcha. El snapshot {snapshot} se borra en '
+                                    '48 horas.')
+            self.state.setdefault('keep', []).append(snapshot)
+            try:                # las de antes, tal cual; la base de datos no retrocede
+                for image, tag in old:
+                    self.git(spec, f'docker tag {image} {tag}')
+                self.git(spec, 'docker compose up -d', timeout=900)
+                missing = self.started(spec)
+            except errors as exc:
+                missing = [str(exc)[-200:]]
+            if missing:
+                return result('🔴', f"REVISAR A MANO: {'; '.join(missing)}. Snapshot guardado: "
+                                    f'{snapshot}.')
+            return result('🟠', f"Ha vuelto la imagen anterior: {'; '.join(reasons)}. Snapshot "
+                                f'guardado: {snapshot}.')
+
     def resources(self, ct, name):
         """Lo que hay que cambiar para actualizar y con qué se deja como estaba."""
         wanted = CFG['apps_recursos'].get(name) or {}
+        normal = wanted.get('normal') or {}
+        wanted = wanted.get('actualizar', {} if normal else wanted)
         now = dict(re.findall(r'^(cores|memory|swap): *(\d+)', self.node.pct('config', str(ct)), re.M))
         raised, back = [], []
         for key in ('cores', 'memory', 'swap'):
             # Sin la línea «cores» el CT ya usa todos los núcleos.
             current = now.get(key, '512' if key == 'swap' else None)
+            during = current
             if key in wanted and current is not None and int(current) < wanted[key]:
                 raised += ['--' + key, str(wanted[key])]
-                back += ['--' + key, current]
+                during = str(wanted[key])
+                back += [] if key in normal else ['--' + key, current]
+            if key in normal and str(normal[key]) != during:
+                back += ['--' + key, str(normal[key])]
         return raised, back
 
     def update(self, name, now):
@@ -1093,10 +1241,16 @@ def serve():
     central = load_central()
     STATE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     state = json.loads(STATE.read_text(encoding='utf-8')) if STATE.exists() else {}
-    service = Service(central, central.Node(), bot(config['token']), config['user'], state,
+    import sandbox
+    node = central.Node()
+    service = Service(central, node, bot(config['token']), config['user'], state,
+                      box=sandbox.Sandbox(node, central.worse) if sandbox.enabled(CFG) else None,
                       save=lambda: write_private(STATE, state),
                       hub=github_api(config['github']) if config.get('github') else None,
                       token=config.get('github', ''))
+    if service.box:
+        with contextlib.suppress(RuntimeError, OSError, subprocess.TimeoutExpired):
+            service.box.sweep()          # un clon que quedó de un corte no se queda para siempre
     relayed = 0
     while True:
         try:

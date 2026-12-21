@@ -297,19 +297,47 @@ Cuando no hay dependencias que subir, propone una vez que cada `Dockerfile` actu
 de su base (y `npm`) al construirse. Desde entonces cada despliegue recoge las correcciones.
 
 Al actualizar Vaultwarden, que compila, su contenedor recibe más núcleos, memoria y swap solo
-mientras dura. Las cifras se cambian en `apps_recursos`.
+mientras dura y, pase lo que pase, vuelve a las cifras de uso normal. Los dos juegos de cifras
+(`actualizar` y `normal`) se cambian en `apps_recursos`. Nunca se baja algo que ya fuera mayor
+mientras actualiza.
 
 Si un fallo grave no se arregla subiendo la versión, la IA lee el código y dice si te afecta, no
 lo parece o no se puede saber. Es una opinión: el fallo sigue contando. Si el paquete está
 abandonado y conocemos su sucesor, propone el cambio y te dice qué probar.
 
 Las imágenes de terceros (bases de datos y demás) no se actualizan solas: llega un aviso cuando
-hay una nueva.
+hay una nueva. Con el clon de pruebas activado (ver abajo) el aviso llega ya probado y con un
+botón.
 
 Al añadir un proyecto puedes dar una dirección vista desde su contenedor, por ejemplo
 `http://127.0.0.1:8080/`. Después de desplegar se piden esa página y sus ficheros; si no
 responden y antes sí lo hacían, se vuelve a la versión anterior. No detecta una pantalla que
 falle al usarla.
+
+### Clon de pruebas (opcional)
+
+Con `"sandbox": {"activo": true}` en la configuración, lo que más riesgo tiene se prueba antes en
+un clon del CT: actualizar una aplicación, una imagen de terceros nueva (bases de datos), un
+salto de versión mayor o el cambio de un paquete por otro. El resultado llega en la misma
+tarjeta, y el botón sigue siendo tuyo. Si la prueba falla, no hay botón y se explica por qué; el
+CT de verdad no se ha tocado.
+
+- Cada prueba crea su clon y lo borra al acabar, salga como salga. Al arrancar el servicio se
+  borra el que hubiera quedado de un corte, y solo los que llevan su nombre y su marca.
+- El clon **no tiene red** mientras corre lo que se prueba: lleva los secretos del CT original y no
+  debe hablar con nadie. Solo se le abre la red para descargar, con todo parado y con una
+  dirección propia por DHCP, nunca la del CT real.
+- Hace falta sitio en el almacenamiento (el disco del CT más un 20 % y 2 GB). Si no cabe, no se
+  clona y el botón sale marcado «sin probar».
+- Un clon a la vez, bajo el mismo cerrojo que el análisis y los parches. Mientras prueba, el bot
+  no atiende botones: una prueba larga (Vaultwarden compila) los hace esperar.
+- Los parches de las 04:00 no pasan por el clon: ya tienen snapshot y marcha atrás.
+
+Ensayo antes de activarlo, sin cambiar nada:
+
+```bash
+python3 /root/sandbox.py probar 100
+```
 
 ## 11. Si algo falla
 

@@ -83,9 +83,10 @@ Los horarios del análisis, los parches y los agentes se cambian en el menú.
 
 | ✅ Solo | ✋ Con tu botón | 📣 Solo avisa |
 |---|---|---|
-| parches del sistema, con snapshot | desplegar un proyecto | imágenes de bases de datos con versión nueva |
+| parches del sistema, con snapshot | desplegar un proyecto | imágenes de bases de datos con versión nueva (con el clon de pruebas, ya probadas y con botón) |
 | análisis e inventario | actualizar una aplicación | fallos críticos sin corrección, y cuándo sale |
 | vigilar caídas y picos de tráfico | integrar una propuesta del agente | si un fallo sin arreglo te afecta |
+| 🧪 probar en un clon sin red lo que más riesgo tiene (opcional) | | |
 
 Puedes dejar contenedores fuera de los parches (**Contenedores que no se parchean**).
 

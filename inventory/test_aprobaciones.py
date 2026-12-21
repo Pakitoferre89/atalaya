@@ -182,8 +182,8 @@ class Resources(Base):
     def test_raised_before_compiling_and_returned_after(self):
         self.accept(self.offer())
         self.assertEqual(self.sets(), [
-            ('pct', 'set', '103', '--cores', '4', '--memory', '6144', '--swap', '2048'),
-            ('pct', 'set', '103', '--cores', '1', '--memory', '1024', '--swap', '512')])
+            ('pct', 'set', '103', '--cores', '4', '--memory', '8192', '--swap', '2048'),
+            ('pct', 'set', '103', '--cores', '2', '--memory', '2048', '--swap', '1024')])
         kinds = self.node.kinds()
         self.assertLess(kinds.index('snapshot'), self.node.log.index(self.sets()[0]))
         self.assertLess(self.node.log.index(self.sets()[0]), kinds.index('orden'))
@@ -194,13 +194,32 @@ class Resources(Base):
         self.node.conf = 'cores: 1\nmemory: 1024\nswap: 512\n'
         self.accept(self.offer(after=None))
         self.assertIn('rollback', self.node.kinds())
-        self.assertEqual(self.sets()[-1][-6:], ('--cores', '1', '--memory', '1024', '--swap', '512'))
+        self.assertEqual(self.sets()[-1][-6:], ('--cores', '2', '--memory', '2048', '--swap', '1024'))
 
-    def test_never_lowers_what_it_already_has(self):
+    def test_it_never_lowers_while_updating_but_always_ends_at_normal(self):
         self.node.conf = 'cores: 8\nmemory: 2048\nswap: 4096\n'
         self.accept(self.offer())
-        self.assertEqual(self.sets()[0], ('pct', 'set', '103', '--memory', '6144'))
-        self.assertEqual(self.sets()[1], ('pct', 'set', '103', '--memory', '2048'))
+        self.assertEqual(self.sets()[0], ('pct', 'set', '103', '--memory', '8192'))
+        self.assertEqual(self.sets()[1],
+                         ('pct', 'set', '103', '--cores', '2', '--memory', '2048', '--swap', '1024'))
+
+    def test_one_left_raised_from_before_goes_back_to_normal(self):
+        self.node.conf = 'cores: 4\nmemory: 8192\nswap: 2048\n'
+        self.accept(self.offer())
+        self.assertEqual(self.sets(), [
+            ('pct', 'set', '103', '--cores', '2', '--memory', '2048', '--swap', '1024')])
+
+    def test_already_at_normal_only_goes_up_and_down_once(self):
+        self.node.conf = 'cores: 2\nmemory: 2048\nswap: 1024\n'
+        self.accept(self.offer())
+        self.assertEqual(len(self.sets()), 2)
+
+    def test_without_a_normal_it_returns_what_it_found(self):
+        saved = app.CFG['apps_recursos']
+        app.CFG['apps_recursos'] = {'vaultwarden': {'cores': 4, 'memory': 8192, 'swap': 2048}}
+        self.addCleanup(app.CFG.__setitem__, 'apps_recursos', saved)
+        self.accept(self.offer())
+        self.assertEqual(self.sets()[1][-6:], ('--cores', '1', '--memory', '1024', '--swap', '512'))
 
     def test_other_apps_are_left_alone(self):
         self.accept(self.offer_adguard())
@@ -676,6 +695,8 @@ class Hub:
             '- ❌ zod 4.0.0: <roto>\n\n**Cambios**\n- kysely 1.0.0 → 1.1.0\n'
             '- zustand 5.0.0 → 5.1.0\n- y 180 dependencias indirectas\nNo se integra solo.')
 
+    title = 'Actualizar dependencias'
+
     def __init__(self, node, state='open', ref='agente/dependencias-1', sha='f00'):
         self.node, self.state, self.ref, self.sha, self.merged = node, state, ref, sha, []
 
@@ -683,7 +704,7 @@ class Hub:
         done = bool(self.merged) or self.state == 'merged'
         return dict(number=7, state='closed' if done else self.state, merged=done,
                     merged_at='2026-12-20T10:00:00Z' if done else None,
-                    html_url='https://github.com/x/tienda/pull/7', title='Actualizar dependencias',
+                    html_url='https://github.com/x/tienda/pull/7', title=self.title,
                     head=dict(ref=self.ref, sha=self.sha), body=self.body)
 
     def __call__(self, method, path, body=None):
@@ -1157,6 +1178,253 @@ class Setup(unittest.TestCase):
             app.write_private(path, {'token': 't'})
             self.assertIn('"token"', path.read_text(encoding='utf-8'))
         self.assertIn('aprobaciones.py servicio', app.unit('/root/aprobaciones.py'))
+
+
+class FakeBox:
+    """El clon de pruebas: dice lo que se le configure y apunta lo que se le pidió."""
+
+    def __init__(self, ok=True, tested=True, notes=(), clone=999):
+        self.result = dict(ok=ok, tested=tested, notes=list(notes), minutes=7)
+        self.asked, self.clone, self.problems = [], clone, None
+
+    def probe(self, ct, plan):
+        self.asked.append((ct, plan))
+        if plan.get('check') and self.result['ok']:
+            self.problems = plan['check'](self.clone)
+            if self.problems:
+                return dict(self.result, ok=False, notes=self.problems)
+        return self.result
+
+
+class Rehearsal(Base):
+    """Los cambios de riesgo se prueban primero en un clon; el botón llega ya con el resultado."""
+
+    def setUp(self):
+        super().setUp()
+        self.box = FakeBox()
+        self.service.box = self.box
+        self.published['adguard'] = '0.108.0'
+        self.node.versions[999] = '0.108.0'
+
+    def scan(self):
+        self.service.scan(NOW)
+        return [t for t in self.bot.texts() if 'AdGuard' in t]
+
+    def test_without_a_sandbox_nothing_changes(self):
+        self.service.box = None
+        self.assertEqual(self.box.asked, [])
+        self.assertTrue(self.scan())
+        self.assertTrue(self.bot.buttons())
+
+    def test_an_app_update_is_tried_in_a_clone_of_its_ct(self):
+        self.scan()
+        ct, plan = self.box.asked[0]
+        self.assertEqual(ct, 100)
+        self.assertEqual(plan['online'], [app.APPS['adguard']['update']])
+        self.assertEqual(plan['services'], ['AdGuardHome'])
+
+    def test_the_card_carries_the_result_and_keeps_its_button(self):
+        text = self.scan()[0]
+        self.assertIn('Probado en un clon', text)
+        self.assertIn('7 min', text)
+        self.assertEqual(len(self.bot.buttons()), 1)
+
+    def test_a_failed_trial_has_no_button_and_says_why(self):
+        self.box.result = dict(ok=False, tested=True, notes=['ya no responde web'], minutes=4)
+        text = self.scan()[0]
+        self.assertEqual(self.bot.buttons(), [])
+        self.assertIn('ya no responde web', text)
+        self.assertIn('no se ha tocado', text.lower())
+        self.assertEqual(self.state.get('offers', {}), {})
+
+    def test_what_could_not_be_tried_still_gets_a_button_with_a_warning(self):
+        self.box.result = dict(ok=False, tested=False, notes=['No se ha probado: poco espacio'],
+                               minutes=1)
+        text = self.scan()[0]
+        self.assertIn('Sin probar', text)
+        self.assertIn('poco espacio', text)
+        self.assertTrue(self.bot.buttons())
+
+    def test_the_clone_must_end_with_the_new_version_and_the_service_up(self):
+        self.node.versions[999] = '0.107.1'
+        text = self.scan()[0]
+        self.assertIn('la versión sigue en 0.107.1', text)
+        self.assertEqual(self.bot.buttons(), [])
+
+    def test_the_clone_of_vaultwarden_gets_the_bigger_machine(self):
+        self.published['vaultwarden'] = '1.38.0'
+        self.node.versions[999] = '1.38.0'
+        self.service.scan(NOW)
+        plan = next(p for ct, p in self.box.asked if ct == 103)
+        self.assertEqual(plan['resources'], ['--cores', '4', '--memory', '8192', '--swap', '2048'])
+
+    def test_an_old_card_is_not_tried_again_until_it_is_offered_again(self):
+        self.scan()
+        self.service.scan(NOW + 6 * 3600)
+        self.assertEqual(len([a for a in self.box.asked if a[0] == 100]), 1)
+
+    def test_the_real_ct_is_never_touched_by_a_trial(self):
+        self.scan()
+        self.assertNotIn('snapshot', self.node.kinds())
+        self.assertEqual(self.node.sets() if hasattr(self.node, 'sets') else [], [])
+
+
+class RehearsalProjects(DeployBase):
+    def setUp(self):
+        super().setUp()
+        self.box = FakeBox()
+        self.service.box = self.box
+
+    def test_a_package_swap_or_a_major_jump_is_tried_first(self):
+        for title in ('Saltos de versión mayor', 'Cambio de paquete'):
+            self.box.asked.clear()
+            self.state.clear()
+            self.hub.title = title
+            self.service.projects(NOW)
+            self.assertEqual(len(self.box.asked), 1, title)
+            self.assertIn('Probado en un clon', self.bot.texts()[-1])
+
+    def test_a_normal_update_is_not_tried(self):
+        self.service.projects(NOW)
+        self.assertEqual(self.box.asked, [])
+
+    def test_the_clone_checks_out_the_proposal_builds_and_starts_it_without_network(self):
+        self.hub.title = 'Cambio de paquete'
+        self.service.projects(NOW)
+        ct, plan = self.box.asked[0]
+        self.assertEqual(ct, 102)
+        self.assertIn('git checkout -q f00', plan['online'][0])
+        self.assertIn('docker compose build --pull --build-arg PARCHES=20', plan['online'][1])
+        self.assertIn('cd /root/tienda', plan['online'][1])
+        self.assertEqual(len(plan['start']), 1)
+        self.assertIn('docker compose up -d', plan['start'][0])
+
+    def test_a_failed_trial_hides_the_button(self):
+        self.hub.title = 'Cambio de paquete'
+        self.box.result = dict(ok=False, tested=True, notes=['el contenedor queda «restarting»'],
+                               minutes=9)
+        self.service.projects(NOW)
+        self.assertEqual(self.bot.buttons(), [])
+        self.assertIn('restarting', self.bot.texts()[-1])
+        self.assertIn('no se ha tocado', self.bot.texts()[-1].lower())
+
+    def test_the_web_of_the_project_is_checked_in_the_clone_on_localhost(self):
+        self.hub.title = 'Cambio de paquete'
+        asked = []
+        plain = self.node.run
+
+        def run(ct, *args, **options):
+            if args[0] == 'curl':
+                asked.append((ct, args[-1]))
+                return ''
+            return plain(ct, *args, **options)
+        self.node.run = run
+        with mock.patch.dict(app.DEPLOY['tienda'], url='http://192.168.1.50:3000/'):
+            self.service.projects(NOW)
+        self.assertEqual(self.box.problems, [])
+        self.assertEqual(asked, [(999, 'http://localhost:3000/')])
+
+
+class RehearsalImages(DeployBase):
+    """Una imagen de terceros nueva: se prueba en el clon y, si pasa, se ofrece actualizarla."""
+
+    def setUp(self):
+        super().setUp()
+        self.box = FakeBox()
+        self.service.box = self.box
+        plain = self.node.run
+
+        def run(ct, *args, **options):
+            command = args[-1]
+            if 'imagetools' in command:
+                return '{"digest": "sha256:nueva"}'
+            if 'RepoDigests' in command:
+                return '["mysql@sha256:vieja"]' if command.endswith("'mysql:8'") else '[]'
+            if "'{{.Config.Image}}'" in command and 'compose ps -q)' in command and 'docker inspect --format' in command:
+                return 'mysql:8\n'
+            return plain(ct, *args, **options)
+        self.node.run = run
+
+    def images(self):
+        self.service.new_images(NOW)
+        return [t for t in self.bot.texts() if 'mysql:8' in t]
+
+    def test_a_new_image_is_tried_then_offered_with_a_button(self):
+        text = self.images()[0]
+        self.assertTrue(self.box.asked)
+        self.assertIn('Probado en un clon', text)
+        self.assertTrue(self.bot.buttons())
+        self.assertIn('imagen', [o['kind'] for o in self.state['offers'].values()])
+
+    def test_the_clone_pulls_with_network_and_starts_without_it(self):
+        self.images()
+        _, plan = self.box.asked[0]
+        self.assertIn('docker compose pull', plan['online'][0])
+        self.assertIn('docker compose up -d', plan['start'][0])
+
+    def test_a_failed_trial_only_informs_and_the_database_stays_as_it_is(self):
+        self.box.result = dict(ok=False, tested=True,
+                               notes=['el contenedor queda «exited»'], minutes=3)
+        text = self.images()[0]
+        self.assertEqual(self.bot.buttons(), [])
+        self.assertIn('exited', text)
+        self.assertEqual(self.state.get('offers', {}), {})
+
+    def test_without_a_sandbox_it_only_informs_as_before(self):
+        self.service.box = None
+        self.images()
+        self.assertEqual(self.bot.buttons(), [])
+        self.assertEqual(self.state.get('offers', {}), {})
+
+    def mine(self):
+        """El botón de la imagen del proyecto que sí está en el nodo."""
+        self.images()
+        return next('a:' + ident for ident, o in self.state['offers'].items()
+                    if o['target'].startswith('tienda|'))
+
+    def press_it(self):
+        data = self.mine()
+        self.node.log.clear()
+        self.accept(data)
+
+    def test_the_warning_asks_for_a_copy_of_the_database(self):
+        self.press(self.mine())
+        self.assertIn('copia', self.bot.texts()[-1].lower())
+
+    def test_confirmed_it_takes_a_snapshot_pulls_and_starts_the_new_image(self):
+        self.press_it()
+        self.assertEqual(self.node.kinds()[0], 'snapshot')
+        orders = ' ; '.join(self.node.orders())
+        self.assertLess(orders.index('docker compose pull'), orders.index('docker compose up -d'))
+        self.assertIn('🟢', self.bot.results())
+
+    def test_if_it_does_not_start_the_old_images_come_back(self):
+        data = self.mine()
+        self.node.log.clear()
+        self.node.state_of_app = 'restarting '
+        orig = self.node.run
+        started = []
+
+        def run(ct, *args, **options):
+            if 'docker compose pull' in args[-1]:
+                self.node.head = 'bbb2222'        # a partir de aquí «no arranca»
+            if 'docker tag' in args[-1]:
+                self.node.head = 'aaa1111'        # con la imagen de antes, arranca
+            return orig(ct, *args, **options)
+        self.node.run = run
+        self.accept(data)
+        orders = ' ; '.join(self.node.orders())
+        self.assertIn('docker tag sha256:vieja', orders)
+        self.assertEqual(orders.count('docker compose up -d'), 2)
+        self.assertNotIn('rollback', self.node.kinds())
+        self.assertTrue(self.state['keep'])
+        self.assertIn('🟠', self.bot.results())
+
+
+class Wiring(unittest.TestCase):
+    def test_the_service_runs_without_a_sandbox_by_default(self):
+        service = app.Service(central, Node(), Telegram(), ME, {})
+        self.assertIsNone(service.box)
 
 
 if __name__ == '__main__':

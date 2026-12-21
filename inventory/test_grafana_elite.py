@@ -290,8 +290,25 @@ class Agents(Base):
 
     def test_every_figure_comes_from_the_agent_log(self):
         for panel in self.panels:
+            if panel['title'] == 'Fuera de tu código':    # las imágenes no las revisa el agente
+                continue
             for query in panel.get('targets', []):
                 self.assertIn('job="infra_agente"', query['expr'], panel['title'])
+
+    def test_it_says_what_the_agents_do_not_cover(self):
+        found = [p for p in self.panels if p['title'] == 'Fuera de tu código']
+        self.assertEqual(len(found), 1)
+        legends = [t['legendFormat'] for t in found[0]['targets']]
+        self.assertIn('Sin corrección publicada', legends)
+        self.assertIn('Imagen de terceros', legends)
+        self.assertIn('/d/infra-seguridad', json.dumps(found[0]))
+        spots = [(p['gridPos']['y'], p['gridPos']['y'] + p['gridPos']['h'])
+                 for p in self.doc['panels']]
+        mine = found[0]['gridPos']
+        for panel in self.doc['panels']:
+            if panel is not found[0] and panel['type'] != 'row':
+                top, bottom = panel['gridPos']['y'], panel['gridPos']['y'] + panel['gridPos']['h']
+                self.assertFalse(top < mine['y'] + mine['h'] and mine['y'] < bottom, panel['title'])
 
     def test_a_silent_agent_is_not_shown_as_all_well(self):
         first = self.panels[0]
@@ -370,7 +387,8 @@ class Agents(Base):
     def test_the_board_is_split_into_named_blocks(self):
         headers = [p['title'] for p in self.panels
                    if p['type'] == 'row' and not p['collapsed']]
-        self.assertEqual(headers, ['Proyectos', 'Cambios propuestos', 'Evolución y agentes', 'Detalle'])
+        self.assertEqual(headers, ['Proyectos', 'Cambios propuestos', 'Evolución y agentes', 'Detalle',
+                                   'Imágenes y sistemas'])
 
     def test_a_project_without_subfolder_has_no_trailing_slash(self):
         expr = self.panel_named('No revisado')['targets'][0]['expr']

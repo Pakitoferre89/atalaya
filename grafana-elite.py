@@ -1058,6 +1058,7 @@ STAGES = {'1': ('Abierta', 'purple'), '2': ('Integrada', 'blue'),
 LAST = f'max(max_over_time({REVIEW} | unwrap hora | __error__="" [26h]))'
 # Un proyecto es el repositorio; la parte, la carpeta (vacía si solo tiene una).
 BOT = ''          # usuario del bot de Telegram, para abrirlo desde la tabla
+OWN = ''          # contenedores de tus proyectos; los pone la configuración al instalar
 ACORTAR = []      # trozos que sobran en los nombres; los pone la configuración al instalar
 _SHORT = ''.join(f' | replace "{piece}" ""' for piece in ACORTAR)
 PROJECT = (' | label_format proyecto=`{{ .repo' + _SHORT + ' }}`, parte=`'
@@ -1330,6 +1331,37 @@ def exposed(flawed):
                             'overrides': []}}
 
 
+def beyond_code(own):
+    """Lo que los agentes no tocan: el mismo reparto que el panel 06, para que el 0 no engañe."""
+    serious = 'prioridad=~"critica|alta"'
+    third = 'Paquetes del CT|Programas a mano' + (f'|{own}' if own else '')
+    kinds = [
+        ('Sin corrección publicada', 'corregible="no"', 'gray'),
+        ('Parche del sistema', 'corregible="si",objetivo="Paquetes del CT"', 'green'),
+        ('Imagen propia', f'corregible="si",objetivo=~"{own or "^$"}"', 'orange'),
+        ('Imagen de terceros', f'corregible="si",objetivo!~"{third}"', 'purple'),
+        ('Programas a mano', 'corregible="si",objetivo="Programas a mano"', 'yellow')]
+    targets = [{'datasource': PROM, 'refId': chr(65 + i), 'instant': True, 'range': False,
+                'legendFormat': name, 'expr': f'sum(infra_cve_total{{{extra},{serious}}}) or vector(0)'}
+               for i, (name, extra, _) in enumerate(kinds)]
+    overrides = [{'matcher': {'id': 'byName', 'options': name},
+                  'properties': [{'id': 'color', 'value': {'mode': 'fixed', 'fixedColor': color}}]}
+                 for name, _, color in kinds]
+    return {'type': 'stat', 'title': 'Fuera de tu código', 'datasource': PROM,
+            'description': ('Críticos y altos que no están en tus dependencias, sino en las imágenes y '
+                            'los sistemas. Los agentes arreglan las dependencias; esto lo cierran los '
+                            'parches, el despliegue o la actualización de la imagen. Detalle en el panel 06.'),
+            'links': [{'title': 'Abrir el panel 06 · Seguridad', 'url': '/d/infra-seguridad',
+                       'keepTime': True}],
+            'targets': targets,
+            'options': {'colorMode': 'background', 'graphMode': 'none', 'textMode': 'value_and_name',
+                        'justifyMode': 'center', 'orientation': 'auto', 'wideLayout': False,
+                        'reduceOptions': {'calcs': ['lastNotNull']}},
+            'fieldConfig': {'defaults': {'decimals': 0,
+                                         'color': {'mode': 'fixed', 'fixedColor': 'blue'}},
+                            'overrides': overrides}}
+
+
 def agents_dashboard():
     total = lambda field: f'sum({latest(field)}) or vector(0)'
     flawed = DEPENDENCY + ' | severidad!=""'
@@ -1462,11 +1494,13 @@ def agents_dashboard():
     place(first, 0, 63, 24, 14)
     place(missed, 0, 77, 24, 5)
     place(impact, 0, 82, 24, 8)
-    folded = row('Todas las dependencias pendientes', 90, [place(every_one, 0, 91, 24, 16)])
+    beyond = place(beyond_code(OWN), 0, 91, 24, 5)
+    folded = row('Todas las dependencias pendientes', 96, [place(every_one, 0, 97, 24, 16)])
     panels = (cards + [waiting, header('Proyectos', 9)] + figures + compared
               + [projects, repeated, header('Cambios propuestos', 32)] + stages + [cycle, proposals]
               + [header('Evolución y agentes', 48)] + trends + [health]
-              + [header('Detalle', 62), first, missed, impact, folded])
+              + [header('Detalle', 62), first, missed, impact, header('Imágenes y sistemas', 90),
+                 beyond, folded])
     taller(panels, (('Te esperan  /  ', 8), ('Ciclo de cada', 10), ('Propuestas del', 9),
                     ('Salud de los agentes', 7)))
     for ident, panel in enumerate(every(panels), 1):
@@ -1836,7 +1870,8 @@ def main():
     subprocess.run(['pct', 'exec', str(cfg['monitoring_ct']), '--', 'python3', '-', args.accion,
                     '--dentro'],
                    input=ajustes.localize(Path(__file__).read_text(encoding='utf-8'),
-                                    ACORTAR=cfg['acortar'], BOT=bot_name()),
+                                    ACORTAR=cfg['acortar'], BOT=bot_name(),
+                                    OWN=ajustes.own_pattern(cfg)),
                    text=True, check=True)
 
 

@@ -546,6 +546,12 @@ class Node:
             raise RuntimeError(f'pct {args[0]}: {done.stderr.strip()[-200:]}')
         return done.stdout
 
+    def host(self, *args):
+        done = subprocess.run(list(args), capture_output=True, text=True, timeout=120)
+        if done.returncode:
+            raise RuntimeError(f'{args[0]}: {done.stderr.strip()[-200:]}')
+        return done.stdout
+
     def snapshot(self, ct, name):
         self.pct('snapshot', str(ct), name)
 
