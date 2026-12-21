@@ -142,6 +142,12 @@ El número que sale tras `"id":` es tu ID. Si no sale nada, envía otro mensaje 
 
 Marca **Avisos por Telegram** y pega el token y el ID cuando los pida.
 
+**Que tus propios fallos no avisen.** Si te equivocas de contraseña desde casa, saltaría «Contraseñas
+probadas» con tu propia IP pública. Añádela en `/etc/atalaya/config.json`, por ejemplo
+`"ips_propias": ["203.0.113.7"]`, y ejecuta de nuevo la instalación de Telegram con la opción de
+actualizar. Si tu operador te cambia la IP, actualiza la lista. Se sigue registrando en los paneles;
+solo se deja de avisar.
+
 ## 5. Cloudflare (opcional)
 
 Necesitas un dominio que ya pase por Cloudflare. Los bloqueos que verás son los que hagan tus

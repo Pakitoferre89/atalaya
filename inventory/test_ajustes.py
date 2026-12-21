@@ -68,7 +68,7 @@ class Loading(unittest.TestCase):
         self.assertEqual((cfg['monitoring_ct'], cfg['monitoring_ip']), (110, ''))
         for key in ('apps', 'despliegues'):
             self.assertEqual(cfg[key], {})
-        for key in ('no_parchear', 'acortar', 'piezas'):
+        for key in ('no_parchear', 'acortar', 'piezas', 'ips_propias'):
             self.assertEqual(cfg[key], [])
 
     def test_what_is_saved_comes_back_over_the_defaults(self):

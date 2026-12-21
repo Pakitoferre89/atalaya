@@ -17,6 +17,7 @@ DEFAULTS = dict(
     apps={},                      # aplicación conocida -> CT: {"adguard": 100}
     despliegues={},               # proyectos propios con docker compose
     no_parchear=[],               # CT que nunca se parchean solos
+    ips_propias=[],               # tus IP públicas: sus accesos fallidos no avisan
     apps_recursos={'vaultwarden': {                # más máquina solo mientras se actualiza
         'actualizar': {'cores': 4, 'memory': 8192, 'swap': 2048},
         'normal': {'cores': 2, 'memory': 2048, 'swap': 1024}}},

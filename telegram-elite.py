@@ -35,6 +35,7 @@ GRAFANA = ''      # se rellena al copiar el script al CT
 QUIET_CYCLES = 3
 COOLDOWN = 4 * 3600          # un suceso no se repite antes
 MONITORING = ''   # IP de Monitoring: sus propias comprobaciones no son un ataque
+OWN = ()          # tus IP públicas (ips_propias): entrar tú mal no es un ataque
 ATTACK = 50                  # bloqueos de un dominio en 10 minutos
 ATTACK_COOLDOWN = 24 * 3600  # Cloudflare ya lo para: basta una vez al día
 SECRETS = r'(?i).*(\.env|\.git|\.aws|\.ssh|wp-login|wp-admin|xmlrpc|phpmyadmin|\.sql|backup).*'
@@ -160,6 +161,11 @@ INCIDENTS = {  # lo que ya detecta el colector de seguridad (guard.py)
 }
 
 
+def mine():
+    """Filtro de Loki que deja fuera tus propias IP."""
+    return ' | ip!~`' + '|'.join(re.escape(ip) for ip in OWN) + '`' if OWN else ''
+
+
 def event(key, subject, state, level, title, advice, board, now, detail=''):
     web = subject if re.fullmatch(r'[\w-]+(\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}', subject) else ''
     return key, problem('Suceso', subject, detail, state, now, level, title, advice, board, web)
@@ -174,7 +180,7 @@ def events(ask, now, live=()):
     for labels, _ in ask('sum by(tipo,web,ip,cantidad)(count_over_time({job="infra_incident"} '
                          '| json | estado="Nueva" [5m]))'):
         rule = INCIDENTS.get(labels.get('tipo'))
-        if not rule or labels.get('ip') == MONITORING:
+        if not rule or labels.get('ip') == MONITORING or labels.get('ip') in OWN:
             continue
         title, state, board, advice = rule
         subject = labels.get('ip') or labels.get('web', '-')
@@ -190,7 +196,7 @@ def events(ask, now, live=()):
                            'infra-cloudflare', now))
     for labels, _ in ask('sum by(web,ip,ruta,estado)(count_over_time({job="npm"} | json web="web",'
                          'ip="ip",ruta="ruta",estado="estado" | ruta=~`' + SECRETS + '` '
-                         f'| estado=~"2.." | ip!="{MONITORING}" [5m]))'):
+                         f'| estado=~"2.." | ip!="{MONITORING}"{mine()} [5m]))'):
         web = labels.get('web', '-')
         found.append(event(f"Secreto|{web}|{labels.get('ruta')}", web,
                            f"Respuesta {labels.get('estado')} a {labels.get('ip', '-')}", CRITICAL,
@@ -516,7 +522,8 @@ def node(action):
         if not cfg['monitoring_ip']:
             raise SystemExit('Falta la IP de Monitoring en la configuración de atalaya.')
         source = ajustes.localize(source, GRAFANA=ajustes.grafana(cfg),
-                                  MONITORING=cfg['monitoring_ip'])
+                                  MONITORING=cfg['monitoring_ip'],
+                                  OWN=tuple(cfg.get('ips_propias', ())))
     if action == 'instalar':
         copy(SCRIPT, source)
         if remote('comprobar'):

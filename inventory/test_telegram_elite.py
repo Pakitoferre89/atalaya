@@ -236,6 +236,26 @@ class Events(unittest.TestCase):
         self.assertEqual(self.run_at(incidents=[({'tipo': 'Accesos denegados', 'ip': '192.168.1.14',
                                                   'web': 'v.es', 'cantidad': '25'}, 1)]), [])
 
+    def test_my_own_public_address_is_not_an_attacker(self):
+        mine = [({'tipo': 'Accesos denegados', 'ip': '203.0.113.7', 'web': 'v.es',
+                  'cantidad': '13'}, 1)]
+        self.assertIn('203.0.113.7', self.run_at(incidents=mine)[0])      # sin declararla, avisa
+        self.bot.sent.clear()
+        avisos.OWN = ('203.0.113.7',)
+        try:
+            self.assertEqual(self.run_at(minute=600, incidents=mine), [])
+        finally:
+            avisos.OWN = ()
+
+    def test_an_answered_secret_to_my_own_address_is_not_announced(self):
+        avisos.OWN = ('203.0.113.7',)
+        try:
+            queries = []
+            avisos.events(lambda query: queries.append(query) or [], NOW)
+        finally:
+            avisos.OWN = ()
+        self.assertTrue(any(r'ip!~`203\.0\.113\.7`' in q for q in queries))
+
     def test_an_attack_and_an_answered_secret(self):
         sent = self.run_at(attacks=[({'web': 'm.es'}, 63)],
                            secrets=[({'web': 's.es', 'ip': '1.1.1.1', 'ruta': '/.env',
