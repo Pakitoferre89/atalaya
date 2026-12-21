@@ -315,6 +315,41 @@ class Exploited(Base):
             self.assertIn(word, text)
         self.assertNotIn('CVE-2', text)
 
+    def test_the_notice_does_not_sound_like_an_attack_on_you(self):
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
+        self.service.new_exploited(NOW)
+        text = self.bot.texts()[0]
+        self.assertNotIn('🚨', text)
+        self.assertNotIn('Se están explotando', text)
+        self.assertIn('No significa que te estén atacando', text)
+
+    def test_a_container_says_when_the_fix_will_reach_you(self):
+        self.put(102, ('libxslt', 'CVE-1', '1.2', 'alta', 'tienda-db-1'))
+        self.service.new_exploited(NOW)
+        text = self.bot.texts()[0]
+        self.assertIn('tienda-db-1', text)
+        self.assertIn('tarjeta con botón', text)
+
+    def test_one_line_lists_every_place_where_the_same_cve_is_present(self):
+        self.put(102, ('libxslt', 'CVE-1', '1.2', 'alta', 'tienda-db-1'),
+                 ('libxslt', 'CVE-1', '1.2', 'alta', 'tienda-backup-1'))
+        self.service.new_exploited(NOW)
+        lines = [l for l in self.bot.texts()[0].splitlines() if 'CVE-1' in l]
+        self.assertEqual(len(lines), 1)
+        self.assertIn('tienda-db-1', lines[0])
+        self.assertIn('tienda-backup-1', lines[0])
+
+    def test_a_machine_that_shows_the_same_cve_later_is_told_too(self):
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
+        self.service.new_exploited(NOW)
+        self.node.files[103] = app.json.dumps([dict(
+            paquete='libxml2', version='1', corregida='2.1', cve='CVE-1', prioridad='alta',
+            fuente='Trivy / Paquetes del CT')])
+        self.node.cts = [(102, 'Tienda'), (103, 'Otra')]
+        self.service.new_exploited(NOW + 6 * 3600)
+        self.assertEqual(len(self.bot.texts()), 2)
+        self.assertIn('Otra', self.bot.texts()[1])
+
     def test_a_cve_without_a_fix_says_so(self):
         self.put(102, ('libxml2', 'CVE-1', '—', 'critica', 'Paquetes del CT'))
         self.service.new_exploited(NOW)

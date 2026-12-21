@@ -652,8 +652,9 @@ class Service:
             self.mark('bd-vieja', 'si', now)
         if kev is None:
             return
-        told = set(self.state.setdefault('kev', []))
-        out = []
+        before = set(self.state.setdefault('kev2', []))    # «CVE|CT»: un equipo nuevo con el mismo CVE avisa
+        told = set(before)
+        found = {}
         for ct, name in self.node.eligible():
             try:
                 text = self.node.read(ct, self.central.FINDINGS)
@@ -662,22 +663,31 @@ class Service:
                 continue
             for row in rows:
                 cve, source = row.get('cve'), str(row.get('fuente', '')).removeprefix('Trivy / ')
-                if cve not in kev or cve in told:
+                if cve not in kev or f'{cve}|{ct}' in before:
                     continue
-                told.add(cve)
+                told.add(f'{cve}|{ct}')
                 if row.get('corregida', '—') == '—':
-                    how = 'sin corrección publicada: te avisaré cuando salga'
+                    how = 'sin corrección publicada todavía; te aviso cuando salga'
                 elif source == self.central.SYSTEM:
                     how = ('usa el botón de parches' if ct in self.central.NEVER_PATCH
                            else 'entra con los parches de las 04:00')
                 else:
-                    how = 'vuelve a desplegar o actualiza la imagen'
-                out.append(f"• {name} · {row.get('paquete')} ({cve}): {how}")
-        if out:
+                    how = 'se arregla con una imagen nueva; te llegará una tarjeta con botón'
+                entry = found.setdefault(cve, dict(package=row.get('paquete'), where=[], how=[]))
+                place = name if source == self.central.SYSTEM else f'{name} · {source}'
+                if place not in entry['where']:
+                    entry['where'].append(place)
+                if how not in entry['how']:
+                    entry['how'].append(how)
+        if found:
+            out = [f"• {cve} · {entry['package']} ({', '.join(entry['where'])}): {'; '.join(entry['how'])}"
+                   for cve, entry in found.items()]
             more = f'\n… y {len(out) - 15} más.' if len(out) > 15 else ''
-            self.say('🚨 <b>Se están explotando</b> (catálogo KEV de CISA)\n'
-                     + html.escape('\n'.join(out[:15])) + more)
-            self.state['kev'] = sorted(told)
+            self.say('🟠 <b>Vulnerabilidad conocida en tus equipos</b>\n'
+                     'Figura en el catálogo KEV de CISA: otros atacantes ya la han usado en el mundo. '
+                     '<b>No significa que te estén atacando</b> ni que estés expuesto; conviene '
+                     'arreglarla pronto.\n' + html.escape('\n'.join(out[:15])) + more)
+            self.state['kev2'] = sorted(told)
             self.save()
 
     def new_images(self, now):
