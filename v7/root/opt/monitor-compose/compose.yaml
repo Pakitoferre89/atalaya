@@ -19,7 +19,7 @@ services:
       - ./runtime/tls:/etc/infra:ro
   grafana:
     <<: *common
-    image: grafana/grafana:12.4.3
+    image: grafana/grafana:13.4.0
     environment:
       GF_SERVER_ROOT_URL: https://${BIND_IP}/
       GF_SECURITY_COOKIE_SECURE: "true"
