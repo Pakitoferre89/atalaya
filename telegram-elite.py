@@ -9,6 +9,7 @@ import calendar
 import datetime as dt
 import getpass
 import html
+import importlib.util
 import io
 import ipaddress
 import json
@@ -43,6 +44,7 @@ QUIET_CYCLES = 3
 COOLDOWN = 4 * 3600          # un suceso no se repite antes
 MONITORING = ''   # IP de Monitoring: sus propias comprobaciones no son un ataque
 OWN = ()          # tus IP públicas (ips_propias): entrar tú mal no es un ataque
+COUNTRIES = {}  # código y nombre de cada país; se rellena al copiar el script al CT
 IP_EVERY = 600               # cada cuánto se pregunta la IP pública
 ATTACK = 50                  # bloqueos de un dominio en 10 minutos
 ATTACK_COOLDOWN = 24 * 3600  # Cloudflare ya lo para: basta una vez al día
@@ -226,6 +228,45 @@ def event(key, subject, state, level, title, advice, board, now, detail=''):
     return key, problem('Suceso', subject, detail, state, now, level, title, advice, board, web)
 
 
+def origins(ask, webs):
+    """Desde qué IP llegan los bloqueos de cada web. Si no se sabe, el aviso sale igual."""
+    webs = [web for web in webs if re.fullmatch(r'[\w.-]+', web)]
+    if not webs:
+        return {}
+    try:
+        rows = ask('topk by(web)(4, sum by(web,ip,pais)(count_over_time({job="infra_waf"} '
+                   '| json web="web",ip="ip",pais="pais" | web=~`' + '|'.join(map(re.escape, webs)) + '` [10m])))')
+    except Exception as exc:
+        print('IP del ataque:', type(exc).__name__, file=sys.stderr)
+        return {}
+    found = {}
+    for labels, value in sorted(rows, key=lambda row: -row[1]):
+        ip, code = labels.get('ip'), labels.get('pais', '')
+        if ip:
+            place = 'es tu IP' if ip in OWN else COUNTRIES.get(code, code)
+            found.setdefault(labels.get('web'), []).append([ip, place, round(value)])
+    return found
+
+
+def origin_lines(item):
+    """(IP, lo demás) de las tres que más; con una sola no hace falta repetir la cuenta."""
+    who = item.get('who') or []
+    return [(ip, ' · '.join(filter(None, [place, '' if len(who) == 1 else f'{count} bloqueos'])))
+            for ip, place, count in who[:3]]
+
+
+def origin_text(item):
+    # Como código: Telegram la copia al tocarla.
+    return [f'<code>{html.escape(ip)}</code>' + (' · ' + html.escape(rest) if rest else '')
+            for ip, rest in origin_lines(item)]
+
+
+def first_origin(item):
+    """La que más, para cuando la tarjeta lleva varios avisos."""
+    who = item.get('who') or []
+    return [(who[0][0], ' y otras' if len(who) > 1 else '')] if who else []
+
+
 def events(ask, now, live=()):
     """Cada consulta a Loki devuelve filas (etiquetas, valor).
 
@@ -241,14 +282,16 @@ def events(ask, now, live=()):
         subject = labels.get('ip') or labels.get('web', '-')
         state = state.format(n=labels.get('cantidad', '?'), web=labels.get('web', '-'))
         found.append(event(f'{title}|{subject}', subject, state, WARNING, title, advice, board, now))
-    for labels, value in ask('sum by(web)(count_over_time({job="infra_waf"} | json web="web" '
-                             f'[10m])) >= {ATTACK}'):
-        web = labels.get('web', '-')
-        if live and web not in live:
-            continue
-        found.append(event('Ataque|' + web, web, f'{round(value)} bloqueos en 10 min', WARNING,
-                           'Ataque en Cloudflare', 'Cloudflare lo está parando; mirar quién es.',
-                           'infra-cloudflare', now))
+    attacks = [(labels.get('web', '-'), round(value)) for labels, value in
+               ask('sum by(web)(count_over_time({job="infra_waf"} | json web="web" '
+                   f'[10m])) >= {ATTACK}') if not live or labels.get('web', '-') in live]
+    who = origins(ask, [web for web, _ in attacks]) if attacks else {}
+    for web, total in attacks:
+        key, item = event('Ataque|' + web, web, f'{total} bloqueos en 10 min', WARNING, 'Ataque en Cloudflare',
+                          'Cloudflare ya lo está parando.' if web in who else
+                          'Cloudflare lo está parando; mirar quién es.', 'infra-cloudflare', now)
+        item.update(who=who.get(web, []), total=total)
+        found.append((key, item))
     for labels, _ in ask('sum by(web,ip,ruta,estado)(count_over_time({job="npm"} | json web="web",'
                          'ip="ip",ruta="ruta",estado="estado" | ruta=~`' + SECRETS + '` '
                          f'| estado=~"2.." | ip!="{MONITORING}"{mine()} [5m]))'):
@@ -338,11 +381,13 @@ def card(items, now, resolved=False):
     if len(items) > 1:
         for item in items:
             detail = item['detail'] or ('' if resolved else item['state'])
-            rows.append(html.escape(f"• {item['title']}: {detail}".rstrip(': ')))
+            rows.append(html.escape(f"• {item['title']}: {detail}".rstrip(': '))
+                        + ''.join(f' · <code>{html.escape(ip)}</code>{more}' for ip, more in first_origin(item)))
     elif not resolved:
         field('Estado', worst['state'])
         if worst['detail']:
             field('Ruta' if worst['web'] else 'Elemento', worst['detail'])
+        rows += ['<b>IP:</b> ' + line for line in origin_text(worst)]
     if resolved:
         field('Duración', span(max(i['gone'] for i in items) - started))
     else:
@@ -362,10 +407,19 @@ def card(items, now, resolved=False):
     elif worst['kind'] not in ('Parche', 'Suceso'):
         metrics = [('Desde', clock(started), None), ('Hace', span(now - started), tone)]
     if len(items) > 1:
-        lines = [(tone, i['title'], i['detail'] or i['state']) for i in items[:5]]
+        lines = [(tone, i['title'], (i['detail'] or i['state'])
+                  + ''.join(f' · {ip}{more}' for ip, more in first_origin(i)))
+                 for i in items[:5]]
     else:
         detail = ('Ruta: ' if worst['web'] and worst['detail'] else '') + worst['detail']
+        named = origin_lines(worst)
+        if len(named) == 1:
+            detail = ' · '.join(filter(None, named[0]))
+        elif named:
+            rest = worst['total'] - sum(count for *_, count in worst['who'][:3])
+            detail = f'{rest} de ellos, desde otras IP' if rest > 0 else f'Desde {len(named)} IP'
         lines = [(tone, 'Vuelve a funcionar' if resolved else worst['state'], detail)]
+        lines += [(tone, ip, rest) for ip, rest in named] if len(named) > 1 else []
     if advice:
         lines.append((None, 'Siguiente paso', ' '.join(advice)))
     art = dict(tone=tone, title=f'{level.capitalize()} · {title}', subtitle=worst['subject'],
@@ -520,7 +574,7 @@ def caption(text):
     if not quote:
         return text
     keep = [line for line in quote[1].split('\n')
-            if line.startswith('<b>Ruta:') or re.search(r'\d+\.\d+\.\d+\.\d+', line)]
+            if line.startswith('<b>Ruta:') or '<code>' in line or re.search(r'\d+\.\d+\.\d+\.\d+', line)]
     parts = [text[:quote.start()].strip(), '\n'.join(keep), text[quote.end():].strip()]
     return '\n'.join(part for part in parts if part)
 
@@ -712,6 +766,14 @@ def ask_telegram():
     return token, chat
 
 
+def countries():
+    """Los nombres de país, los mismos que usan los paneles."""
+    spec = importlib.util.spec_from_file_location('paneles', Path(__file__).with_name('grafana-elite.py'))
+    panels = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(panels)
+    return panels.COUNTRIES
+
+
 def node(action):
     global CT
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -727,7 +789,7 @@ def node(action):
         if not cfg['monitoring_ip']:
             raise SystemExit('Falta la IP de Monitoring en la configuración de atalaya.')
         source = ajustes.localize(source, GRAFANA=ajustes.grafana(cfg),
-                                  MONITORING=cfg['monitoring_ip'],
+                                  MONITORING=cfg['monitoring_ip'], COUNTRIES=countries(),
                                   OWN=tuple(cfg.get('ips_propias', ())), MODE=mode)
     if action == 'instalar':
         copy(SCRIPT, source)

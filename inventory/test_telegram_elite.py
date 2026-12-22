@@ -8,9 +8,11 @@ import urllib.error
 import urllib.parse
 import sys
 from pathlib import Path
+from unittest import mock
 
 root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root))
+import ajustes
 spec = importlib.util.spec_from_file_location('avisos', root / 'telegram-elite.py')
 avisos = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(avisos)
@@ -178,7 +180,7 @@ class Lifecycle(Base):
 
 
 def reader(incidents=(), attacks=(), secrets=(), guard=1, broken=False, webs=(), blocks=(),
-           pending=()):
+           pending=(), who=()):
     """Loki y Prometheus simulados: cada consulta contesta según lo que pide."""
     def rows(items):
         return {'result': [{'metric': labels, 'value': [0, str(value)]} for labels, value in items]}
@@ -193,6 +195,10 @@ def reader(incidents=(), attacks=(), secrets=(), guard=1, broken=False, webs=(),
             return rows(incidents)
         if 'infra_guard' in text:
             return rows([({}, guard)] if guard else [])
+        if 'infra_waf' in text and 'web,ip' in text:
+            if who is None:
+                raise OSError('esta consulta falla')
+            return rows(who)
         if 'infra_waf' in text:
             return rows(blocks if '[24h]' in text else attacks)
         if 'job="npm"' in text:
@@ -284,6 +290,52 @@ class Events(unittest.TestCase):
         self.assertIn('63 bloqueos en 10 min', text)
         self.assertIn('🔴 <b>CRÍTICO · Secretos respondidos</b>', text)
         self.assertIn('/.env', text)
+
+    def attack(self, who, value=66, **more):
+        names = {'US': 'Estados Unidos', 'NL': 'Países Bajos'}
+        with mock.patch.object(avisos, 'COUNTRIES', names):
+            self.run_at(attacks=[({'web': 'm.es'}, value)],
+                        who=who and [({'web': 'm.es', 'ip': ip, 'pais': country}, n) for ip, country, n in who], **more)
+        return self.bot.sent[0]
+
+    def test_an_attack_says_which_address_it_comes_from(self):
+        sent = self.attack([('198.51.100.7', 'US', 66)])
+        self.assertIn('<b>IP:</b> <code>198.51.100.7</code> · Estados Unidos', sent['text'])
+        self.assertIn(('warn', '66 bloqueos en 10 min', '198.51.100.7 · Estados Unidos'), sent['art']['rows'])
+        self.assertNotIn('mirar quién es', sent['text'])
+        self.assertIn('<code>198.51.100.7</code>', avisos.caption(sent['text']))     # el pie de la imagen: para copiarla
+
+    def test_an_attack_from_several_addresses_names_the_worst_ones(self):
+        sent = self.attack([('198.51.100.1', 'NL', 9), ('198.51.100.2', 'US', 40), ('198.51.100.3', 'XX', 8),
+                            ('198.51.100.4', 'US', 5)])
+        lines = [row[1:] for row in sent['art']['rows']]
+        self.assertEqual(lines[:4], [('66 bloqueos en 10 min', '9 de ellos, desde otras IP'),
+                                     ('198.51.100.2', 'Estados Unidos · 40 bloqueos'),
+                                     ('198.51.100.1', 'Países Bajos · 9 bloqueos'),
+                                     ('198.51.100.3', 'XX · 8 bloqueos')])
+        self.assertIn('<code>198.51.100.2</code> · Estados Unidos · 40 bloqueos', sent['text'])
+
+    def test_a_long_address_also_reaches_the_caption(self):
+        self.assertIn('<code>2001:db8::7</code>', avisos.caption(self.attack([('2001:db8::7', 'NL', 66)])['text']))
+
+    def test_if_the_blocked_address_is_mine_it_says_so(self):
+        with mock.patch.object(avisos, 'OWN', ('203.0.113.7',)):
+            self.assertIn('<code>203.0.113.7</code> · es tu IP', self.attack([('203.0.113.7', 'US', 66)])['text'])
+
+    def test_without_the_address_the_attack_is_still_announced(self):
+        self.assertIn('66 bloqueos en 10 min', self.attack(None)['text'])
+
+    def test_an_attack_together_with_a_secret_keeps_the_address(self):
+        sent = self.attack([('198.51.100.7', 'US', 66)],
+                           secrets=[({'web': 'm.es', 'ip': '1.1.1.1', 'ruta': '/.env', 'estado': '200'}, 1)])
+        self.assertIn('• Ataque en Cloudflare: 66 bloqueos en 10 min · <code>198.51.100.7</code>', avisos.caption(sent['text']))
+        self.assertIn(('bad', 'Ataque en Cloudflare', '66 bloqueos en 10 min · 198.51.100.7'), sent['art']['rows'])
+        self.assertNotIn('hacer nada', sent['text'])             # el otro aviso sí pide algo
+
+    def test_the_countries_reach_the_copy_inside_monitoring(self):
+        source = (root / 'telegram-elite.py').read_text(encoding='utf-8')
+        self.assertIn('Estados Unidos', avisos.countries()['US'])
+        self.assertIn("'US': 'Estados Unidos'", ajustes.localize(source, COUNTRIES=avisos.countries()))
 
     def test_an_attack_on_a_web_that_is_not_live_is_not_announced(self):
         attacks = [({'web': 'viva.es'}, 63), ({'web': 'apagada.es'}, 63),
