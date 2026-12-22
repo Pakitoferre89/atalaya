@@ -707,6 +707,8 @@ def proxy(doc):
 LOKI = {'type': 'loki', 'uid': 'infra-loki'}
 BLOCKS = ('{job="infra_waf"} | json | web=~`${dominio:raw}(:[0-9]+)?` | pais=~`${pais:raw}` '
           '| __error__=""')
+# Los mismos sin elegir dominio ni país: para donde no hay selectores.
+EVERY_BLOCK = BLOCKS.replace('${dominio:raw}', '.*').replace('${pais:raw}', '.*')
 
 
 def loki(expr, legend=None, instant=True):
@@ -1371,13 +1373,18 @@ def beyond_code(own):
                             'overrides': overrides}}
 
 
+def waiting_expr():
+    """Cuántas propuestas y despliegues esperan tu botón."""
+    return (f'(count({last(CYCLE, "abierta", "repo,url")} > 0) or vector(0)) + '
+            f'(count({last(CODE, "sin_desplegar", "repo")} > 0) or vector(0))')
+
+
 def agents_dashboard():
     total = lambda field: f'sum({latest(field)}) or vector(0)'
     flawed = DEPENDENCY + ' | severidad!=""'
     fixable = lambda condition: (f'count({current(flawed + condition, "repo,carpeta,nombre")}) '
                                  'or vector(0)')
-    pending = (f'(count({last(CYCLE, "abierta", "repo,url")} > 0) or vector(0)) + '
-               f'(count({last(CODE, "sin_desplegar", "repo")} > 0) or vector(0))')
+    pending = waiting_expr()
     fixed_by_updating = fixable(' | arreglo="sin salto mayor"')
     cards = [
         figure('Último repaso', f'sum(count_over_time({REVIEW} [26h])) or vector(0)', 'green',
@@ -1797,6 +1804,7 @@ def redesign(doc):
 
 NEW = 'dashboards/cloudflare.json'
 AGENTS = 'dashboards/agentes.json'
+MOBILE = 'dashboards/movil.json'
 
 
 def docker(*args):
@@ -1854,6 +1862,8 @@ def install():
         for name, doc in ((NEW, extra), (AGENTS, agents_dashboard())):
             page = atalaya.panorama(tabbed(styled(doc)), doc['uid'], attention())
             (BASE / name).write_text(json.dumps(page, ensure_ascii=False, indent=2), encoding='utf-8')
+        mobile = atalaya.movil(attention(), f'sum(count_over_time({EVERY_BLOCK} [24h])) or vector(0)', waiting_expr())
+        (BASE / MOBILE).write_text(json.dumps(mobile, ensure_ascii=False, indent=2), encoding='utf-8')
         restart()
     except Exception:
         restore(backup)
@@ -1867,7 +1877,7 @@ def restore(backup):
         saved = backup / Path(name).name
         if saved.exists():
             shutil.copy2(saved, BASE / name)
-    for created in (NEW, AGENTS):               # los que creó la instalación
+    for created in (NEW, AGENTS, MOBILE):       # los que creó la instalación
         if not (backup / Path(created).name).exists():
             (BASE / created).unlink(missing_ok=True)
     for saved in backup.glob('*.json'):

@@ -550,8 +550,15 @@ class Install(Base):
                 with self.assertRaises(SystemExit):     # no se rediseña dos veces
                     elite.install()
                 self.assertTrue((base / 'dashboards/agentes.json').exists())
+                mobile = json.loads((base / 'dashboards/movil.json').read_text(encoding='utf-8'))
+                self.assertEqual(mobile['metadata']['name'], 'infra-movil')
+                asked = [q['spec']['query']['spec']['expr'] for q in
+                         mobile['spec']['elements']['atalaya-movil']['spec']['data']['spec']['queries']]
+                # el móvil no tiene selectores: una variable sin rellenar daría siempre cero
+                self.assertFalse([e for e in asked if '${' in e or '$__' in e])
                 elite.revert()
             self.assertFalse((base / 'dashboards/agentes.json').exists())
+            self.assertFalse((base / 'dashboards/movil.json').exists())
             self.assertFalse((base / 'dashboards/cloudflare.json').exists())
             self.assertEqual((base / 'dashboards/infra-npm.json').read_text(encoding='utf-8'), original)
 

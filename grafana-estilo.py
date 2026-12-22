@@ -106,11 +106,43 @@ def style_series(panel):
                   gradientMode='opacity', showPoints='never', spanNulls=True)
 
 
+def words(mappings):
+    """¿La columna traduce valores a un juego de estados? Esos se ven como etiqueta.
+
+    No las de texto libre (expresiones: la etiqueta lo partiría por las comas) ni las que solo
+    ponen nombre a un valor suelto de una columna de números.
+    """
+    return (all(m.get('type') == 'value' for m in mappings)
+            and sum(len(m.get('options', {})) for m in mappings) > 1)
+
+
+def numeric(mappings):
+    """Estados guardados como número. Los que ya son texto no se convierten: saldrían entre comillas."""
+    return all(key.lstrip('-').isdigit() for m in mappings for key in m.get('options', {}))
+
+
 def style_table(panel):
-    for override in panel.get('fieldConfig', {}).get('overrides', []):
-        for prop in override['properties']:
-            if prop['id'] == 'custom.cellOptions' and prop['value'].get('type') == 'color-background':
-                prop['value'] = {'type': 'color-text'}      # la palabra en color, sin bloque
+    config = panel.setdefault('fieldConfig', {})
+    # Todas las tablas se pueden filtrar por cualquier columna.
+    config.setdefault('defaults', {}).setdefault('custom', {})['filterable'] = True
+    badges = []
+    for override in config.get('overrides', []):
+        override['properties'] = [p for p in override['properties'] if p['id'] != 'custom.filterable']
+        props = {p['id']: p for p in override['properties']}
+        cell = props.get('custom.cellOptions')
+        if not cell or cell['value'].get('type') not in ('color-text', 'color-background', 'pill'):
+            continue
+        # La traducción puede ser de la columna o de la tabla entera (salvo para las que puntúan por umbrales).
+        mappings = (props['mappings']['value'] if 'mappings' in props
+                    else [] if 'thresholds' in props else config['defaults'].get('mappings', []))
+        state = bool(mappings) and words(mappings)
+        cell['value'] = {'type': 'pill' if state else 'color-text'}
+        if state and override['matcher'].get('id') == 'byName' and numeric(mappings):
+            badges.append(override['matcher']['options'])
+    if badges:
+        # La etiqueta de Grafana solo toma color en columnas de texto: un estado numérico saldría en blanco.
+        panel.setdefault('transformations', []).append({'id': 'convertFieldType', 'options': {
+            'fields': {}, 'conversions': [{'targetField': name, 'destinationType': 'string'} for name in badges]}})
 
 
 def styled(doc):

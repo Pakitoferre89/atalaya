@@ -23,7 +23,7 @@
 .at .demo{padding:.35em .9em;border-radius:999px;border:1px dashed var(--warn);color:var(--warn);font-weight:600}
 .at .verdict{margin-left:auto;display:flex;align-items:center;gap:.8em;padding:.45em 1.2em;border-radius:14px;background:color-mix(in srgb,var(--tone) 13%,#0e1631);border:1px solid color-mix(in srgb,var(--tone) 40%,transparent)}
 .at .verdict>i{width:.75em;height:.75em;border-radius:50%;background:var(--tone);box-shadow:0 0 0 .3em color-mix(in srgb,var(--tone) 22%,transparent)}
-.at .verdict b{font-size:1.08em}
+.at .verdict b{font-size:1.08em}.at a.verdict:hover{border-color:var(--tone);filter:brightness(1.2)}
 
 .at.bento{display:grid;grid-template-columns:1.75fr 1.15fr 1.1fr 1.05fr 1fr 1.2fr;gap:8px;font-size:clamp(11px,min(.83cqw,8.2cqh),19px)}
 .at .kpi{display:flex;flex-direction:column;padding:.85em 1.1em;min-width:0;overflow:hidden;transition:border-color .15s,transform .15s}
@@ -129,4 +129,20 @@
 .at .eje{display:flex;justify-content:space-between;color:var(--soft);font-size:.8em}
 .at .leyenda{display:flex;flex-wrap:wrap;gap:.3em 1.2em;font-size:.85em;color:var(--soft)}.at .leyenda li{display:flex;align-items:center;gap:.4em}
 .at .leyenda i{width:.7em;height:.7em;border-radius:2px}.at .leyenda b{color:var(--ink);font-weight:600}
+.at.movil{display:flex;flex-direction:column;gap:10px;overflow:auto;font-size:15px}
+.at.movil>*{flex:none}
+.at.movil .card{padding:.8em .9em}
+.at.movil .aviso{display:flex;align-items:center;gap:.8em;background:color-mix(in srgb,var(--tone) 13%,#0e1631);border-color:color-mix(in srgb,var(--tone) 40%,transparent)}
+.at.movil .aviso .logo{width:2.8em;height:2.8em;flex:none}.at.movil .aviso b{display:block;font-size:1.15em}.at.movil .aviso span,.at.movil .dato span{display:block;color:var(--soft);font-size:.82em}
+.at.movil .datos{display:grid;grid-template-columns:1fr 1fr;gap:8px}.at.movil .datos.tres{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:.5em}
+.at.movil .dato b{display:block;font-size:1.5em;font-weight:600;letter-spacing:-.02em;overflow-wrap:anywhere}
+.at.movil .dato.bad b{color:var(--bad)}.at.movil .dato.warn b{color:var(--warn)}
+.at.movil .datos.tres .dato b{font-size:1.15em}
+.at.movil header a{margin-left:auto;color:var(--accent);padding:.2em 0 .2em .8em}
+.at.movil li{border-top:1px solid var(--line)}.at.movil li:first-child{border-top:0}
+.at.movil li a{display:flex;gap:.7em;padding:.6em 0;min-height:44px;align-items:center}
+.at.movil li i{width:.6em;height:.6em;border-radius:50%;background:var(--tone);flex:none}
+.at.movil li div{min-width:0}.at.movil li b{display:block;font-weight:500;overflow-wrap:anywhere}.at.movil li span{display:block;color:var(--soft);font-size:.85em}
+.at.movil p{color:var(--soft);padding-top:.5em}.at.movil .espera{color:var(--warn)}
+.at.movil .escritorio{text-align:center;color:var(--accent);padding:1em}
 .at .list li>a{min-width:0;flex:1}.at .list li>a:hover b{color:var(--accent)}.at .bloque .list li>div{flex:1}

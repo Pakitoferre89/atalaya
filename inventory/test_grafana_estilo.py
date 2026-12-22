@@ -180,12 +180,75 @@ class Style(unittest.TestCase):
                         if prop['id'] == 'custom.cellOptions':
                             yield prop['value']
 
-    def test_bars_are_flat_and_states_are_coloured_words_not_blocks(self):
+    def test_bars_are_flat_and_no_cell_is_painted_whole(self):
         cells = list(self.cells())
         self.assertFalse([c for c in cells if c.get('mode') == 'gradient'])
-        self.assertIn({'type': 'color-text'}, cells)
-        # «pill» salía sin color en Grafana 13.4 y la celda pintada entera pesa demasiado.
-        self.assertFalse([c for c in cells if c['type'] in ('pill', 'color-background')])
+        self.assertFalse([c for c in cells if c['type'] == 'color-background'])
+
+    def table(self, *overrides):
+        doc = {'uid': 'x', 'panels': [{'type': 'table', 'title': 't', 'fieldConfig': {
+            'defaults': {}, 'overrides': [
+                {'matcher': {'id': 'byName', 'options': name},
+                 'properties': [{'id': k, 'value': v} for k, v in props.items()]}
+                for name, props in overrides]}}]}
+        return elite.styled(doc)['panels'][0]['fieldConfig']
+
+    def test_state_words_become_badges_and_numbers_do_not(self):
+        words = [{'type': 'value', 'options': {'0': {'text': 'Vigilar'}, '3': {'text': 'Urgente'}}}]
+        zero = [{'type': 'value', 'options': {'0': {'text': 'sin cambios'}}}]
+        free = [{'type': 'regex', 'options': {'pattern': '^a', 'result': {'text': '$0'}}},
+                {'type': 'regex', 'options': {'pattern': '^b', 'result': {'text': '$0'}}}]
+        config = self.table(
+            ('Estado', {'custom.cellOptions': {'type': 'color-text'}, 'mappings': words}),
+            ('Resueltos', {'custom.cellOptions': {'type': 'color-text'}, 'mappings': zero}),
+            ('Resultado', {'custom.cellOptions': {'type': 'color-text'}, 'mappings': free}),
+            ('Altos', {'custom.cellOptions': {'type': 'color-text'}}))
+        kinds = [next(p['value']['type'] for p in o['properties'] if p['id'] == 'custom.cellOptions')
+                 for o in config['overrides']]
+        self.assertEqual(kinds, ['pill', 'color-text', 'color-text', 'color-text'])
+
+    def test_numeric_states_are_read_as_text_so_the_badge_takes_its_colour(self):
+        words = [{'type': 'value', 'options': {'0': {'text': 'No'}, '1': {'text': 'Sí'}}}]
+        cell = ('Estado', {'custom.cellOptions': {'type': 'color-text'}, 'mappings': words})
+        doc = {'uid': 'x', 'panels': [{'type': 'table', 'title': 't', 'fieldConfig': {'defaults': {}, 'overrides': [
+            {'matcher': {'id': 'byName', 'options': cell[0]},
+             'properties': [{'id': k, 'value': v} for k, v in cell[1].items()]}]}}]}
+        steps = elite.styled(doc)['panels'][0]['transformations']
+        self.assertEqual(steps[-1]['id'], 'convertFieldType')
+        self.assertEqual(steps[-1]['options']['conversions'],
+                         [{'targetField': 'Estado', 'destinationType': 'string'}])
+
+    def styled_table(self, defaults, *overrides):
+        doc = {'uid': 'x', 'panels': [{'type': 'table', 'title': 't', 'fieldConfig': {'defaults': defaults, 'overrides': [
+            {'matcher': {'id': 'byName', 'options': name},
+             'properties': [{'id': k, 'value': v} for k, v in props.items()]} for name, props in overrides]}}]}
+        return elite.styled(doc)['panels'][0]
+
+    def test_text_states_are_not_converted_because_that_wraps_them_in_quotes(self):
+        words = [{'type': 'value', 'options': {'Sin señal': {'text': 'Sin señal'}, 'En línea': {'text': 'En línea'}}}]
+        panel = self.styled_table({}, ('Estado', {'custom.cellOptions': {'type': 'color-text'}, 'mappings': words}))
+        self.assertFalse(panel.get('transformations'))
+
+    def test_states_translated_for_the_whole_table_are_badges_too(self):
+        words = [{'type': 'value', 'options': {'0': {'text': 'No'}, '1': {'text': 'Sí'}}}]
+        panel = self.styled_table({'mappings': words}, ('Inventariado', {'custom.cellOptions': {'type': 'color-text'}}),
+                                  ('Cuántos', {'custom.cellOptions': {'type': 'color-text'}, 'thresholds': {}}))
+        kinds = [p['value']['type'] for o in panel['fieldConfig']['overrides'] for p in o['properties']
+                 if p['id'] == 'custom.cellOptions']
+        self.assertEqual(kinds, ['pill', 'color-text'])
+        self.assertEqual(panel['transformations'][-1]['options']['conversions'],
+                         [{'targetField': 'Inventariado', 'destinationType': 'string'}])
+
+    def test_every_table_can_be_filtered_by_any_column(self):
+        config = self.table(('Barra', {'custom.filterable': False}))
+        self.assertTrue(config['defaults']['custom']['filterable'])
+        self.assertFalse([p for o in config['overrides'] for p in o['properties']
+                          if p['id'] == 'custom.filterable' and not p['value']])
+        for doc in self.docs.values():
+            for panel in leaves(doc['panels']):
+                if panel['type'] == 'table':
+                    self.assertTrue(panel['fieldConfig']['defaults']['custom']['filterable'],
+                                    panel['title'])
 
     def test_gauges_warn_by_colour_when_they_fill_up(self):
         for title in ('CPU del nodo', 'RAM del nodo', 'RAM reservada'):

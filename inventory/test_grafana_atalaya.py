@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -89,6 +90,28 @@ class Cabecera(unittest.TestCase):
         datos = {'todo': [serie(2, que='Caído', donde='a'), serie(1, que='Disco', donde='b')],
                  'ficha': HOSTS}
         self.assertIn('2 incidencias activas', render('cabecera', datos))
+
+    def aviso(self, *todo):
+        return render('cabecera', {'todo': [serie(2, que=q, donde=d) for q, d in todo], 'ficha': HOSTS})
+
+    def test_una_incidencia_de_un_equipo_lleva_a_su_ficha(self):
+        out = self.aviso(('El equipo no informa', 'prueba'))
+        self.assertIn('<a class="verdict bad" href="/d/infra-servicios?var-equipo=ct-113"', out)
+
+    def test_cada_clase_de_incidencia_lleva_a_su_sitio(self):
+        for que, donde, url in (
+                ('Parches sin aplicar', 'proxy', '/d/infra-seguridad'),
+                ('Nginx no responde', 'NginxSinEstado', '/d/infra-npm'),
+                ('Web o servicio inaccesible', 'fuera.example', '/d/infra-inicio?dtab=Detalle'),
+                ('CPU muy alta', 'desconocido', '/d/infra-inicio?dtab=Detalle')):
+            self.assertIn(f'href="{url}"', self.aviso((que, donde)).split('</nav>')[1], que)
+
+    def test_varias_incidencias_llevan_a_la_lista(self):
+        out = self.aviso(('El equipo no informa', 'prueba'), ('CPU muy alta', 'proxy'))
+        self.assertIn('<a class="verdict bad" href="/d/infra-inicio?dtab=Detalle"', out)
+
+    def test_sin_incidencias_no_hay_nada_que_pulsar(self):
+        self.assertIn('<div class="verdict good"', render('cabecera', {'ficha': HOSTS[:2]}))
 
     def test_sin_datos_no_presume_de_salud(self):
         out = render('cabecera', {})
@@ -212,6 +235,63 @@ class Instalacion(unittest.TestCase):
         exec(atalaya.colector(self.COLECTOR), space)
         with mock.patch.object(space['urllib'].request, 'urlopen', lambda *a, **k: io.BytesIO(b'ip=192.0.2.1"}\n')):
             self.assertEqual(space['ip_publica'](), [])
+
+    INVENTARIO = """import time, re, json, ipaddress, urllib.request
+
+def metrics(reports, now):
+    lines = ['informe ' + node for node in reports]
+    for key in (config/'keys').glob('*.key'):
+        lines.append('registrado ' + key.stem)
+    for key in (config/'keys').glob('*.key'):
+        lines.append('ficha ' + key.stem)
+    return lines
+
+def external():
+    if name == "pve":
+        for r in data["data"]:
+            pass
+    save(root / "api.prom", "\\n".join(lines) + "\\n")
+"""
+
+    def colector(self, temp, guests):
+        """El colector ya parcheado, con agentes ct-108 (vivo), ct-113 (callado) y npm."""
+        root, config = Path(temp), Path(temp) / 'conf'
+        (config / 'keys').mkdir(parents=True)
+        for node in ('ct-108', 'ct-113', 'npm'):
+            (config / 'keys' / (node + '.key')).write_text('x')
+        space = {'root': root, 'config': config, 'save': lambda p, s: p.write_text(s)}
+        exec(atalaya.colector(self.INVENTARIO), space)
+        if guests is not None:
+            space['guardar_invitados'](guests)
+        reports = {'ct-108': (1000, {}), 'ct-113': (100, {}), 'npm': (100, {})}
+        return space['metrics'](reports, 1000)
+
+    def test_un_contenedor_borrado_de_proxmox_deja_de_salir(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = self.colector(temp, [{'id': 'lxc/108'}, {'id': 'node/pve'}])
+        self.assertFalse([line for line in out if 'ct-113' in line], out)
+        for line in ('informe ct-108', 'ficha ct-108', 'registrado npm', 'informe npm'):
+            self.assertIn(line, out)                   # npm no es un contenedor numerado
+
+    def test_un_contenedor_apagado_sigue_saliendo(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = self.colector(temp, [{'id': 'lxc/108'}, {'id': 'lxc/113', 'status': 'stopped'}])
+        self.assertIn('ficha ct-113', out)
+
+    def test_sin_respuesta_de_proxmox_no_se_oculta_nada(self):
+        for guests in (None, [], [{'id': 'node/pve'}]):
+            with tempfile.TemporaryDirectory() as temp:
+                self.assertIn('ficha ct-113', self.colector(temp, guests), guests)
+
+    def test_un_agente_que_sigue_informando_no_se_oculta(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = self.colector(temp, [{'id': 'lxc/999'}])
+        self.assertIn('ficha ct-108', out)
+
+    def test_el_colector_de_verdad_admite_el_parche_una_sola_vez(self):
+        new = atalaya.colector(self.INVENTARIO)
+        self.assertEqual(atalaya.colector(new), new)
+        self.assertIn('guardar_invitados(data["data"])', new)
 
     def test_compose_pone_el_tema_y_quita_los_plugins_sin_firmar(self):
         old = ('    environment:\n      GF_USERS_DEFAULT_LANGUAGE: es-ES\n'
@@ -349,6 +429,69 @@ class Paginas(unittest.TestCase):
     def test_todas_las_paginas_estan_definidas(self):
         self.assertEqual(set(atalaya.PAGINAS), {'infra-servicios', 'infra-pve', 'infra-npm', 'infra-seguridad',
                                                 'infra-cloudflare', 'infra-agentes'})
+
+
+class Movil(unittest.TestCase):
+    DATOS = {
+        'todo': [serie(2, que='El equipo no informa', donde='prueba')], 'ficha': HOSTS,
+        'h_web': [serie(1, web='reservas.example'), serie(0, web='fuera.example')],
+        'h_host': [serie(1), serie(0)], 'h_doc': [serie(estado='running', salud='-')], 'h_gw': [serie(1, nombre='WAN')],
+        'up': [serie(99.5)], 'cve': [serie(12)], 'altos': [serie(300)], 'ip': [serie(ip='198.51.100.7')],
+        'pcpu': [serie(7, nombre='Reservas')], 'pmem': [serie(41, nombre='Reservas')],
+        'up24': [serie(99.9, web='reservas.example')], 'lat': [serie(0.12, web='reservas.example')],
+        'cpur': [serie(9, values=[8, 9])], 'memr': [serie(55, values=[54, 55])], 'net': [serie(125000)],
+        'cf': [serie(321)], 'esperan': [serie(2)]}
+
+    def doc(self):
+        return atalaya.movil('vector(1)')
+
+    def dibujo(self, data):
+        code = self.doc()['spec']['elements']['atalaya-movil']['spec']['vizConfig']['spec']['options']['afterRender']
+        code = code.split('\nconst failed')[0] + '\nprocess.stdout.write(render(JSON.parse(require("fs").readFileSync(0)), h));'
+        done = subprocess.run(['node', '-e', code], input=json.dumps(data), text=True, encoding='utf-8', capture_output=True)
+        if done.returncode:
+            raise AssertionError(done.stderr)
+        return done.stdout
+
+    def test_es_un_panel_propio_de_una_sola_columna(self):
+        doc = self.doc()
+        self.assertEqual(doc['metadata']['name'], 'infra-movil')
+        cells = doc['spec']['layout']['spec']['items']
+        self.assertEqual([(c['spec']['x'], c['spec']['width']) for c in cells], [(0, 24)])
+        refs = {q['spec']['refId'] for q in
+                doc['spec']['elements']['atalaya-movil']['spec']['data']['spec']['queries']}
+        self.assertLessEqual(set(self.DATOS), refs)
+
+    def test_ensena_estado_equipos_webs_y_lo_que_hay_que_atender(self):
+        out = self.dibujo(self.DATOS)
+        for text in ('1 incidencia activa', 'El equipo no informa', 'Reservas', 'Sin señal', 'RAM 41 %',
+                     'reservas.example', '99,90 %', '198.51.100.7', '321', 'Ver versión de escritorio'):
+            self.assertIn(text, out)
+        self.assertIn('href="/d/infra-servicios?var-equipo=ct-113"', out)
+        self.assertIn('href="/d/infra-inicio?escritorio=1"', out)
+
+    def test_sin_datos_no_presume_de_salud(self):
+        out = self.dibujo({})
+        self.assertIn('Sin datos', out)
+        self.assertNotIn('Todo operativo', out)
+
+    def salto(self, ancho, search='', guardado=None, page='infra-inicio'):
+        code = (atalaya.ui('base.js') + "const PAGE = '%s';\n" % page + atalaya.ui('cabecera.js') + """
+const store = new Map(%s), went = [];
+saltoMovil({innerWidth: %d, location: {search: '%s', replace: u => went.push(u)},
+  sessionStorage: {getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v)}});
+process.stdout.write(went.join());""" % (json.dumps([['atalaya-escritorio', '1']] if guardado else []), ancho, search))
+        return subprocess.run(['node', '-e', code], capture_output=True, text=True, encoding='utf-8', check=True).stdout
+
+    def test_desde_un_movil_el_resumen_salta_a_la_vista_movil(self):
+        self.assertEqual(self.salto(390), '/d/infra-movil?kiosk')
+
+    def test_no_salta_en_escritorio_ni_si_se_ha_pedido_quedarse(self):
+        self.assertEqual(self.salto(1400), '')
+        self.assertEqual(self.salto(390, '?escritorio=1'), '')
+        self.assertEqual(self.salto(390, guardado=True), '')
+        self.assertEqual(self.salto(390, '?dtab=Detalle'), '')
+        self.assertEqual(self.salto(390, page='infra-pve'), '')
 
 
 def render_cabecera(after):

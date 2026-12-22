@@ -1,12 +1,7 @@
 function render(D, h) {
   const webs = D.h_web || [], hosts = D.h_host || [], docker = D.h_doc || [], gw = D.h_gw || [];
-  const dockerOk = docker.filter(c => c.l.estado === 'running' && c.l.salud !== 'unhealthy').length;
   const count = list => list.filter(s => s.v === 1).length;
-  const parts = [['Webs', count(webs), webs.length], ['Equipos', count(hosts), hosts.length],
-    ['Contenedores', dockerOk, docker.length], ['Salidas WAN', count(gw), gw.length]];
-  const ok = parts.reduce((a, p) => a + p[1], 0), total = parts.reduce((a, p) => a + p[2], 0);
-  const health = total ? Math.floor(ok * 100 / total) : NaN;
-  const tone = !total ? 'idle' : health === 100 ? 'good' : health >= 90 ? 'warn' : 'bad';
+  const {parts, ok, total, health, tone, sanos: dockerOk} = h.salud(D);
   const color = {good: '#2fd08a', warn: '#f5a524', bad: '#f0555d', idle: '#53628a'}[tone];
   const signed = (x, d) => (x > 0 ? '+' : x < 0 ? '−' : '±') + h.num(Math.abs(x), d);
 

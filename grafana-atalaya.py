@@ -132,14 +132,50 @@ IP = '''def ip_publica(known={}):
 SAVE = 'save(root / "api.prom", "\\n".join(lines) + "\\n")'
 
 
-def colector(source):
-    """El colector publica además infra_ip_publica."""
-    if 'def ip_publica(' in source:
+GUESTS = r'''def guardar_invitados(data):
+    """Los contenedores y máquinas que Proxmox tiene ahora. Una respuesta sin ninguno no vale."""
+    ids = [str(row.get('id', '')) for row in data]
+    ids = [i.split('/', 1)[1] for i in ids if i.startswith(('lxc/', 'qemu/'))]
+    if ids:
+        save(root / "guests.json", json.dumps(ids))
+
+
+def borrados(reports, now):
+    """Agentes de contenedores que Proxmox ya no tiene y que además han dejado de informar."""
+    try:
+        guests = set(json.loads((root / "guests.json").read_text()))
+    except Exception:
+        return set()                          # sin lista de Proxmox no se oculta nada
+    nodes = set(reports) | {key.stem for key in (config / 'keys').glob('*.key')}
+    return {node for node in nodes
+            if re.fullmatch(r'ct-\d+', node) and node[3:] not in guests
+            and now - reports.get(node, (0, {}))[0] > 180}
+
+
+'''
+KEYS = "for key in (config/'keys').glob('*.key'):"
+
+
+def sin_borrados(source):
+    """Un contenedor borrado en Proxmox deja de salir, sin borrar su clave ni sus informes."""
+    head = 'def metrics(reports, now):\n'
+    loop = re.search(r'^( *)for r in data\["data"\]:', source, re.M)
+    if 'def borrados(' in source or head not in source or not loop:
         return source
-    if SAVE not in source or 'def external():' not in source:
-        raise SystemExit('El colector no es el esperado: no se toca nada.')
-    source = source.replace('def external():', IP + 'def external():', 1)
-    return source.replace(SAVE, SAVE.replace('join(lines)', 'join(lines + ip_publica())'), 1)
+    source = source.replace(loop[0], loop[1] + 'guardar_invitados(data["data"])\n' + loop[0], 1)
+    source = source.replace(KEYS, "for key in [k for k in (config/'keys').glob('*.key') if k.stem not in fuera]:")
+    return source.replace(head, GUESTS + head + '    fuera = borrados(reports, now)\n'
+                          '    reports = {node: data for node, data in reports.items() if node not in fuera}\n', 1)
+
+
+def colector(source):
+    """El colector publica además infra_ip_publica y olvida los contenedores borrados."""
+    if 'def ip_publica(' not in source:
+        if SAVE not in source or 'def external():' not in source:
+            raise SystemExit('El colector no es el esperado: no se toca nada.')
+        source = source.replace('def external():', IP + 'def external():', 1)
+        source = source.replace(SAVE, SAVE.replace('join(lines)', 'join(lines + ip_publica())'), 1)
+    return sin_borrados(source)
 
 
 def compose(source):
@@ -355,6 +391,40 @@ def panorama(doc, uid, todo='vector(0) > 0'):
         'title': 'Panorama', 'layout': {'kind': 'GridLayout', 'spec': {'items': cells}}}})
     spec['links'] = []
     return doc
+
+
+# Todo lo que enseña la vista de móvil. Las dos consultas de registros llegan de grafana-elite.py.
+def movil_consultas(bloqueos, esperan):
+    loki = lambda ref, expr: (ref, expr, 'loki', {'queryType': 'instant'})
+    return [
+        now('todo', TODO), now('ficha', 'infra_ficha'),
+        now('h_web', 'min by(web) (probe_success)'), now('h_host', '(time() - infra_ultimo) < bool 180'),
+        now('h_doc', 'infra_docker'), now('h_gw', 'infra_gateway'), now('up', UPTIME % ''),
+        now('cve', CVE % ''), now('altos', 'sum(infra_cve_total{prioridad="alta"})'), now('ip', 'infra_ip_publica'),
+        now('pcpu', 'max by(nombre) (100 * infra_pve_cpu{recurso=~"lxc/.+"})'),
+        now('pmem', 'max by(nombre) (100 * infra_pve_mem{recurso=~"lxc/.+"} / infra_pve_maxmem{recurso=~"lxc/.+"})'),
+        now('up24', '100 * min by(web) (avg_over_time(probe_success[24h]))'),
+        now('lat', 'avg by(web) (probe_duration_seconds)'),
+        over('cpur', NODE_CPU), over('memr', NODE_MEM), now('net', NET % ('in', 'in')),
+        loki('cf', bloqueos), loki('esperan', esperan), logs('log', EVENTS)]
+
+
+def movil(todo='vector(0) > 0', bloqueos='vector(0)', esperan='vector(0)'):
+    """El panel «infra-movil»: una sola columna para verlo desde el teléfono."""
+    queries = [query(q, todo) for q in movil_consultas(bloqueos, esperan)]
+    element = envuelve(960, queries, {'timeFrom': '24h', 'hideTimeOverride': True, 'maxDataPoints': 60},
+                       ui('base.js') + ui('movil.js') + BOOT)
+    return {'apiVersion': 'dashboard.grafana.app/v2', 'kind': 'Dashboard', 'metadata': {'name': 'infra-movil'},
+            'spec': {
+                'title': 'Atalaya · Móvil', 'tags': ['infraestructura'], 'links': [], 'annotations': [],
+                'editable': True, 'preload': False, 'cursorSync': 'Off', 'variables': [],
+                'timeSettings': {'from': 'now-24h', 'to': 'now', 'autoRefresh': '1m',
+                                 'autoRefreshIntervals': ['1m', '5m'], 'hideTimepicker': True,
+                                 'fiscalYearStartMonth': 0, 'timezone': 'browser'},
+                'elements': {'atalaya-movil': element},
+                'layout': {'kind': 'GridLayout', 'spec': {'items': [{'kind': 'GridLayoutItem', 'spec': {
+                    'x': 0, 'y': 0, 'width': 24, 'height': 54,
+                    'element': {'kind': 'ElementReference', 'name': 'atalaya-movil'}}}]}}}}
 
 
 def portada(doc, todo='vector(0) > 0'):

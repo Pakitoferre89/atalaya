@@ -36,6 +36,32 @@ const h = {
       <polygon points="0,30 ${line.join(' ')} 100,30" fill="${color}" opacity=".13"/>
       <polyline points="${line.join(' ')}" fill="none" stroke="${color}" stroke-width="1.600" vector-effect="non-scaling-stroke"/></svg>`;
   },
+  // Dónde se ve una fila de «Qué atender»: la ficha del equipo, o el panel que la explica.
+  destino: (t, hosts) => {
+    const page = {'Parches sin aplicar': '/d/infra-seguridad', 'Nginx no responde': '/d/infra-npm'}[t.l.que];
+    const host = (hosts || []).find(x => x.l.maquina === t.l.donde);
+    return page || (host ? `/d/infra-servicios?var-equipo=${encodeURIComponent(host.l.equipo)}`
+      : '/d/infra-inicio?dtab=Detalle');
+  },
+  // Estado general para la cabecera y el móvil: color, frase y adónde lleva.
+  estado: (todo, hosts) => {
+    const n = todo.length;
+    const [tone, text] = n ? [todo.some(t => t.v === 2) ? 'bad' : 'warn', `${n} incidencia${n > 1 ? 's' : ''} activa${n > 1 ? 's' : ''}`]
+      : hosts.length ? ['good', 'Todo operativo'] : ['idle', 'Sin datos del colector'];
+    return {n, tone, text, url: !n ? '' : n === 1 ? h.destino(todo[0], hosts) : '/d/infra-inicio?dtab=Detalle'};
+  },
+  // Comprobaciones en verde entre webs, equipos, contenedores y salidas a Internet.
+  salud: D => {
+    const webs = D.h_web || [], hosts = D.h_host || [], docker = D.h_doc || [], gw = D.h_gw || [];
+    const count = list => list.filter(s => s.v === 1).length;
+    const sanos = docker.filter(c => c.l.estado === 'running' && c.l.salud !== 'unhealthy').length;
+    const parts = [['Webs', count(webs), webs.length], ['Equipos', count(hosts), hosts.length],
+      ['Contenedores', sanos, docker.length], ['Salidas WAN', count(gw), gw.length]];
+    const ok = parts.reduce((a, p) => a + p[1], 0), total = parts.reduce((a, p) => a + p[2], 0);
+    const health = total ? Math.floor(ok * 100 / total) : NaN;
+    const tone = !total ? 'idle' : health === 100 ? 'good' : health >= 90 ? 'warn' : 'bad';
+    return {parts, ok, total, health, tone, sanos};
+  },
   empty: (title, text) => `<div class="empty">${h.icon('link')}<b>${title}</b><span>${text}</span></div>`,
   // Series de Grafana -> {refId: [{l, v, vs, ts, lines}]}
   read: series => {

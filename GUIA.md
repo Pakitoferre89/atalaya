@@ -87,7 +87,16 @@ En los menús: flechas para moverte, **espacio** para marcar, **Tabulador** para
 
 Cada panel está repartido en **pestañas** (por ejemplo, 01 Resumen tiene «Ahora» y «Detalle»):
 lo que hay que atender está en la primera y el resto a un clic. Los enlaces de arriba saltan de un
-panel a otro, y en las tablas y tarjetas el texto azul o la cifra abren su detalle.
+panel a otro, y en las tablas y tarjetas el texto azul o la cifra abren su detalle. Todas las
+tablas se filtran por cualquier columna (el embudo de la cabecera), y el aviso de incidencias de
+arriba a la derecha se puede pulsar: lleva al equipo afectado o a la lista.
+
+**Desde el móvil**, al abrir el resumen se salta solo a **Atalaya · Móvil**, una vista en una sola
+columna con el estado, lo que hay que atender, equipos, webs, seguridad y agentes. Abajo está
+«Ver versión de escritorio».
+
+Si borras un contenedor en Proxmox, deja de salir en los paneles en cuanto su agente lleva tres
+minutos callado. No se borran su clave ni sus informes.
 
 Los paneles se llenan al conectar tus equipos. Abre la consola:
 
