@@ -18,6 +18,7 @@ DEFAULTS = dict(
     despliegues={},               # proyectos propios con docker compose
     no_parchear=[],               # CT que nunca se parchean solos
     ips_propias=[],               # tus IP públicas: sus accesos fallidos no avisan
+    telegram_modo='auto',         # avisos en texto, grafico o auto
     webs={},                      # dominio -> proyecto de «despliegues» (opcional: si no, se busca)
     ia_diagnostico=True,          # la IA investiga los errores 5xx de las webs publicadas
     ia_arreglo_automatico=True,   # y, si la causa está en el código, abre el PR sin botón

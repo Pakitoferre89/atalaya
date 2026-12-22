@@ -2,6 +2,7 @@
 import base64
 import gzip
 import importlib.util
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,6 +51,14 @@ class Finding(unittest.TestCase):
 
 
 class Listing(unittest.TestCase):
+    def test_what_the_code_and_the_readme_load_is_published(self):
+        listed = publicar.files(ROOT)
+        pictures = re.findall(r'src="(docs/[^"]+)"', (ROOT / 'README.md').read_text(encoding='utf-8'))
+        self.assertIn('docs/portada.png', pictures)
+        for name in ['tarjetas.py', 'grafana-atalaya.py', *pictures,
+                     *('atalaya-ui/' + p.name for p in (ROOT / 'atalaya-ui').iterdir())]:
+            self.assertIn(name, listed)
+
     def test_guides_archives_and_private_files_stay_home(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

@@ -363,16 +363,114 @@ class Events(unittest.TestCase):
             self.assertIn(part, text)
 
 
+def drawer():
+    spec = importlib.util.spec_from_file_location('tarjetas', root / 'tarjetas.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Graphic(Base):
+    def critical(self):
+        return self.cycle([down()])[0]
+
+    def post(self, fail=()):
+        calls = []
+
+        def post(method, body, files=None):
+            calls.append((method, body, files))
+            if method in fail:
+                raise urllib.error.HTTPError('u', 400, 'BAD', {}, None)
+
+        return post, calls
+
+    def test_the_card_carries_what_the_picture_needs(self):
+        art = self.critical()['art']
+        self.assertEqual(art['tone'], 'bad')
+        self.assertIn('academia.ejemplo.es', art['title'] + art['subtitle'])
+        self.assertIn('NPM', json.dumps(art, ensure_ascii=False))
+
+    def test_the_caption_is_brief_and_keeps_what_you_copy(self):
+        text = ('🔴 <b>CRÍTICO · Secretos respondidos</b>\nm.es\n\n<blockquote><b>Estado:</b> '
+                'Respuesta 200 a 203.0.113.7\n<b>Ruta:</b> /.env\n<b>Desde:</b> 22:14</blockquote>'
+                '\n➜ Cambiar las claves.')
+        caption = avisos.caption(text)
+        for part in ('Secretos respondidos', 'm.es', '203.0.113.7', '/.env', 'Cambiar las claves'):
+            self.assertIn(part, caption)
+        self.assertNotIn('Desde', caption)
+        self.assertEqual(caption.count('<b>'), caption.count('</b>'))
+
+    def test_text_mode_never_draws(self):
+        post, calls = self.post()
+        avisos.send(post, '1', self.critical(), render=lambda art: self.fail(), mode='texto')
+        self.assertEqual([c[0] for c in calls], ['sendMessage'])
+
+    def test_graphic_mode_sends_the_picture_with_its_buttons(self):
+        post, calls = self.post()
+        avisos.send(post, '1', self.critical(), render=lambda art: b'PNG', mode='grafico')
+        method, body, files = calls[0]
+        self.assertEqual((method, files['photo']), ('sendPhoto', b'PNG'))
+        self.assertIn('inline_keyboard', body['reply_markup'])
+        self.assertLessEqual(len(body['caption']), 1024)
+
+    def test_automatic_mode_draws_only_the_serious_ones(self):
+        post, calls = self.post()
+        warning = dict(self.critical(), art={'tone': 'warn'})
+        for message in (self.bot.sent[0], warning):
+            avisos.send(post, '1', message, render=lambda art: b'PNG', mode='auto')
+        self.assertEqual([c[0] for c in calls], ['sendPhoto', 'sendMessage'])
+
+    def test_a_broken_picture_falls_back_to_the_full_text(self):
+        def broken(art):
+            raise ImportError('PIL')
+
+        for render, fail in ((broken, ()), (lambda art: b'PNG', ('sendPhoto',))):
+            post, calls = self.post(fail)
+            message = self.bot.sent[0] if self.bot.sent else self.critical()
+            avisos.send(post, '1', message, render=render, mode='grafico')
+            self.assertEqual(calls[-1][0], 'sendMessage')
+            self.assertEqual(calls[-1][1]['text'], message['text'])
+
+    def test_the_upload_is_a_multipart_form(self):
+        kind, data = avisos.multipart({'chat_id': '1', 'reply_markup': {'inline_keyboard': []}},
+                                      {'photo': b'\x89PNG'})
+        self.assertTrue(kind.startswith('multipart/form-data; boundary='))
+        for part in (b'name="chat_id"\r\n\r\n1\r\n', b'{"inline_keyboard": []}',
+                     b'filename="photo.png"', b'\x89PNG'):
+            self.assertIn(part, data)
+
+    def test_the_daily_summary_is_an_infographic(self):
+        card = avisos.summary(
+            lambda expr: [({'web': 'a.es'}, 1), ({'web': 'b.es'}, 0)] if 'probe' in expr else [],
+            lambda expr: [({'web': 'm.es'}, 63)], [], NAMES, [], NOW, hourly=[1, 4, 9])
+        art = card['art']
+        self.assertEqual(art['series'], [1, 4, 9])
+        self.assertEqual(len(art['metrics']), 3)
+        self.assertEqual([row[0] for row in art['bars']], ['b.es', 'a.es'])   # la peor, primero
+        json.dumps(art)
+
+    def test_every_card_can_be_drawn(self):
+        tarjetas = drawer()
+        for message in avisos.examples(NOW):
+            self.assertEqual(tarjetas.card(message['art']).width, 1080)
+        short = tarjetas.card({'title': 't'})
+        long = tarjetas.card({'title': 't', 'bars': [('a.es', 1.0, '100 %', 'good')] * 4})
+        self.assertGreater(long.height, short.height)
+
+
 class Update(unittest.TestCase):
     def test_updating_the_script_asks_for_nothing(self):
         copied = []
         original = avisos.copy
         avisos.copy = lambda path, text: copied.append(path)
+        ran, remote = [], avisos.remote
+        avisos.remote = ran.append
         try:
             self.assertEqual(avisos.node('actualizar'), 0)
         finally:
-            avisos.copy = original
-        self.assertEqual(copied, [avisos.SCRIPT])
+            avisos.copy, avisos.remote = original, remote
+        self.assertEqual(copied, [avisos.SCRIPT, avisos.DRAWER])
+        self.assertEqual(ran, ['graficos'])
 
 
 class Telegram(unittest.TestCase):

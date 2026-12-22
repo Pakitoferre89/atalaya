@@ -18,6 +18,11 @@
   <a href="ADRs">Decisiones</a>
 </p>
 
+<p align="center">
+  <img src="docs/portada.png" alt="Panel principal de Atalaya, con datos inventados" width="100%">
+  <br><sub>Demostración con datos inventados.</sub>
+</p>
+
 ---
 
 **Atalaya** reúne en un solo sitio lo que suele estar repartido: qué corre en tu Proxmox, qué
@@ -43,7 +48,7 @@ Se abre un menú. Después se vuelve a él con `atalaya`.
 | | Pieza | Qué te da |
 |---|---|---|
 | 📊 | **Paneles** (siempre) | resumen, equipos, Proxmox, tráfico web, seguridad, Cloudflare y agentes en Grafana |
-| 🔔 | **Telegram** | avisos de caídas, picos y bloqueos, y un resumen diario |
+| 🔔 | **Telegram** | avisos de caídas, picos y bloqueos, y un resumen diario; lo grave y el resumen llegan como tarjeta gráfica |
 | 🛡️ | **CVE y parches** | analiza cada contenedor e imagen con Trivy, destaca lo que se explota de verdad (CISA KEV, EPSS) y parchea de madrugada |
 | 🚀 | **Botones** | actualiza aplicaciones y despliega tus proyectos, con snapshot y marcha atrás |
 | 🤖 | **Agentes** | revisan tus dependencias, arreglan el código si hace falta y abren la propuesta |
@@ -52,6 +57,11 @@ Se abre un menú. Después se vuelve a él con `atalaya`.
 
 **Cloudflare, OPNsense y Nginx Proxy Manager no son obligatorios.** Sin ellos todo lo demás
 funciona igual; sus paneles quedan sin datos. Se pueden conectar más adelante.
+
+<p align="center">
+  <img src="docs/telegram-resumen.png" alt="Resumen diario en Telegram, con datos inventados" width="360">
+  <br><sub>Resumen diario en Telegram (datos inventados).</sub>
+</p>
 
 ## 🧭 Cómo funciona
 

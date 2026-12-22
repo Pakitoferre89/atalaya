@@ -9,6 +9,7 @@ import calendar
 import datetime as dt
 import getpass
 import html
+import io
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import uuid
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -27,6 +29,10 @@ FOLDER = BASE / 'avisos-elite'
 SCRIPT = FOLDER / 'telegram_elite.py'
 CONFIG = BASE / 'runtime/collector/telegram.json'
 UNITS = Path('/etc/systemd/system')
+DRAWER = FOLDER / 'tarjetas.py'
+LIB = Path('/var/lib/infra/avisos/lib')      # Pillow, fuentes y dibujante, dentro del collector
+PILLOW = '11.2.1'
+MODE = 'auto'     # texto | grafico | auto (imagen solo en lo crítico y en el resumen)
 INSIDE_CONFIG = Path('/etc/infra/telegram.json')
 STATE = Path('/var/lib/infra/avisos/state.json')
 PROMETHEUS = 'http://prometheus:9090/api/v1/'
@@ -212,7 +218,11 @@ def events(ask, now, live=()):
     return dict(found)
 
 
-def summary(prometheus, loki, patches, names, opened, now):
+def stamp(now):
+    return local(now).strftime('%d/%m · %H:%M')
+
+
+def summary(prometheus, loki, patches, names, opened, now, hourly=()):
     """La tarjeta de las 09:00."""
     webs = prometheus('min by(web) (probe_success)')
     down = sorted(labels.get('web', '-') for labels, value in webs if not value)
@@ -233,7 +243,31 @@ def summary(prometheus, loki, patches, names, opened, now):
         '🔧 <b>Parches de ayer y hoy</b>\n'
         + (f"<blockquote>{esc(chr(10).join(patched))}</blockquote>" if patched else 'ninguno'),
         f"🔒 <b>Seguridad pendiente:</b> {esc(', '.join(pending) or 'nada')}"]
-    return {'text': '📋 <b>Resumen diario</b>\n\n' + '\n\n'.join(parts),
+    total = round(sum(v for _, v in blocks))
+    up = sorted(((value, labels.get('web', '-')) for labels, value in
+                 prometheus('avg by(web)(avg_over_time(probe_success[24h]))')))
+    if down:
+        title, tone = f'{len(down)} de {len(webs)} webs caídas', 'bad'
+    elif opened:
+        title, tone = f'Incidencias abiertas: {len(opened)}', 'warn'
+    else:
+        title, tone = 'Todo en orden', 'good'
+    rows = [('good', line[2:], 'Parche de ayer u hoy') for line in patched[:3]]
+    if pending:
+        rows.append(('warn', 'Seguridad pendiente', ', '.join(pending)))
+    art = dict(summary=True, tone=tone, title=title, subtitle='Resumen de las últimas 24 horas',
+               stamp=stamp(now), rows=rows, series=list(hourly),
+               series_label='Bloqueos en Cloudflare por hora', bars_label='Disponibilidad 24 h',
+               metrics=[('Webs en pie', f'{len(webs) - len(down)} / {len(webs)}', 'bad' if down else 'good'),
+                        ('Incidencias', str(len(opened)), 'warn' if opened else 'good'),
+                        ('Bloqueos 24 h', f'{total:,}'.replace(',', '.'), None)],
+               bars=[(web, value, f'{value * 100:.1f} %'.replace('.', ','),
+                      'good' if value >= 0.999 else 'warn' if value >= 0.95 else 'bad')
+                     for value, web in up[:8]])
+    short = '📋 <b>Resumen diario</b>'
+    if down:
+        short += '\nCaídas: ' + esc(', '.join(down))
+    return {'text': '📋 <b>Resumen diario</b>\n\n' + '\n\n'.join(parts), 'caption': short, 'art': art,
             'buttons': [{'text': 'Abrir panel', 'url': f'{GRAFANA}/d/infra-inicio'}]}
 
 
@@ -272,7 +306,22 @@ def card(items, now, resolved=False):
     buttons = [{'text': 'Abrir panel', 'url': f"{GRAFANA}/d/{worst['board']}"}]
     if worst['web']:
         buttons.append({'text': 'Abrir web', 'url': 'https://' + worst['web']})
-    return {'text': text, 'buttons': buttons}
+    tone = 'good' if resolved else 'bad' if level == 'CRÍTICO' else 'warn'
+    metrics = []
+    if resolved:
+        metrics = [('Duración', span(max(i['gone'] for i in items) - started), 'good')]
+    elif worst['kind'] not in ('Parche', 'Suceso'):
+        metrics = [('Desde', clock(started), None), ('Hace', span(now - started), tone)]
+    if len(items) > 1:
+        lines = [(tone, i['title'], i['detail'] or i['state']) for i in items[:5]]
+    else:
+        detail = ('Ruta: ' if worst['web'] and worst['detail'] else '') + (worst['detail'] or worst['title'])
+        lines = [(tone, 'Resuelto' if resolved else worst['state'], detail)]
+    if advice:
+        lines.append((None, 'Siguiente paso', ' '.join(advice)))
+    art = dict(tone=tone, title=f'{level.capitalize()} · {title}', subtitle=worst['subject'],
+               stamp=stamp(now), metrics=metrics, rows=lines)
+    return {'text': text, 'buttons': buttons, 'art': art}
 
 
 # --- Ciclo ----------------------------------------------------------------
@@ -371,8 +420,15 @@ def run(path, get, send_card, now):
         happened = events(loki, now, live)
         today = local(now).strftime('%Y-%m-%d')
         if local(now).hour == 9 and state.get('summary') != today:
+            try:
+                series = get(LOKI + 'query_range?' + urllib.parse.urlencode(
+                    {'query': 'sum(count_over_time({job="infra_waf"}[1h]))', 'start': int(now) - 86400,
+                     'end': int(now), 'step': 3600}))['result']
+                hourly = [float(v) for _, v in series[0]['values']]
+            except Exception:       # sin la curva, el resumen sale igual
+                hourly = []
             extra.append(summary(lambda expr: rows(PROMETHEUS, expr), loki, patches, names,
-                                 state.get('open', {}), now))
+                                 state.get('open', {}), now, hourly))
             state['summary'] = today
     except Exception as exc:
         print('Loki:', type(exc).__name__, getattr(exc, 'code', ''), file=sys.stderr)
@@ -382,20 +438,65 @@ def run(path, get, send_card, now):
 
 # --- Telegram -------------------------------------------------------------
 
+def multipart(fields, files):
+    """Formulario para subir la imagen, sin librerías de fuera."""
+    mark = uuid.uuid4().hex
+    body = b''
+    for name, value in fields.items():
+        value = value if isinstance(value, str) else json.dumps(value)
+        body += f'--{mark}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+    for name, data in files.items():
+        body += (f'--{mark}\r\nContent-Disposition: form-data; name="{name}"; filename="{name}.png"'
+                 '\r\nContent-Type: image/png\r\n\r\n').encode() + data + b'\r\n'
+    return f'multipart/form-data; boundary={mark}', body + f'--{mark}--\r\n'.encode()
+
+
 def bot(token):
-    def post(method, body):
-        request = urllib.request.Request(f'https://api.telegram.org/bot{token}/{method}',
-                                         json.dumps(body).encode(),
-                                         {'Content-Type': 'application/json'})
+    def post(method, body, files=None):
+        kind, data = multipart(body, files) if files else ('application/json', json.dumps(body).encode())
+        request = urllib.request.Request(f'https://api.telegram.org/bot{token}/{method}', data,
+                                         {'Content-Type': kind})
         with urllib.request.urlopen(request, timeout=12) as response:
             return json.load(response)['result']
     return post
 
 
-def send(post, chat, message):
+def caption(text):
+    """Pie breve de la imagen: qué, dónde, qué hacer y lo que se copia (IP y rutas)."""
+    quote = re.search(r'<blockquote>(.*?)</blockquote>', text, re.S)
+    if not quote:
+        return text
+    keep = [line for line in quote[1].split('\n')
+            if line.startswith('<b>Ruta:') or re.search(r'\d+\.\d+\.\d+\.\d+', line)]
+    parts = [text[:quote.start()].strip(), '\n'.join(keep), text[quote.end():].strip()]
+    return '\n'.join(part for part in parts if part)
+
+
+def draw(art):
+    sys.path.insert(0, str(LIB))
+    import tarjetas
+    out = io.BytesIO()
+    tarjetas.card(art).save(out, 'PNG')
+    return out.getvalue()
+
+
+def send(post, chat, message, render=None, mode='texto'):
+    art = message.get('art')
+    buttons = message.get('buttons')
+    if render and art and (mode == 'grafico' or mode == 'auto' and (art.get('tone') == 'bad'
+                                                                    or art.get('summary'))):
+        try:
+            short = message.get('caption') or caption(message['text'])
+            if len(short) > 1024:
+                raise ValueError('pie demasiado largo')
+            picture = dict(chat_id=chat, caption=short, parse_mode='HTML')
+            if buttons:
+                picture['reply_markup'] = {'inline_keyboard': [buttons]}
+            return post('sendPhoto', picture, {'photo': render(art)})
+        except Exception as exc:       # sin imagen, el aviso sale igual en texto
+            print('Tarjeta gráfica:', type(exc).__name__, getattr(exc, 'code', ''), file=sys.stderr)
     body = dict(chat_id=chat, text=message['text'], parse_mode='HTML',
                 disable_web_page_preview=True)
-    buttons = message.get('buttons')
     if not buttons:
         return post('sendMessage', body)
     try:
@@ -455,12 +556,53 @@ def collector(action):
                    input=SCRIPT.read_text(encoding='utf-8'), text=True, cwd=BASE, check=True)
 
 
+def inbox(*args, data=None, quiet=False):
+    """Orden dentro del contenedor collector; devuelve el código de salida."""
+    return subprocess.run(['docker', 'compose', 'exec', '-T', 'collector', *args], input=data,
+                          cwd=BASE, check=False,
+                          stderr=subprocess.DEVNULL if quiet else None).returncode
+
+
+def graphics():
+    """Pillow y la fuente Inter, en la carpeta de datos del collector: su imagen no se toca."""
+    def fonts():
+        listed = subprocess.run(['dpkg', '-L', 'fonts-inter'], capture_output=True, text=True).stdout
+        found = {}
+        for path in listed.split():
+            name = Path(path).name
+            if name.endswith(('.otf', '.ttf', '.ttc')):
+                found[name] = Path(path)
+        return found
+
+    if not fonts():
+        subprocess.run(['apt-get', 'install', '-y', '-qq', 'fonts-inter'], check=True)
+    files = {name: path.read_bytes() for name, path in fonts().items()
+             if name.startswith(('Inter-Regular.', 'Inter-SemiBold.', 'InterVariable.', 'Inter.'))}
+    files['tarjetas.py'] = DRAWER.read_bytes()
+    for name, data in files.items():
+        if inbox('sh', '-c', 'mkdir -p "$1" && cat > "$1/$2"', 'sh', LIB.as_posix(), name, data=data):
+            raise SystemExit('No se pudo copiar ' + name)
+    check = (f"import sys; sys.path.insert(0, '{LIB.as_posix()}'); import PIL; "
+             f"sys.exit(PIL.__version__ != '{PILLOW}')")
+    if inbox('python', '-c', check, quiet=True) and inbox('pip', 'install', '--no-cache-dir', '-q', '--upgrade',
+                                             '--target', LIB.as_posix(), 'Pillow==' + PILLOW):
+        raise SystemExit('No se pudo instalar Pillow')
+    proof = (f"import sys; sys.path.insert(0, '{LIB.as_posix()}'); import tarjetas; "
+             "tarjetas.card({'title': 'prueba'})")
+    if inbox('python', '-c', proof):
+        raise SystemExit('La tarjeta de prueba no se ha podido dibujar')
+    print('Tarjetas gráficas listas.')
+
+
 def inside(action):
     """Acciones que se ejecutan en el CT de Monitoring."""
     if action == 'comprobar':
         for line in conflicts(BASE):
             print(line)
         return 1 if conflicts(BASE) else 0
+    if action == 'graficos':
+        graphics()
+        return 0
     if action == 'activar':
         os.chown(CONFIG, 0, 10001)
         os.chmod(CONFIG, 0o640)
@@ -525,20 +667,30 @@ def node(action):
     CT = str(cfg['monitoring_ct'])
     source = Path(__file__).read_text(encoding='utf-8')
     if action in ('instalar', 'actualizar'):
+        drawer = Path(__file__).with_name('tarjetas.py').read_text(encoding='utf-8')
+        mode = cfg.get('telegram_modo', 'auto')
+        if mode not in ('texto', 'grafico', 'auto'):
+            raise SystemExit('telegram_modo debe ser texto, grafico o auto.')
         if not cfg['monitoring_ip']:
             raise SystemExit('Falta la IP de Monitoring en la configuración de atalaya.')
         source = ajustes.localize(source, GRAFANA=ajustes.grafana(cfg),
                                   MONITORING=cfg['monitoring_ip'],
-                                  OWN=tuple(cfg.get('ips_propias', ())))
+                                  OWN=tuple(cfg.get('ips_propias', ())), MODE=mode)
     if action == 'instalar':
         copy(SCRIPT, source)
         if remote('comprobar'):
             raise SystemExit('Desactiva antes esos envíos para no recibir avisos duplicados.')
         token, chat = ask_telegram()
         copy(CONFIG, json.dumps({'token': token, 'chat': chat}))
-        return remote('activar')
+        copy(DRAWER, drawer)
+        done = remote('activar')
+        remote('graficos')
+        return done
     if action == 'actualizar':
         copy(SCRIPT, source)
+        copy(DRAWER, drawer)
+        if remote('graficos'):
+            print('Sin tarjetas gráficas por ahora: los avisos siguen saliendo en texto.')
         print('Script actualizado; el token no cambia. Se aplica en el próximo minuto.')
         return 0
     return remote('probar' if action == 'probar' else 'quitar')
@@ -547,7 +699,7 @@ def node(action):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('accion', choices=('instalar', 'actualizar', 'probar', 'revertir', 'comprobar',
-                                           'activar', 'quitar', 'ciclo', 'ejemplo'))
+                                           'activar', 'quitar', 'graficos', 'ciclo', 'ejemplo'))
     parser.add_argument('--dentro', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.accion in ('ciclo', 'ejemplo'):
@@ -555,7 +707,7 @@ def main():
         post = bot(config['token'])
 
         def deliver(message):
-            send(post, config['chat'], message)
+            send(post, config['chat'], message, draw, MODE)
 
         if args.accion == 'ciclo':
             run(STATE, fetch, deliver, time.time())

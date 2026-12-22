@@ -19,9 +19,15 @@ from pathlib import Path
 
 BASE = Path('/opt/monitor-compose')
 TAG = 'elite'
+ATALAYA = 'grafana-atalaya.py'  # portada del 01; en el CT viaja como módulo aparte
 ESTILO = 'grafana-estilo.py'    # estilo y pestañas; en el CT llega pegado delante de este
 if 'tabbed' not in globals():
     exec(compile(Path(__file__).with_name(ESTILO).read_text(encoding='utf-8'), ESTILO, 'exec'))
+if 'atalaya' not in globals():
+    import types
+    atalaya = types.ModuleType('atalaya')
+    atalaya.__file__ = str(Path(__file__).with_name(ATALAYA))
+    exec(compile(Path(atalaya.__file__).read_text(encoding='utf-8'), ATALAYA, 'exec'), atalaya.__dict__)
 MENU = [('infra-inicio', 'Resumen'), ('infra-servicios', 'Equipos'), ('infra-pve', 'Proxmox'),
         ('infra-npm', 'NPM'), ('infra-cloudflare', 'Cloudflare'),
         ('infra-seguridad', 'Seguridad'), ('infra-agentes', 'Agentes')]
@@ -1793,9 +1799,22 @@ NEW = 'dashboards/cloudflare.json'
 AGENTS = 'dashboards/agentes.json'
 
 
+def docker(*args):
+    return subprocess.run(['docker', 'compose', *args], cwd=BASE, check=True,
+                          capture_output=True, text=True)
+
+
 def restart():
-    subprocess.run(['docker', 'compose', 'restart', 'grafana'], cwd=BASE, check=True,
-                   capture_output=True, text=True)
+    docker('up', '-d', 'grafana', 'collector')  # aplica cambios de compose.yaml
+    docker('restart', 'grafana', 'collector')
+
+
+def plugin():
+    """El plugin firmado que dibuja la portada, en la versión probada."""
+    have = docker('exec', '-T', 'grafana', 'grafana', 'cli', 'plugins', 'ls').stdout
+    if f'{atalaya.PLUGIN} @ {atalaya.VERSION}' not in have:
+        docker('exec', '-T', 'grafana', 'grafana', 'cli', 'plugins', 'install', atalaya.PLUGIN,
+               atalaya.VERSION)
 
 
 def install():
@@ -1803,24 +1822,38 @@ def install():
     for path in (BASE / 'dashboards').glob('*.json'):
         if not path.is_symlink():
             doc = json.loads(path.read_text(encoding='utf-8'))
-            if doc.get('apiVersion', '').startswith('dashboard.grafana.app'):
+            if (doc.get('apiVersion', '').startswith('dashboard.grafana.app')
+                    and doc.get('metadata', {}).get('name') in LAYOUTS):
                 raise SystemExit('El rediseño ya está instalado. Usa «revertir» antes de reinstalar.')
             if doc.get('uid') in LAYOUTS:
                 if doc['uid'] == 'infra-npm':
                     extra = cloudflare_dashboard(doc)
                 writes[path] = tabbed(styled(redesign(doc)))
+                if doc['uid'] == 'infra-inicio':
+                    writes[path] = atalaya.portada(writes[path], attention())
+                else:
+                    writes[path] = atalaya.panorama(writes[path], doc['uid'], attention())
     missing = set(LAYOUTS) - {d['metadata']['name'] for d in writes.values()}
     if missing or not (BASE / 'dashboards/seguridad.json').is_file():
         raise SystemExit('Faltan paneles (instala antes grafana-seguridad.py). No se modifica nada.')
     backup = Path(tempfile.mkdtemp(prefix='elite-previa-', dir=BASE))
     for path in writes:
         shutil.copy2(path, backup / path.name)
+    platform = {path: change for path, change in (
+        (BASE / 'compose.yaml', atalaya.compose), (BASE / 'app/collector.py', atalaya.colector))
+        if path.is_file()}
+    for path in platform:
+        shutil.copy2(path, backup / path.name)
     try:
+        if BASE / 'compose.yaml' in platform:
+            plugin()
+        for path, change in platform.items():
+            path.write_text(change(path.read_text(encoding='utf-8')), encoding='utf-8')
         for path, doc in writes.items():
             path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding='utf-8')
         for name, doc in ((NEW, extra), (AGENTS, agents_dashboard())):
-            (BASE / name).write_text(json.dumps(tabbed(styled(doc)), ensure_ascii=False, indent=2),
-                                     encoding='utf-8')
+            page = atalaya.panorama(tabbed(styled(doc)), doc['uid'], attention())
+            (BASE / name).write_text(json.dumps(page, ensure_ascii=False, indent=2), encoding='utf-8')
         restart()
     except Exception:
         restore(backup)
@@ -1830,6 +1863,10 @@ def install():
 
 
 def restore(backup):
+    for name in ('compose.yaml', 'app/collector.py'):
+        saved = backup / Path(name).name
+        if saved.exists():
+            shutil.copy2(saved, BASE / name)
     for created in (NEW, AGENTS):               # los que creó la instalación
         if not (backup / Path(created).name).exists():
             (BASE / created).unlink(missing_ok=True)
@@ -1874,8 +1911,14 @@ def bot_name(config=Path('/root/.aprobaciones.json')):
 
 def program():
     """Lo que entra en el CT: el estilo y, detrás, este mismo script."""
-    return '\n'.join(Path(__file__).with_name(name).read_text(encoding='utf-8')
-                     for name in (ESTILO, Path(__file__).name))
+    here = Path(__file__)
+    ui = {file.name: file.read_text(encoding='utf-8') for file in (here.parent / 'atalaya-ui').iterdir()}
+    head = ('import types\n'
+            "atalaya = types.ModuleType('atalaya')\n"
+            f'atalaya.ATALAYA_UI = {ui!r}\n'
+            f"exec(compile({here.with_name(ATALAYA).read_text(encoding='utf-8')!r}, {ATALAYA!r}, 'exec'), atalaya.__dict__)\n")
+    return head + '\n'.join(here.with_name(name).read_text(encoding='utf-8')
+                            for name in (ESTILO, here.name))
 
 
 def main():

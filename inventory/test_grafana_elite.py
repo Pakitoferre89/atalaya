@@ -1032,5 +1032,17 @@ class Proxy(Base):
                          self.titles('infra-npm', top=True))
 
 
+class OtherDashboards(unittest.TestCase):
+    def test_a_v2_dashboard_of_your_own_does_not_block_the_install(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base / 'dashboards').mkdir()
+            (base / 'dashboards/mio.json').write_text(json.dumps(
+                {'apiVersion': 'dashboard.grafana.app/v2', 'metadata': {'name': 'mio'}}), encoding='utf-8')
+            with mock.patch.object(elite, 'BASE', base), self.assertRaises(SystemExit) as stopped:
+                elite.install()
+        self.assertIn('Faltan paneles', str(stopped.exception))
+
+
 if __name__ == '__main__':
     unittest.main()
