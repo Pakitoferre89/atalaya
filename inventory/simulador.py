@@ -447,6 +447,14 @@ class Casa:
                         return ident
         raise AssertionError(f'no hay ningún botón «{label}» en una tarjeta con «{containing}»')
 
+    def write(self, text, user=ME, chat=ME, at=None):
+        """El usuario (u otro) escribe en el chat."""
+        number = 1 + max([u['update_id'] for u in self.updates], default=0)
+        self.updates.append(dict(update_id=number, message=dict(
+            message_id=9000 + number, date=int(at or self.now), text=text,
+            **{'from': dict(id=user)}, chat=dict(id=chat))))
+        return number
+
     # --- hacerse pasar por los módulos ----------------------------------------
     def replace(self, *modules):
         """Los módulos dados creen que «subprocess» y el reloj son los de verdad."""

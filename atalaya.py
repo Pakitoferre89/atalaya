@@ -386,6 +386,7 @@ class Atalaya:
                                '¿Ya está hecho? Si dices que no, se abre ahora.'):
             self.inside(ajustes.load()['monitoring_ct'], 'monitoring')
         self.script('cloudflare-ip.py', 'instalar')
+        self.script('grafana-elite.py', 'repasar')     # los paneles se hicieron antes de tener Cloudflare
 
     def install_cve(self):
         ct = ajustes.load()['monitoring_ct']

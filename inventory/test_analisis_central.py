@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -518,12 +519,58 @@ class Watch(unittest.TestCase):
         self.assertEqual(installed, [111])
         self.assertIn('113', out.getvalue())
 
+    class House(central.Node):
+        """Un nodo con Monitoring, un equipo con agente y otro sin él."""
+
+        def __init__(self, *keys):
+            self.keys = set(keys)
+
+        def run(self, ct, *args, **more):
+            return 'si\n' if ct in self.keys and 'test -s /etc/infra/key' in args[-1] else ''
+
+    def listing(self):
+        return mock.patch.object(central.subprocess, 'check_output', return_value=(
+            f'VMID Status Lock Name\n{central.MONITOR} running vigia\n108 running club\n109 running liga\n'))
+
+    def test_monitoring_gets_its_agent_like_the_rest(self):
+        with self.listing():
+            self.assertEqual(self.House(108).unmanaged(), [(central.MONITOR, 'vigia'), (109, 'liga')])
+            self.assertEqual(self.House(108, 109, central.MONITOR).unmanaged(), [])
+
+    def test_monitoring_is_analysed_once_it_has_an_agent(self):
+        with self.listing():
+            self.assertEqual(self.House(108).watched(), [(108, 'club')])
+            self.assertEqual(self.House(108, central.MONITOR).watched(),
+                             [(108, 'club'), (central.MONITOR, 'vigia')])
+
+    def test_having_an_agent_does_not_change_when_monitoring_is_patched(self):
+        with self.listing():
+            self.assertEqual(self.House(108, central.MONITOR).eligible(), [(108, 'club')])
+
+    def test_the_agent_installer_accepts_monitoring_itself(self):
+        done = []
+        installer = types.SimpleNamespace(
+            npm=lambda i: False, ipv4=lambda i: '192.168.1.5', handle=lambda i, op: done.append(
+                (i, op, installer.compatible(i), installer.M)))
+        installer.compatible = lambda i: i != installer.M
+        with self.listing(), mock.patch.object(central, 'load_installer', return_value=installer):
+            central.Node().install(central.MONITOR)
+        self.assertEqual(done, [(str(central.MONITOR), 'alta', True, str(central.MONITOR))])
+
+    def test_the_policy_lets_monitoring_have_an_agent(self):
+        private(self)
+        node = types.SimpleNamespace(pct=lambda *a: 'rootfs: local-lvm:vm-1-disk-0,size=8G\n',
+                                     host=lambda *a: sitio(a))
+        with mock.patch.dict(central.CFG, parchear_monitoring=False):
+            policy = central.rules(node)
+            self.assertIsNone(policy.decide(central.MONITOR, 'alta', 'noche'))
+            self.assertEqual(policy.decide(central.MONITOR, 'parches', 'noche').code, 'monitoring')
+
     def test_exclusions_accept_comments(self):
         self.assertEqual(central.excluded('# fijos\n104\n105 # viejo\n\n'), {104, 105})
 
     def test_the_real_installer_can_be_reused(self):
-        installer = central.load_installer(
-            Path(__file__).resolve().parent.parent / 'monitoring-71.py')
+        installer = central.load_installer(central.beside(central.AGENT_MENU))
         for name in ('handle', 'compatible', 'ipv4', 'npm', 'exists'):
             self.assertTrue(callable(getattr(installer, name)), name)
 
@@ -1018,6 +1065,24 @@ class Databases(unittest.TestCase):
             central.patch(node, 100)
         self.assertIn('Sin copia de la base', node.saved['estado'])
         self.assertNotIn('upgrade', str(node.calls))
+
+
+class Panels(unittest.TestCase):
+    def test_the_hourly_round_checks_the_panels_and_a_failure_stops_nothing(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch('sys.stderr', io.StringIO()) as said:
+            script = Path(folder) / 'grafana-elite.py'
+            central.refresh_panels(script)                      # sin él no hace nada
+            script.write_text(f"import sys, pathlib; pathlib.Path({str(Path(folder) / 'visto')!r}).write_text(sys.argv[1])")
+            central.refresh_panels(script)
+            self.assertEqual((Path(folder) / 'visto').read_text(), 'repasar')
+            for place in ('analisis-central.py', 'inventory/analisis-central.py'):      # suelto en /root o con todo lo demás
+                (Path(folder) / 'visto').unlink()
+                with mock.patch.object(central, '__file__', str(Path(folder) / place)):
+                    central.refresh_panels()
+                self.assertTrue((Path(folder) / 'visto').exists(), place)
+            script.write_text("raise SystemExit('no se puede')")
+            central.refresh_panels(script)
+        self.assertIn('no se puede', said.getvalue())
 
 
 if __name__ == '__main__':

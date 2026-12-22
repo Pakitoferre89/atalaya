@@ -6,9 +6,10 @@ paquetes y, si tiene Docker, sus imágenes en ejecución. Los resultados vuelven
 a /etc/infra del CT y los envía el agente que ya tiene.
 """
 import argparse
-import base64
+import contextlib
 import datetime
 import gzip
+import importlib.util
 import io
 import ipaddress
 import json
@@ -17,9 +18,9 @@ import shutil
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-import types
 from pathlib import Path
 
 for folder in Path(__file__).resolve().parents[:2]:    # suelto en /root o dentro del repositorio
@@ -36,6 +37,7 @@ except ImportError:        # instalación antigua sin el módulo: se analiza igu
 
 CFG = ajustes.load()
 MONITOR = CFG['monitoring_ct']
+AGENT_MENU = 'v7/root/opt/monitor-compose/nodo.py'       # de aquí salen las altas de agentes
 MARK = 'analisis-central'
 SYSTEM = 'Paquetes del CT'
 SELECTED = ['nginx', 'nodejs', 'npm', 'openssl', 'openssh-server', 'python3', 'docker-ce']
@@ -608,7 +610,7 @@ def night(node, only=None, simulate=False):
             failed.append(ct)
             print(f'    CT {ct}: ERROR: {exc}', file=sys.stderr, flush=True)
             continue
-        if done and ct != MONITOR:
+        if done and (ct != MONITOR or node.has_agent(ct)):
             try:
                 analyze(node, ct)
             except politicas.ERRORS as exc:
@@ -705,20 +707,15 @@ def running(monitor=False):
 
 
 def load_installer(path):
-    """Carga la lógica de alta de monitoring-71.py sin ejecutar su menú."""
-    with open(path, encoding='utf-8') as source:
-        text = source.read()
-    found = re.search(r"action=='agentes':.*?b64decode\('([^']+)'", text, re.S)
-    if not found:
-        raise RuntimeError('No se reconoce el instalador de agentes.')
-    module = types.ModuleType('instalador_agentes')
+    """Las funciones de alta de agentes de nodo.py, sin abrir su menú."""
+    spec = importlib.util.spec_from_file_location('instalador_agentes', path)
+    module = importlib.util.module_from_spec(spec)
     previous = os.umask(0o077)
     os.umask(previous)
     try:
-        code = gzip.decompress(base64.b64decode(found.group(1))).decode()
-        exec(compile(code, 'instalador_agentes', 'exec'), module.__dict__)
+        spec.loader.exec_module(module)
     finally:
-        os.umask(previous)
+        os.umask(previous)      # nodo.py la cambia al cargarse
     return module
 
 
@@ -765,19 +762,23 @@ class Node:
         self.run(ct, 'sh', '-c', 'umask 077; cat > "$1.tmp" && mv "$1.tmp" "$1"', 'sh', path,
                  input=text)
 
+    def has_agent(self, ct):
+        try:
+            return bool(self.run(ct, 'sh', '-c', 'test -s /etc/infra/key && echo si || true').strip())
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:     # uno colgado no para al resto
+            print(f'CT {ct} no contesta: {exc}', file=sys.stderr, flush=True)
+            return False
+
     def eligible(self):
-        found = []
-        for ct, name in running():
-            try:
-                if self.run(ct, 'sh', '-c', 'test -s /etc/infra/key && echo si || true').strip():
-                    found.append((ct, name))
-            except (RuntimeError, subprocess.TimeoutExpired) as exc:     # uno colgado no para al resto
-                print(f'CT {ct} no contesta: {exc}', file=sys.stderr, flush=True)
-        return found
+        """Los que llevan agente. Monitoring no sale aquí aunque lo lleve: va siempre el último."""
+        return [(ct, name) for ct, name in running() if self.has_agent(ct)]
 
     def monitoring(self):
-        """El CT de Monitoring no lleva agente, así que no sale en «eligible»."""
         return [(ct, name) for ct, name in running(monitor=True) if ct == MONITOR]
+
+    def watched(self):
+        """Los que se analizan: todos los que llevan agente, Monitoring incluido."""
+        return self.eligible() + [item for item in self.monitoring() if self.has_agent(item[0])]
 
     def containers(self, ct):
         if not self.run(ct, 'sh', '-c', 'command -v docker || true').strip():
@@ -897,15 +898,25 @@ class Node:
                         '--format', '{{.Names}}').split()
 
     def unmanaged(self):
-        managed = {ct for ct, _ in self.eligible()}
-        return [(ct, name) for ct, name in running() if ct not in managed]
+        managed = {ct for ct, _ in self.watched()}
+        return [(ct, name) for ct, name in running(monitor=True) if ct not in managed]
 
     def install(self, ct):
         """Alta del agente con el instalador que ya se usa, sin preguntas."""
-        installer = load_installer(beside('monitoring-71.py'))
+        installer = load_installer(beside(AGENT_MENU))
         ident = str(ct)
         installer.M = str(MONITOR)
         installer.running = {str(c): n for c, n in running()}
+        if ct == MONITOR:       # el menú no se ofrece a sí mismo; aquí es un equipo más
+            suitable = installer.compatible
+
+            def compatible(i):
+                own, installer.M = installer.M, ''
+                try:
+                    return suitable(i)
+                finally:
+                    installer.M = own
+            installer.compatible = compatible
         if not installer.compatible(ident):
             raise RuntimeError('no es un Debian/Ubuntu con systemd')
         if installer.npm(ident):
@@ -1037,14 +1048,40 @@ class Node:
         with open(f'{os.path.dirname(STATE)}/historial-{ct}.json', 'w', encoding='utf-8') as out:
             json.dump(data, out)
 
-    def pipe(self, ct, source, script, target):
-        """Pasa la salida de un CT a la entrada del CT de Monitoring."""
+    def pipe(self, ct, source, script, target, into=None):
+        """Pasa la salida de un CT a la entrada de otro: el de Monitoring, si no se dice cuál."""
         out = subprocess.Popen(['pct', 'exec', str(ct), '--', *source], stdout=subprocess.PIPE)
-        into = subprocess.run(['pct', 'exec', str(MONITOR), '--', 'sh', '-c', script, 'sh', target],
+        done = subprocess.run(['pct', 'exec', str(into or MONITOR), '--', 'sh', '-c', script, 'sh', target],
                               stdin=out.stdout, timeout=1800)
         out.stdout.close()
-        if out.wait(timeout=60) or into.returncode:
+        if out.wait(timeout=60) or done.returncode:
             raise RuntimeError(f'CT {ct}: no se pudo exportar con {source[0]}.')
+
+    def feed(self, ct, argv, pieces, timeout):
+        """Da «pieces» a la entrada de una orden del CT. Devuelve (código, salida, errores)."""
+        late = threading.Event()
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            with subprocess.Popen(['pct', 'exec', str(ct), '--', *argv], stdin=subprocess.PIPE,
+                                  stdout=out, stderr=err) as done:
+                clock = threading.Timer(timeout, lambda: (late.set(), done.kill()))
+                clock.start()
+                try:
+                    with contextlib.suppress(BrokenPipeError):      # ha terminado antes: lo dice su código
+                        for piece in pieces:
+                            done.stdin.write(piece)
+                    with contextlib.suppress(BrokenPipeError):
+                        done.stdin.close()
+                    done.wait()
+                finally:
+                    clock.cancel()
+                    if done.returncode is None:
+                        done.kill()
+            if late.is_set():
+                raise subprocess.TimeoutExpired(argv[:3], timeout)
+            err.seek(0)                 # de los errores importa el primero; de la salida, el final
+            out.seek(max(0, out.seek(0, 2) - (1 << 20)))
+            return (done.returncode, out.read().decode('utf-8', 'replace'),
+                    err.read(1 << 20).decode('utf-8', 'replace'))
 
     def databases_listing(self, ct):
         return json.loads(self.run(ct, 'python3', '-c', FINDER, '/', timeout=600))
@@ -1167,6 +1204,21 @@ def review(node, cts):
             print(f'    {container}: {size / 1e9:.2f} GB{note}')
 
 
+def refresh_panels(script=None):
+    """Si se ha añadido o quitado Cloudflare o Nginx, los paneles se rehacen; si no, no se toca nada."""
+    here = Path(__file__).resolve().parent
+    script = next((p for p in ([script] if script else [here / 'grafana-elite.py', here.parent / 'grafana-elite.py'])
+                   if p.is_file()), None)
+    if not script:
+        return
+    try:
+        done = subprocess.run([sys.executable, str(script), 'repasar'], capture_output=True, text=True, timeout=300)
+        if done.returncode:
+            print('Paneles sin repasar:', done.stderr.strip()[-300:], file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print('Paneles sin repasar:', type(exc).__name__, file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('accion', choices=('revisar', 'analizar', 'vigilar', 'parchear', 'programar'), default='revisar', nargs='?')
@@ -1187,7 +1239,8 @@ def main():
     if args.accion == 'vigilar':
         recuperacion.recover(node, rules(node))
         enrol(node, excluded(read_local('analisis-excluir.txt')))
-    cts = node.eligible()
+        refresh_panels()
+    cts = node.watched()
     if args.ct:
         missing = set(args.ct) - {ct for ct, _ in cts}
         if missing:

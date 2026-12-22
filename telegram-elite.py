@@ -53,6 +53,11 @@ SECRETS = r'(?i).*(\.env|\.git|\.aws|\.ssh|wp-login|wp-admin|xmlrpc|phpmyadmin|\
 CRITICAL = ('🔴', 'CRÍTICO')
 WARNING = ('🟠', 'ATENCIÓN')
 
+# Lo que prueba el colector cuando no hay OPNsense, de la causa a la consecuencia.
+OUTWARD = {'Router': ('El router no contesta', 'Comprobar que el router está encendido.'),
+           'Internet': ('Sin Internet', 'El router contesta: revisar la línea o llamar al operador.'),
+           'DNS': ('El DNS no responde', 'Hay Internet, pero no se resuelven nombres: revisar tu servidor DNS.')}
+
 # Alerta: (nivel, título, etiqueta con el detalle, estado, siguiente paso)
 RULES = {
     'ServicioInaccesible': (CRITICAL, 'Web caída', 'ruta', 'Sin respuesta',
@@ -111,11 +116,13 @@ def problem(kind, subject, detail, state, since, level, title, advice, board, we
 
 def current(alerts, patches, names, now, gateways=()):
     found = {}
-    for row in gateways:
-        name = row.get('nombre', '-')
-        found['Salida|' + name] = problem('Salida', name, '', 'Sin conexión', now, CRITICAL,
-                                          'Salida a Internet caída',
-                                          'Revisar el router o la línea en OPNsense.',
+    down = [row.get('nombre', '-') for row in gateways]
+    for own in OUTWARD:                       # sin OPNsense: si cae el router, lo demás es consecuencia
+        if own in down:
+            down = [name for name in down if name == own or name not in OUTWARD]
+    for name in down:
+        title, advice = OUTWARD.get(name, ('Salida a Internet caída', 'Revisar el router o la línea en OPNsense.'))
+        found['Salida|' + name] = problem('Salida', name, '', 'Sin conexión', now, CRITICAL, title, advice,
                                           'infra-inicio')
     for item in alerts:
         labels = item['labels']
@@ -172,10 +179,26 @@ INCIDENTS = {  # lo que ya detecta el colector de seguridad (guard.py)
 
 
 def public_ip():
-    """La IP con la que se sale a Internet, preguntada a Cloudflare (como en el panel)."""
-    with urllib.request.urlopen('https://www.cloudflare.com/cdn-cgi/trace', timeout=8) as answer:
-        found = re.search(r'^ip=(.+)$', answer.read(4096).decode(), re.M)
-    return found.group(1).strip() if found else ''
+    """La IP con la que se sale a Internet, preguntada a Cloudflare o a otro (como en el panel)."""
+    for service in ('https://www.cloudflare.com/cdn-cgi/trace', 'https://api.ipify.org'):
+        try:
+            with urllib.request.urlopen(service, timeout=8) as answer:
+                found = re.search(r'^(?:ip=)?([^=\s]+)$', answer.read(4096).decode(), re.M)
+            if found:
+                return found.group(1)
+        except OSError as exc:
+            print('IP pública:', type(exc).__name__, file=sys.stderr)
+    return ''
+
+
+def uses_cloudflare(path=None):
+    """¿Cuenta los ataques Cloudflare? Si no, los cuenta Nginx, que no para ninguno."""
+    try:
+        return bool(json.loads((path or INSIDE_CONFIG.with_name('guard.json')).read_text(encoding='utf-8')).get('cf'))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
 
 
 def ip_change(state, lookup, now):
@@ -267,10 +290,36 @@ def first_origin(item):
     return [(who[0][0], ' y otras' if len(who) > 1 else '')] if who else []
 
 
-def events(ask, now, live=()):
+def answered(ask, webs):
+    """Qué contestó cada web a esos intentos: {web: [(código, veces)]}."""
+    found = {}
+    try:
+        rows = ask('sum by(web,estado)(count_over_time({job="infra_waf"} | json web="web",estado="estado" [10m]))')
+    except Exception as exc:
+        print('Respuesta de la web:', type(exc).__name__, file=sys.stderr)
+        rows = []
+    for labels, value in sorted(rows, key=lambda row: -row[1]):
+        if labels.get('web') in webs and labels.get('estado'):
+            found.setdefault(labels['web'], []).append((labels['estado'], round(value)))
+    return found
+
+
+def seen_by_nginx(web, total, codes, now):
+    """Un ataque sin Cloudflare: lo que importa es que nadie lo para y qué ha contestado la web."""
+    said = [f'{code} ({count})' for code, count in codes[:3]]
+    said = ' y '.join(filter(None, [', '.join(said[:-1]), said[-1]])) if said else ''
+    entered = any(code.startswith('2') for code, _ in codes)
+    return event('Intento|' + web, web, f'{total} intentos en 10 min', CRITICAL if entered else WARNING, 'Intentos de ataque',
+                 'Nadie lo está bloqueando.' + (f' La web respondió {said}.' if said else '')
+                 + (' Mirar qué ha enseñado.' if entered else ' Si sigue, bloquear la IP en el router.'), 'infra-cloudflare', now)
+
+
+def events(ask, now, live=(), cloudflare=True, proxy=True):
     """Cada consulta a Loki devuelve filas (etiquetas, valor).
 
     `live`: webs que han contestado en las últimas 24 h; sin la lista se avisa de todas.
+    `cloudflare`: si los ataques los cuenta (y los para) él; si no, salen del registro de Nginx.
+    `proxy`: si hay un Nginx del que leerlos.
     """
     found = []
     for labels, _ in ask('sum by(tipo,web,ip,cantidad)(count_over_time({job="infra_incident"} '
@@ -281,12 +330,20 @@ def events(ask, now, live=()):
         title, state, board, advice = rule
         subject = labels.get('ip') or labels.get('web', '-')
         state = state.format(n=labels.get('cantidad', '?'), web=labels.get('web', '-'))
+        if not cloudflare:
+            advice = advice.replace('en Cloudflare', 'en el router')
         found.append(event(f'{title}|{subject}', subject, state, WARNING, title, advice, board, now))
     attacks = [(labels.get('web', '-'), round(value)) for labels, value in
                ask('sum by(web)(count_over_time({job="infra_waf"} | json web="web" '
                    f'[10m])) >= {ATTACK}') if not live or labels.get('web', '-') in live]
     who = origins(ask, [web for web, _ in attacks]) if attacks else {}
+    codes = answered(ask, [web for web, _ in attacks]) if attacks and not cloudflare else {}
     for web, total in attacks:
+        if not cloudflare:
+            key, item = seen_by_nginx(web, total, codes.get(web, []), now)
+            item.update(who=who.get(web, []), total=total)
+            found.append((key, item))
+            continue
         key, item = event('Ataque|' + web, web, f'{total} bloqueos en 10 min', WARNING, 'Ataque en Cloudflare',
                           'Cloudflare ya lo está parando.' if web in who else
                           'Cloudflare lo está parando; mirar quién es.', 'infra-cloudflare', now)
@@ -301,6 +358,12 @@ def events(ask, now, live=()):
                            'Secretos respondidos',
                            'Abrir la ruta: si enseña datos, cambiar las claves.',
                            'infra-cloudflare', now, labels.get('ruta', '')))
+    if not cloudflare:
+        if proxy and not any(value for _, value in ask(
+                'sum(count_over_time({job="infra_guard"} | json ataques="ataques" | ataques="OK" [20m]))')):
+            found.append(event('Recogida|Ataques', 'Nginx', 'Sin datos desde hace 20 min', WARNING, 'Ataques sin recogida',
+                               'Revisar infra-guard.service en el CT de Monitoring.', 'infra-cloudflare', now))
+        return dict(found)
     working = ask('sum(count_over_time({job="infra_guard"} | json cloudflare="cloudflare" '
                   '| cloudflare="OK" [20m]))')
     if not working or not working[0][1]:
@@ -314,8 +377,10 @@ def stamp(now):
     return local(now).strftime('%d/%m · %H:%M')
 
 
-def summary(prometheus, loki, patches, names, opened, now, hourly=()):
-    """La tarjeta de las 09:00."""
+def summary(prometheus, loki, patches, names, opened, now, hourly=(), cloudflare=True, proxy=True):
+    """La tarjeta de las 09:00. Lo que no se usa (webs, ataques) no se cuenta."""
+    counted = 'Bloqueos 24 h' if cloudflare else 'Intentos 24 h'
+    attacked = cloudflare or proxy
     webs = prometheus('min by(web) (probe_success)')
     down = sorted(labels.get('web', '-') for labels, value in webs if not value)
     blocks = sorted(loki('sum by(web)(count_over_time({job="infra_waf"} | json web="web" [24h]))'),
@@ -327,10 +392,10 @@ def summary(prometheus, loki, patches, names, opened, now, hourly=()):
                for row in patches if str(row.get('declarada', ''))[:10] in recent]
     esc = html.escape
     parts = [
-        f'🌐 <b>Webs:</b> {len(webs) - len(down)} de {len(webs)}'
+        (webs or proxy) and f'🌐 <b>Webs:</b> {len(webs) - len(down)} de {len(webs)}'
         + (esc(' · caídas: ' + ', '.join(down)) if down else ''),
         f'🚨 <b>Incidencias abiertas:</b> {len(opened)}',
-        f'🛡 <b>Bloqueos 24 h:</b> {round(sum(v for _, v in blocks))}'
+        attacked and f'🛡 <b>{counted}:</b> {round(sum(v for _, v in blocks))}'
         + (f"\n      el que más: {esc(blocks[0][0].get('web', '-'))}" if blocks else ''),
         '🔧 <b>Parches de ayer y hoy</b>\n'
         + (f"<blockquote>{esc(chr(10).join(patched))}</blockquote>" if patched else 'ninguno'),
@@ -348,18 +413,18 @@ def summary(prometheus, loki, patches, names, opened, now, hourly=()):
     if pending:
         rows.append(('warn', 'Seguridad pendiente', ', '.join(pending)))
     art = dict(summary=True, tone=tone, title=title, subtitle='Resumen de las últimas 24 horas',
-               stamp=stamp(now), rows=rows, series=list(hourly),
-               series_label='Bloqueos en Cloudflare por hora', bars_label='Disponibilidad 24 h',
-               metrics=[('Webs en pie', f'{len(webs) - len(down)} / {len(webs)}', 'bad' if down else 'good'),
-                        ('Incidencias', str(len(opened)), 'warn' if opened else 'good'),
-                        ('Bloqueos 24 h', f'{total:,}'.replace(',', '.'), None)],
+               stamp=stamp(now), rows=rows, series=list(hourly) if attacked else [],
+               series_label='Bloqueos en Cloudflare por hora' if cloudflare else 'Intentos de ataque por hora' if proxy else '', bars_label='Disponibilidad 24 h',
+               metrics=[('Webs en pie', f'{len(webs) - len(down)} / {len(webs)}', 'bad' if down else 'good')] * bool(webs or proxy)
+                       + [('Incidencias', str(len(opened)), 'warn' if opened else 'good')]
+                       + [(counted, f'{total:,}'.replace(',', '.'), None)] * attacked,
                bars=[(web, value, f'{value * 100:.1f} %'.replace('.', ','),
                       'good' if value >= 0.999 else 'warn' if value >= 0.95 else 'bad')
                      for value, web in up[:8]])
     short = '📋 <b>Resumen diario</b>'
     if down:
         short += '\nCaídas: ' + esc(', '.join(down))
-    return {'text': '📋 <b>Resumen diario</b>\n\n' + '\n\n'.join(parts), 'caption': short, 'art': art,
+    return {'text': '📋 <b>Resumen diario</b>\n\n' + '\n\n'.join(filter(None, parts)), 'caption': short, 'art': art,
             'buttons': [{'text': 'Abrir panel', 'url': f'{GRAFANA}/d/infra-inicio'}]}
 
 
@@ -497,7 +562,7 @@ def fetch(url):
         return json.load(response)['data']
 
 
-def run(path, get, send_card, now, lookup=None):
+def run(path, get, send_card, now, lookup=None, cloudflare=True):
     """Si Prometheus falla se lanza la excepción antes de tocar el estado."""
     def rows(base, expr):
         result = get(base + 'query?' + urllib.parse.urlencode({'query': expr}))['result']
@@ -524,7 +589,8 @@ def run(path, get, send_card, now, lookup=None):
     try:
         live = {labels.get('web') for labels, value in rows(
             PROMETHEUS, 'max by(web)(max_over_time(probe_success[24h]))') if value}
-        happened = events(loki, now, live)
+        proxy = cloudflare or bool(query('count(infra_web)'))
+        happened = events(loki, now, live, cloudflare, proxy)
         today = local(now).strftime('%Y-%m-%d')
         if local(now).hour == 9 and state.get('summary') != today:
             try:
@@ -535,7 +601,7 @@ def run(path, get, send_card, now, lookup=None):
             except Exception:       # sin la curva, el resumen sale igual
                 hourly = []
             extra.append(summary(lambda expr: rows(PROMETHEUS, expr), loki, patches, names,
-                                 state.get('open', {}), now, hourly))
+                                 state.get('open', {}), now, hourly, cloudflare, proxy))
             state['summary'] = today
     except Exception as exc:
         print('Loki:', type(exc).__name__, getattr(exc, 'code', ''), file=sys.stderr)
@@ -825,7 +891,7 @@ def main():
             send(post, config['chat'], message, draw, MODE)
 
         if args.accion == 'ciclo':
-            run(STATE, fetch, deliver, time.time(), public_ip)
+            run(STATE, fetch, deliver, time.time(), public_ip, uses_cloudflare())
         else:
             for message in examples(time.time()):
                 deliver(message)

@@ -26,6 +26,7 @@
 .at .verdict b{font-size:1.08em}.at a.verdict:hover{border-color:var(--tone);filter:brightness(1.2)}
 
 .at.bento{display:grid;grid-template-columns:1.75fr 1.15fr 1.1fr 1.05fr 1fr 1.2fr;gap:8px;font-size:clamp(11px,min(.83cqw,8.2cqh),19px)}
+.at.bento.sin-webs{grid-template-columns:1.75fr 1.1fr 1fr 1.2fr}
 .at .kpi{display:flex;flex-direction:column;padding:.85em 1.1em;min-width:0;overflow:hidden;transition:border-color .15s,transform .15s}
 .at a.kpi:hover{border-color:var(--accent);transform:translateY(-1px)}
 .at .kpi p{display:flex;align-items:baseline;gap:.35em;margin-top:.15em;white-space:nowrap}

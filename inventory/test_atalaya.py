@@ -416,9 +416,9 @@ class OwnFiles(Base):
 
     def test_with_cloudflare_the_patch_is_kept_and_its_copy_renewed(self):
         sent = self.sync()
-        self.assertIn('def lugar(', sent[self.GUARD])
+        self.assertIn('pais_cf=', sent[self.GUARD])
         self.assertIn('n>=150', sent[self.GUARD])
-        self.assertNotIn('def lugar(', sent[self.GUARD + '.sin-ip'])
+        self.assertNotIn('pais_cf=', sent[self.GUARD + '.sin-ip'])
 
     def test_a_file_that_is_not_there_is_left_alone(self):
         self.assertNotIn(self.GUARD, self.sync(self.GUARD, self.GUARD + '.sin-ip'))

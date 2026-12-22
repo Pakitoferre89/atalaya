@@ -9,7 +9,7 @@ function render(D, h) {
   return `<div class="at column">
     <section class="card"><header>${h.icon('pulse')}<span>Rendimiento del nodo</span></header>
       <div class="pair">${tile('CPU', h.num(last(cpu), 0) + ' %', cpu, '#4c8dff')}${tile('RAM', h.num(last(mem), 0) + ' %', mem, '#9b8cff')}</div></section>
-    <section class="card"><header>${h.icon('globe')}<span>Tráfico por el cortafuegos</span><small>últimas 24 h</small></header>
+    <section class="card"><header>${h.icon('globe')}<span>${(D.nodo || []).length ? 'Tráfico del nodo' : 'Tráfico por el cortafuegos'}</span><small>últimas 24 h</small></header>
       ${tile('', h.rate(h.value(D, 'net')), flow, '#2fd0c4')}</section>
     <section class="card grow"><header>${h.icon('alert')}<span>Qué atender</span>${todo.length ? `<em class="count">${todo.length}</em>` : ''}</header>
       ${todo.length ? `<ul class="list">${todo.slice(0, 2).map(t => `<li class="${t.v === 2 ? 'bad' : 'warn'}"><i></i><div><b>${h.esc(t.l.que)}</b><span>${h.esc(t.l.donde)}${t.l.detalle ? ' · ' + h.esc(t.l.detalle) : ''}</span></div></li>`).join('')}</ul>

@@ -171,11 +171,11 @@ def summary(doc):
 
     links = stat('Salidas a Internet', 'infra_gateway', steps((None, 'red'), (1, 'green')),
                  [{'type': 'value', 'options': {'0': {'text': 'Caída'}, '1': {'text': 'Activa'}}}],
-                 mode='background', description='Gateways de OPNsense (monitoring, opción 09).')
+                 mode='background', description='Las de OPNsense o, sin él, lo que prueba el colector cada minuto.')
     links['targets'] = [target('infra_gateway', legend='{{nombre}}')]
     links['options'].update(textMode='value_and_name', orientation='vertical',
                             text={'titleSize': 14, 'valueSize': 20})
-    links['fieldConfig']['defaults']['noValue'] = 'OPNsense sin conectar'
+    links['fieldConfig']['defaults']['noValue'] = 'Sin datos'
     panels.append(place(links, 0, 4, 24, 3))
 
     urgency = [{'type': 'value', 'options': {
@@ -793,18 +793,20 @@ def browsers():
 REASONS = dict(firewallCustom=('Regla propia', 'text'),
                firewallManaged=('Reglas gestionadas', 'text'),
                ratelimit=('Límite de peticiones', 'text'), country=('País', 'text'),
-               bic=('Navegador dudoso', 'text'))
+               bic=('Navegador dudoso', 'text'), sondeo=('Ruta sensible', 'text'),
+               rechazo=('Rechazo de la web', 'text'))
 
 
-def detail():
+def detail(cloudflare=True):
     panel = {'datasource': LOKI}
+    last = {'ray': 'Ray ID'} if cloudflare else {'estado': 'Respuesta'}
     events_table(panel, 'Detalle  /  Qué se ha bloqueado y a quién', 'infra_waf', ['Time', 'regla', 'pais_cf'],
                  {'fecha': 'Hora', 'accion': 'Acción', 'ip': 'IP', 'pais': 'País', 'web': 'Dominio',
-                  'metodo': 'Método', 'ruta': 'Ruta', 'fuente': 'Motivo', 'agente': 'Navegador',
-                  'ray': 'Ray ID'},
+                  'metodo': 'Método', 'ruta': 'Ruta', 'fuente': 'Motivo', 'agente': 'Navegador', **last},
                  [column('Acción', cell=badge(), width=110, mappings=values(
                      block=('Bloqueado', 'dark-red'), managed_challenge=('Reto', 'orange'),
                      challenge=('Reto', 'orange'), jschallenge=('Reto', 'orange'),
+                     respondida=('Respondido', 'dark-red'), rechazada=('Rechazado', 'blue'),
                      log=('Registrado', 'blue'))),
                   column('IP', width=270),
                   column('País', width=110, mappings=values(**{
@@ -813,7 +815,7 @@ def detail():
                   column('Ruta', width=130),
                   column('Motivo', width=120, mappings=values(**REASONS)),
                   column('Navegador', width=150, mappings=browsers()),
-                  column('Ray ID', width=140)],
+                  column(*last.values(), width=140)],
                  '—')
     panel['targets'][0].update(datasource=LOKI, expr=BLOCKS, maxLines=500)
     address = next(o for o in panel['fieldConfig']['overrides'] if o['matcher']['options'] == 'IP')
@@ -824,7 +826,7 @@ def detail():
     # Las columnas cortas, fijas: Ruta y Navegador se reparten lo que sobre.
     columns = {o['matcher']['options']: o for o in panel['fieldConfig']['overrides']}
     for name, width in (('Hora', 150), ('Acción', 120), ('IP', 280), ('País', 140), ('Método', 90),
-                        ('Motivo', 130), ('Ray ID', 150)):
+                        ('Motivo', 130), (*last.values(), 150)):
         if name not in columns:
             panel['fieldConfig']['overrides'].append(column(name))
             columns[name] = panel['fieldConfig']['overrides'][-1]
@@ -965,7 +967,25 @@ def highlights():
     return [place(panel, index * 4, 4, 4, 4) for index, panel in enumerate(cards)]
 
 
-def cloudflare_dashboard(npm):
+# Con Nginx se cuentan intentos: nadie los ha bloqueado, y el panel no puede dar a entender otra cosa.
+WITHOUT_CLOUDFLARE = (
+    ('07 · Cloudflare | Ataques bloqueados', '07 · Ataques | Intentos vistos en Nginx'),
+    ('Qué se ha bloqueado y a quién', 'Qué se ha intentado y contra quién'),
+    ('Solo cuenta los bloqueos que ya llegan con IP.', 'Direcciones que lo han intentado. Nadie las está bloqueando.'),
+    ('"nota": "en el periodo"', '"nota": "nadie los bloquea"'), ('Recogida de Cloudflare', 'Recogida de Nginx'),
+    ('Sin bloqueos', 'Sin intentos'), ('Bloqueos', 'Intentos'), ('bloqueos', 'intentos'))
+
+
+def renamed(page):
+    """La página de ataques de una casa sin Cloudflare."""
+    text = json.dumps(page, ensure_ascii=False)
+    for before, after in WITHOUT_CLOUDFLARE:
+        for quote in (lambda t: t, lambda t: t.replace('"', '\\"')):      # suelto y dentro del código de un panel
+            text = text.replace(quote(before), quote(after))
+    return json.loads(text)
+
+
+def cloudflare_dashboard(npm, cloudflare=True, proxy=True):
     every_row = f'count_over_time({BLOCKS} [$__range])'
     cards = [
         card('Bloqueos', f'sum({every_row}) or vector(0)', 'dark-red'),
@@ -982,6 +1002,12 @@ def cloudflare_dashboard(npm):
         'mappings': [{'type': 'value', 'options': {'0': {'text': 'Sin recogida', 'color': 'red'}}},
                      {'type': 'range', 'options': {'from': 1, 'to': 1e9, 'result': {
                          'text': 'Funciona', 'color': 'green'}}}]}
+    if not cloudflare:
+        cards[-1]['targets'][0]['expr'] = cards[-1]['targets'][0]['expr'].replace('cloudflare', 'ataques')
+        cards[4] = card('Respondidos por tus webs', f'sum(count_over_time({BLOCKS} | accion="respondida" [$__range])) or vector(0)',
+                        'dark-red', 'Intentos a los que tu web contestó con éxito. Si no es 0, abre la ruta: una web de '
+                        'una sola página puede contestar 200 a cualquier cosa.')
+        cards[4]['fieldConfig']['defaults'].update(color={'mode': 'thresholds'}, thresholds=steps((None, 'green'), (1, 'red')))
     for index, panel in enumerate(cards):
         place(panel, index * 4, 0, 4, 4)
 
@@ -1003,7 +1029,8 @@ def cloudflare_dashboard(npm):
         for action, shown, color in (
             ('block', 'Bloqueado', 'red'), ('managed_challenge', 'Reto gestionado', 'orange'),
             ('challenge', 'Reto', 'orange'), ('jschallenge', 'Reto JavaScript', 'yellow'),
-            ('log', 'Registrado', 'blue'))]
+            ('log', 'Registrado', 'blue'), ('respondida', 'La web respondió', 'red'),
+            ('rechazada', 'La web lo rechazó', 'blue'))]
     place(timeline, 0, 8, 24, 7)
 
     domains = top_list('Dominios  /  Más atacados', 'web', 'Sin bloqueos', 'red', links=[
@@ -1024,8 +1051,9 @@ def cloudflare_dashboard(npm):
     if origin:
         panels.append(place(origin, 0, 25, 12, 14))
     panels += [place(reasons, 12, 25, 12, 4), place(agents, 12, 29, 12, 10),
-               place(detail(), 0, 39, 24, 13)]
-    panels += through_cloudflare(npm, 52)
+               place(detail(cloudflare), 0, 39, 24, 13)]
+    if cloudflare and proxy:               # lo que deja pasar solo se ve en el registro de Nginx
+        panels += through_cloudflare(npm, 52)
     for ident, panel in enumerate(every(panels), 1):
         panel['id'] = ident
         if panel['type'] == 'bargauge':
@@ -1804,6 +1832,7 @@ def redesign(doc):
 
 NEW = 'dashboards/cloudflare.json'
 AGENTS = 'dashboards/agentes.json'
+HOUSE = 'elite-casa.json'                   # con qué se generaron los paneles
 MOBILE = 'dashboards/movil%s.json'          # una por sección: movil.json, movil-pve.json…
 
 
@@ -1825,8 +1854,33 @@ def plugin():
                atalaya.VERSION)
 
 
+def house():
+    """Lo que hay en esta casa: se mira en la configuración, no en si ahora mismo llegan datos."""
+    folder = BASE / 'runtime/collector'
+    try:
+        cloudflare = bool(json.loads((folder / 'guard.json').read_text(encoding='utf-8')).get('cf'))
+    except FileNotFoundError:
+        cloudflare = False
+    except (OSError, ValueError):               # está, pero no se entiende: mejor no esconder nada
+        cloudflare = True
+    return {'cloudflare': cloudflare, 'npm': (folder / 'keys/npm.key').exists()}
+
+
+def review():
+    """Rehace los paneles si se ha añadido o quitado Cloudflare o Nginx desde que se generaron."""
+    try:
+        before = json.loads((BASE / HOUSE).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return                                  # sin rediseño, o de una versión que no lo apuntaba
+    if before != house():
+        revert()
+        install()
+
+
 def install():
     writes, extra = {}, None
+    atalaya.CASA = house()
+    cloudflare, proxy = atalaya.CASA['cloudflare'], atalaya.CASA['npm']
     for path in (BASE / 'dashboards').glob('*.json'):
         if not path.is_symlink():
             doc = json.loads(path.read_text(encoding='utf-8'))
@@ -1834,8 +1888,8 @@ def install():
                     and doc.get('metadata', {}).get('name') in LAYOUTS):
                 raise SystemExit('El rediseño ya está instalado. Usa «revertir» antes de reinstalar.')
             if doc.get('uid') in LAYOUTS:
-                if doc['uid'] == 'infra-npm':
-                    extra = cloudflare_dashboard(doc)
+                if doc['uid'] == 'infra-npm' and (cloudflare or proxy):
+                    extra = cloudflare_dashboard(doc, cloudflare, proxy)
                 writes[path] = tabbed(styled(redesign(doc)))
                 if doc['uid'] == 'infra-inicio':
                     writes[path] = atalaya.portada(writes[path], attention())
@@ -1861,7 +1915,11 @@ def install():
             path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding='utf-8')
         finished = list(writes.values())
         for name, doc in ((NEW, extra), (AGENTS, agents_dashboard())):
+            if not doc:
+                continue
             page = atalaya.panorama(tabbed(styled(doc)), doc['uid'], attention())
+            if name == NEW and not cloudflare:
+                page = renamed(page)
             (BASE / name).write_text(json.dumps(page, ensure_ascii=False, indent=2), encoding='utf-8')
             finished.append(page)
         # Las vistas de móvil salen de los paneles de PC ya terminados.
@@ -1870,6 +1928,7 @@ def install():
                                    waiting_expr())
             path = BASE / (MOBILE % mobile['metadata']['name'].removeprefix('infra-movil'))
             path.write_text(json.dumps(mobile, ensure_ascii=False, indent=2), encoding='utf-8')
+        (BASE / HOUSE).write_text(json.dumps(atalaya.CASA), encoding='utf-8')
         restart()
     except Exception:
         restore(backup)
@@ -1883,7 +1942,7 @@ def restore(backup):
         saved = backup / Path(name).name
         if saved.exists():
             shutil.copy2(saved, BASE / name)
-    for created in (BASE / NEW, BASE / AGENTS, *BASE.glob(MOBILE % '*')):      # los que creó la instalación
+    for created in (BASE / NEW, BASE / AGENTS, BASE / HOUSE, *BASE.glob(MOBILE % '*')):      # los que creó la instalación
         if not (backup / created.name).exists():
             created.unlink(missing_ok=True)
     for saved in backup.glob('*.json'):
@@ -1939,11 +1998,11 @@ def program():
 
 def main():
     parser = argparse.ArgumentParser(description=(__doc__ or 'Rediseño de paneles').splitlines()[0])
-    parser.add_argument('accion', choices=('instalar', 'revertir'))
+    parser.add_argument('accion', choices=('instalar', 'revertir', 'repasar'))
     parser.add_argument('--dentro', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.dentro:
-        return install() if args.accion == 'instalar' else revert()
+        return {'instalar': install, 'revertir': revert, 'repasar': review}[args.accion]()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import ajustes                      # solo en el nodo; dentro del CT no existe
     cfg = ajustes.load()

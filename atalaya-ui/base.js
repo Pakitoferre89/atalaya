@@ -1,5 +1,13 @@
 // Piezas comunes de los paneles de Atalaya. Corre en el navegador y en las pruebas (node).
+// Lo que hay en esta instalación. grafana-atalaya.py escribe aquí lo que encuentra; lo que no se usa no sale.
+const CASA = {"cloudflare": true, "npm": true};
+const OCULTAS = CASA.npm ? [] : CASA.cloudflare ? ['infra-npm'] : ['infra-npm', 'infra-cloudflare'];
+const ATAQUES = CASA.cloudflare ? 'Cloudflare' : 'Ataques';
 const h = {
+  // Sin OPNsense, el colector prueba router, Internet y DNS por separado.
+  sola: gw => gw.some(g => g.l.nombre === 'DNS'),
+  salida: g => ({Router: ['contesta', 'no contesta'], Internet: ['con conexión', 'sin conexión'], DNS: ['responde', 'no responde']}[g.l.nombre]
+    || ['activa', 'caída'])[g.v === 1 ? 0 : 1],
   esc: v => String(v ?? '').replace(/[&<>"']/g,
     c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c])),
   num: (x, d = 0) => Number.isFinite(x) ? x.toFixed(d).replace('.', ',') : '—',
@@ -56,7 +64,7 @@ const h = {
     const count = list => list.filter(s => s.v === 1).length;
     const sanos = docker.filter(c => c.l.estado === 'running' && c.l.salud !== 'unhealthy').length;
     const parts = [['Webs', count(webs), webs.length], ['Equipos', count(hosts), hosts.length],
-      ['Contenedores', sanos, docker.length], ['Salidas WAN', count(gw), gw.length]];
+      ['Contenedores', sanos, docker.length], [h.sola(gw) ? 'Conexión' : 'Salidas WAN', count(gw), gw.length]].filter(p => CASA.npm || p[0] !== 'Webs');
     const ok = parts.reduce((a, p) => a + p[1], 0), total = parts.reduce((a, p) => a + p[2], 0);
     const health = total ? Math.floor(ok * 100 / total) : NaN;
     const tone = !total ? 'idle' : health === 100 ? 'good' : health >= 90 ? 'warn' : 'bad';

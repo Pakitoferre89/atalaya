@@ -92,6 +92,15 @@ class Internet(Base):
             self.cycle(minute=minute)
         self.assertIn('RESUELTO', self.bot.sent[1]['text'])
 
+    def test_without_opnsense_only_the_cause_is_said_and_with_its_own_advice(self):
+        for down, subject, advice in ((('Router', 'Internet', 'DNS'), 'Router', 'encendido'),
+                                      (('Internet', 'DNS'), 'Internet', 'la línea'), (('DNS',), 'DNS', 'servidor DNS')):
+            found = avisos.current([], [], NAMES, NOW, [{'nombre': name} for name in down])
+            self.assertEqual([item['subject'] for item in found.values()], [subject])
+            item, = found.values()
+            self.assertIn(advice, item['advice'])
+            self.assertNotIn('OPNsense', item['advice'])
+
     def test_it_waits_three_minutes_before_calling_a_link_down(self):
         asked = []
 
@@ -180,7 +189,7 @@ class Lifecycle(Base):
 
 
 def reader(incidents=(), attacks=(), secrets=(), guard=1, broken=False, webs=(), blocks=(),
-           pending=(), who=()):
+           pending=(), who=(), answers=(), proxy=()):
     """Loki y Prometheus simulados: cada consulta contesta según lo que pide."""
     def rows(items):
         return {'result': [{'metric': labels, 'value': [0, str(value)]} for labels, value in items]}
@@ -195,6 +204,10 @@ def reader(incidents=(), attacks=(), secrets=(), guard=1, broken=False, webs=(),
             return rows(incidents)
         if 'infra_guard' in text:
             return rows([({}, guard)] if guard else [])
+        if 'infra_waf' in text and 'web,estado' in text:
+            return rows(answers)
+        if 'infra_web' in text:
+            return rows(proxy)
         if 'infra_waf' in text and 'web,ip' in text:
             if who is None:
                 raise OSError('esta consulta falla')
@@ -222,8 +235,8 @@ class Events(unittest.TestCase):
     def tearDown(self):
         self.folder.cleanup()
 
-    def run_at(self, minute=0, **data):
-        avisos.run(self.path, reader(**data), self.bot, NOW + 60 * minute)
+    def run_at(self, minute=0, cloudflare=True, **data):
+        avisos.run(self.path, reader(**data), self.bot, NOW + 60 * minute, cloudflare=cloudflare)
         return [m['text'] for m in self.bot.sent]
 
     def test_a_traffic_peak_is_a_warning_with_the_figure(self):
@@ -415,6 +428,76 @@ class Events(unittest.TestCase):
         text = self.bot.sent[0]['text']
         for part in ('Resumen diario', '1 de 2', 'b.es', '89', 'm.es', '3'):
             self.assertIn(part, text)
+
+
+class WithoutCloudflare(Events):
+    """Los intentos los cuenta Nginx, que no para nada: los avisos no pueden decir otra cosa."""
+
+    def run_at(self, minute=0, **data):
+        return super().run_at(minute, cloudflare=False, **dict({'proxy': [({}, 3)]}, **data))
+
+    def test_an_attack_and_an_answered_secret(self):
+        sent = self.run_at(attacks=[({'web': 'm.es'}, 63)], who=[({'web': 'm.es', 'ip': '198.51.100.9', 'pais': 'NL'}, 63)],
+                           answers=[({'web': 'm.es', 'estado': '404'}, 60), ({'web': 'm.es', 'estado': '200'}, 3)])
+        self.assertIn('Intentos de ataque', sent[0])
+        self.assertIn('63 intentos en 10 min', sent[0])
+        self.assertIn('<code>198.51.100.9</code>', sent[0])
+        self.assertIn('Nadie lo está bloqueando', sent[0])
+        self.assertIn('La web respondió 404 (60) y 200 (3)', sent[0])
+
+    def test_an_answered_attempt_is_critical(self):
+        sent = self.run_at(attacks=[({'web': 'm.es'}, 63)], answers=[({'web': 'm.es', 'estado': '200'}, 3)])
+        self.assertTrue(sent[0].startswith('🔴'))
+
+    def test_an_attack_is_said_once_a_day(self):          # aquí nadie lo para: se recuerda como lo demás
+        attack = [({'web': 'm.es'}, 63)]
+        self.run_at(attacks=attack)
+        self.run_at(239, attacks=attack)
+        self.assertEqual(len(self.bot.sent), 1)
+        self.run_at(241, attacks=attack)
+        self.assertEqual(len(self.bot.sent), 2)
+
+    def test_blind_collection_is_announced(self):
+        self.assertIn('Ataques sin recogida', self.run_at(guard=0, proxy=[({}, 3)])[0])
+        self.bot.sent.clear()
+        self.path.unlink()
+        self.assertEqual(self.run_at(guard=0, proxy=()), [])         # sin Nginx no hay nada que recoger
+
+    def test_the_queries_say_what_counts(self):
+        asked = []
+        real = reader(proxy=[({}, 3)])
+        avisos.run(self.path, lambda url: asked.append(urllib.parse.unquote_plus(url)) or real(url), self.bot, NOW,
+                   cloudflare=False)
+        text = '\n'.join(asked)
+        self.assertIn('ataques="OK"', text)
+        self.assertNotIn('cloudflare="OK"', text)
+
+    def test_nothing_talks_about_cloudflare_or_about_blocking(self):
+        nine = 11 * 60 - 20
+        self.run_at(nine, attacks=[({'web': 'm.es'}, 63)], blocks=[({'web': 'm.es'}, 63)], proxy=[({}, 3)],
+                    incidents=[({'tipo': 'Accesos denegados', 'ip': '8.8.8.8', 'web': 'v.es', 'cantidad': '25'}, 1)])
+        said = json.dumps(self.bot.sent, ensure_ascii=False).replace('Nadie lo está bloqueando', '').replace('/d/infra-cloudflare', '')
+        self.assertIn('Intentos 24 h', said)
+        self.assertNotRegex(said, '(?i)cloudflare|bloqueos|parando')
+
+    def test_without_nginx_the_summary_does_not_count_attacks(self):
+        self.run_at(11 * 60 - 20, proxy=())
+        said = json.dumps(self.bot.sent, ensure_ascii=False)
+        self.assertIn('Resumen diario', said)
+        self.assertNotRegex(said, 'Intentos|Bloqueos|Webs')
+
+    def attack(self, *args, **more):
+        self.skipTest('ya se prueba con Cloudflare')
+
+
+class Source(unittest.TestCase):
+    def test_cloudflare_is_what_its_configuration_says(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'guard.json'
+            self.assertFalse(avisos.uses_cloudflare(path))
+            for text, expected in (('{}', False), ('{"cf": {"zones": []}}', True), ('roto', True)):
+                path.write_text(text, encoding='utf-8')
+                self.assertEqual(avisos.uses_cloudflare(path), expected, text)
 
 
 def drawer():

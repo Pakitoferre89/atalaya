@@ -10,7 +10,7 @@ function render(D, h) {
   const fila = (href, icono, tono, titulo, detalle, derecha = flecha) => `<li class="${tono}" data-fila="">${ancla(href, '', cara(icono, tono, titulo, detalle, derecha))}</li>`;
 
   const frase = {good: 'Todo en orden', warn: 'Casi todo en orden', bad: 'Hay problemas', idle: 'Sin datos'}[salud.tone];
-  const cortos = {Contenedores: 'Docker', 'Salidas WAN': 'Internet'}, destinos = {Webs: '/d/infra-npm', Equipos: '/d/infra-servicios', Contenedores: '/d/infra-servicios?dtab=Docker', 'Salidas WAN': '/d/infra-pve?dtab=Red%20y%20disco'};
+  const cortos = {Contenedores: 'Docker', 'Salidas WAN': 'Internet'}, destinos = {'Conexión': '/d/infra-pve?dtab=Red%20y%20disco', Webs: '/d/infra-npm', Equipos: '/d/infra-servicios', Contenedores: '/d/infra-servicios?dtab=Docker', 'Salidas WAN': '/d/infra-pve?dtab=Red%20y%20disco'};
   const heroe = `<section class="card salud" data-salud="${salud.total ? salud.health : ''}">${anillo(salud)}
     <div class="frase"><b>${frase}</b><span>${salud.ok} de ${salud.total} comprobaciones</span></div>
     <div class="cuatro">${salud.parts.map(([name, a, b]) => `<a class="${a === b ? '' : 'warn'}" href="${destinos[name]}"><b>${b ? `${a}/${b}` : '—'}</b><span>${cortos[name] || name}</span></a>`).join('')}</div></section>`;
@@ -47,10 +47,11 @@ function render(D, h) {
   const lapso = Number.isFinite(cve) && Number.isFinite(cve7) && cve !== cve7 ? ` · ${Math.abs(cve - cve7)} ${cve < cve7 ? 'menos' : 'más'} en 7 días` : '';
   const demas = `<section class="card"><ul class="filas">
     ${fila('/d/infra-seguridad', 'escudo', '', 'Seguridad', Number.isFinite(cve) ? `${plural(cve, 'fallo crítico', 'fallos críticos')}${lapso}` : 'Sin datos')}
-    ${fila('/d/infra-cloudflare', 'nube', '', 'Cloudflare', `${cifraCorta(h.value(D, 'cf'))} bloqueos en 24 h`)}
+    ${OCULTAS.includes('infra-cloudflare') ? '' : fila('/d/infra-cloudflare', 'nube', '', ATAQUES, `${cifraCorta(h.value(D, 'cf'))} ${CASA.cloudflare ? 'bloqueos' : 'intentos'} en 24 h`)}
     ${fila('/d/infra-agentes', 'chispa', '', 'Agentes IA', esperan > 0 ? `<em class="warn">${plural(esperan, 'cosa espera', 'cosas esperan')} tu decisión</em>` : 'Nada pendiente de ti')}
-    ${plegado('red', 'pulso', gw.length && activas < gw.length ? 'warn' : '', 'Conexión', gw.length ? `${activas} de ${plural(gw.length, 'salida activa', 'salidas activas')} · ${h.rate(h.value(D, 'net'))}` : h.rate(h.value(D, 'net')),
-      `${curvita(serie('inr'), TINTAS.info, {min: 0})}<dl><dt>IP pública</dt><dd class="copia">${ip ? h.esc(ip.l.ip) : 'Sin configurar'}</dd>${gw.map(g => `<dt>${h.esc(g.l.nombre)}</dt><dd>${punto(g.v === 1 ? 'good' : 'bad', g.v === 1 ? 'Activa' : 'Caída')}</dd>`).join('')}
+    ${plegado('red', 'pulso', gw.length && activas < gw.length ? 'warn' : '', 'Conexión', h.sola(gw) ? gw.filter(g => g.v !== 1).map(g => `${h.esc(g.l.nombre)} ${h.salida(g)}`).join(' · ') || 'Internet funciona'
+      : gw.length ? `${activas} de ${plural(gw.length, 'salida activa', 'salidas activas')} · ${h.rate(h.value(D, 'net'))}` : h.rate(h.value(D, 'net')),
+      `${curvita(serie('inr'), TINTAS.info, {min: 0})}<dl><dt>IP pública</dt><dd class="copia">${ip ? h.esc(ip.l.ip) : 'Sin configurar'}</dd>${gw.map(g => `<dt>${h.esc(g.l.nombre)}</dt><dd>${punto(g.v === 1 ? 'good' : 'bad', h.sola(gw) ? h.salida(g) + (g.l.ip ? ' · ' + h.esc(g.l.ip) : '') : g.v === 1 ? 'Activa' : 'Caída')}</dd>`).join('')}${(D.nodo || []).length ? `<dt>Tráfico del nodo</dt><dd>${h.rate(h.value(D, 'net'))}</dd>` : ''}
       ${conexion.cortafuegos ? `<dt>Cortafuegos</dt><dd>${h.esc(conexion.cortafuegos.l.nombre)}${conexion.cortafuegos.v === 1 ? '' : ' · apagado'}</dd>` : ''}</dl>`)}
     ${events.length ? plegado('actividad', 'codigo', '', 'Actividad reciente', h.ago(Date.now() / 1000 - events[0].hora), `<ul class="lineas">${events.slice(0, 6).map(e => {
       const x = h.event(e);

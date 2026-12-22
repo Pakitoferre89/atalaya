@@ -262,6 +262,20 @@ class Instalacion(unittest.TestCase):
         with mock.patch.object(space['urllib'].request, 'urlopen', lambda *a, **k: io.BytesIO(b'ip=192.0.2.1"}\n')):
             self.assertEqual(space['ip_publica'](), [])
 
+    def test_si_cloudflare_no_contesta_se_pregunta_a_otro(self):
+        space, asked = {}, []
+        exec(atalaya.colector(self.COLECTOR), space)
+
+        def fake(url, timeout):
+            asked.append(url)
+            if 'cloudflare' in url:
+                raise OSError
+            return io.BytesIO(b'8.8.4.4')
+
+        with mock.patch.object(space['urllib'].request, 'urlopen', fake):
+            self.assertEqual(space['ip_publica'](), ['infra_ip_publica{ip="8.8.4.4"} 1'])
+        self.assertEqual(len(asked), 2)
+
     INVENTARIO = """import time, re, json, ipaddress, urllib.request
 
 def metrics(reports, now):
@@ -333,6 +347,92 @@ def external():
         self.assertIn('      GF_USERS_DEFAULT_THEME: sapphiredusk\n', new)
         self.assertNotIn('UNSIGNED', new)
         self.assertEqual(atalaya.compose(new), new)
+
+
+class SinOpnsense(unittest.TestCase):
+    """Router, Internet y DNS para quien no tiene un cortafuegos que lo cuente."""
+    PVE = ['infra_pve_status{recurso="node/pve",nombre="node/pve"} 1', 'infra_pve_status{recurso="lxc/101",nombre="web"} 1']
+    ROUTER, FUERA = '192.0.2.1', ('1.1.1.1', '8.8.8.8', '9.9.9.9')
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.space = {'root': Path(temp.name), 'config': Path(temp.name)}
+        exec(atalaya.colector(Instalacion.COLECTOR), self.space)
+        self.vivos, self.dns, self.preguntas, self.now = {self.ROUTER, *self.FUERA}, True, [], 10000
+        self.space['proxmox'] = self.proxmox
+        self.space['socket'] = mock.Mock(create_connection=self.conecta, getaddrinfo=self.resuelve)
+        patcher = mock.patch.object(self.space['time'], 'time', lambda: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def proxmox(self, path):
+        self.preguntas.append(path)
+        if 'rrddata' in path:
+            return [{'time': 1, 'netin': 500.5, 'netout': 70}, {'time': 2}]
+        return [{'iface': 'nic0', 'active': 1}, {'iface': 'vmbr0', 'active': 1, 'gateway': self.ROUTER}]
+
+    def conecta(self, address, timeout):
+        if address[0] not in self.vivos:
+            raise TimeoutError
+        if address[0] == self.ROUTER:
+            raise ConnectionRefusedError                # rechazar también es contestar
+        return mock.Mock()
+
+    def resuelve(self, *args):
+        if not self.dns:
+            raise OSError
+
+    def pregunta(self, lines=None):
+        found = {}
+        for line in self.space['salidas'](self.PVE if lines is None else lines):
+            name = re.search(r'(?:nombre|sentido)="([^"]+)"', line)[1]
+            found[name] = float(line.split()[-1])
+        return found
+
+    def test_todo_bien(self):
+        self.assertEqual(self.pregunta(), {'in': 500.5, 'out': 70, 'Router': 1, 'Internet': 1, 'DNS': 1})
+        self.assertIn('infra_gateway{nombre="Router",ip="192.0.2.1"} 1', self.space['salidas'](self.PVE))
+
+    def test_el_router_se_pregunta_una_vez_por_hora(self):
+        self.pregunta()
+        self.pregunta()
+        self.assertEqual(sum('network' in p for p in self.preguntas), 1)
+        self.now += 3601
+        self.pregunta()
+        self.assertEqual(sum('network' in p for p in self.preguntas), 2)
+
+    def test_cada_cosa_falla_por_separado(self):
+        self.pregunta()
+        self.dns = False
+        self.assertEqual([self.pregunta()[k] for k in ('Router', 'Internet', 'DNS')], [1, 1, 0])
+        self.vivos = {self.ROUTER}
+        self.assertEqual([self.pregunta()[k] for k in ('Router', 'Internet', 'DNS')], [1, 0, 0])
+        self.vivos = set()
+        self.assertEqual([self.pregunta()[k] for k in ('Router', 'Internet', 'DNS')], [0, 0, 0])
+
+    def test_un_router_que_nunca_contesta_no_se_da_por_caido(self):
+        self.vivos = set(self.FUERA)
+        self.assertEqual(self.pregunta()['Router'], 1)   # si hay Internet, el router funciona
+        self.vivos = set()
+        self.assertNotIn('Router', self.pregunta())
+
+    def test_con_opnsense_no_se_prueba_nada(self):
+        (self.space['config'] / 'opnsense.json').write_text('{}')
+        firewall = self.PVE + ['infra_pve_status{recurso="qemu/200",nombre="OPNsense"} 1']
+        self.assertEqual(self.pregunta(firewall), {})
+        self.assertEqual(self.preguntas, [])
+
+    def test_con_el_cortafuegos_en_proxmox_el_trafico_es_el_suyo(self):
+        self.assertNotIn('in', self.pregunta(self.PVE + ['infra_pve_status{recurso="qemu/200",nombre="pfSense"} 0']))
+
+    def test_sin_proxmox_quedan_internet_y_dns(self):
+        self.assertEqual(self.pregunta([]), {'Internet': 1, 'DNS': 1})
+
+    def test_si_proxmox_falla_lo_demas_sigue(self):
+        self.space['proxmox'] = mock.Mock(side_effect=OSError)
+        with mock.patch('sys.stdout', io.StringIO()):
+            self.assertEqual(self.pregunta(), {'Internet': 1, 'DNS': 1})
 
 
 class Portada(unittest.TestCase):

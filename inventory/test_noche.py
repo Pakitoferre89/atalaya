@@ -136,6 +136,24 @@ class UnaNoche(Noche):
         self.assertLessEqual({(112, 'parches', 'hecho'), (113, 'parches', 'deshecho'), (114, 'parches', 'revisar'),
                               (100, 'app', 'hecho'), (102, 'imagen', 'hecho')}, done)
 
+    def test_a_paused_night_changes_nothing_even_with_cuts(self):
+        self.house.write('/pausar 24h')
+        self.turn()
+        for cut in (0, 40, 90):             # se va la luz en tres momentos distintos
+            self.house.trap, count = None, [0]
+
+            def trap(argv):
+                count[0] += 1
+                return 'corte' if count[0] == cut else None
+            self.house.trap = trap if cut else None
+            self.act(central_night)
+        self.house.trap = None
+        self.turns(FOUR + 3 * 3600)
+        self.assertEqual([t for t in self.house.touched if t[1] in self.mine], [])
+        self.house.now = FOUR + DAY         # y al terminar, todo vuelve solo
+        self.act(central_night)
+        self.assertEqual(self.house.cts[112]['pending'], [])
+
     def test_a_blocked_ct_gets_nothing_ever_even_after_restarting(self):
         self.whole(1)
         since = self.house.now

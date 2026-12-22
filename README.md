@@ -49,14 +49,17 @@ Se abre un menú. Después se vuelve a él con `atalaya`.
 |---|---|---|
 | 📊 | **Paneles** (siempre) | resumen, equipos, Proxmox, tráfico web, seguridad, Cloudflare y agentes en Grafana |
 | 🔔 | **Telegram** | avisos de caídas, picos y bloqueos, y un resumen diario; llegan como tarjeta gráfica |
+| 🎛️ | **Mandos** | `/estado`, `/pendientes`, `/pausar 24h` y `/reanudar` desde el mismo chat |
+| 💾 | **Copias verificadas** (opcional) | cada domingo restaura la última copia de cada base en un clon sin red y te dice si vale |
 | 🛡️ | **CVE y parches** | analiza cada contenedor e imagen con Trivy, destaca lo que se explota de verdad (CISA KEV, EPSS) y parchea de madrugada |
 | 🚀 | **Botones** | actualiza aplicaciones y despliega tus proyectos, con snapshot y marcha atrás |
 | 🤖 | **Agentes** | revisan tus dependencias, arreglan el código si hace falta y abren la propuesta |
 | 🩺 | **Diagnóstico con IA** | si una web da errores 5xx, la IA investiga el porqué y te lo cuenta; si la causa está en el código, abre un PR con el arreglo |
-| ☁️ | **Cloudflare** (opcional) | detalle de ataques bloqueados |
+| ☁️ | **Cloudflare** (opcional) | detalle de ataques bloqueados; sin él, los intentos que ve Nginx Proxy Manager |
 
-**Cloudflare, OPNsense y Nginx Proxy Manager no son obligatorios.** Sin ellos todo lo demás
-funciona igual; sus paneles quedan sin datos. Se pueden conectar más adelante.
+**Cloudflare, OPNsense y Nginx Proxy Manager no son obligatorios.** Cada dato sale de la mejor
+fuente que tengas, y lo que no usas no aparece. Se pueden conectar más adelante y los paneles se
+rehacen solos ([qué cambia sin cada uno](GUIA.md#qué-se-ve-sin-opnsense-cloudflare-o-nginx)).
 
 <p align="center">
   <img src="docs/telegram-resumen.png" alt="Resumen diario en Telegram, con datos inventados" width="360">
@@ -86,6 +89,7 @@ flowchart TD
 | 07:00 | repaso de las dependencias de tus proyectos |
 | 09:00 | resumen del día en Telegram |
 | 04:30 | lo que pasó la prueba en un clon, si lo has activado |
+| domingo, desde las 09:00 | se restauran y comparan las copias, si tienes activado el clon de pruebas |
 | cada hora | se analiza lo nuevo o cambiado |
 | cada 6 horas | se buscan parches, versiones nuevas y correcciones que antes no existían |
 
@@ -117,6 +121,7 @@ la [guía](GUIA.md#diagnóstico-de-errores-5xx-opcional).
 | diagnosticar errores 5xx y abrir un PR con el arreglo (máx. 2 al día) | integrar ese PR y desplegarlo | |
 | 🧪 probar en un clon sin red lo que más riesgo tiene (opcional) | parches del propio Monitoring | el almacenamiento del nodo se está llenando |
 | 🌙 a las 04:30, aplicaciones e imágenes que pasaron esa prueba (opcional, apagado) | | |
+| 💾 comprobar que las copias se pueden restaurar (opcional) | | una copia que no vale |
 | deshacer lo que no queda bien o se cortó a medias | desbloquear lo que no se pudo deshacer | |
 
 **Si algo no queda bien y no se puede deshacer, ese contenedor se bloquea**: no recibe ningún cambio
@@ -124,7 +129,8 @@ más, ni solo ni con botón, hasta que digas que lo has revisado. Un reinicio no
 que se hace queda apuntado con su motivo, su duración y su resultado
 ([ADR 0006](ADRs/0006-una-sola-politica.md), [ADR 0007](ADRs/0007-historial-y-recuperacion.md)).
 
-Puedes dejar contenedores fuera de todo lo automático (**Contenedores que no se cambian solos**).
+Con `/pausar 24h` nada cambia solo durante ese tiempo; tus botones, los avisos y las copias siguen. También
+puedes dejar contenedores fuera de todo lo automático (**Contenedores que no se cambian solos**).
 
 ## 🧰 Qué necesitas
 

@@ -93,6 +93,9 @@ class Unconfigured(unittest.TestCase):
     """Recién descargado, sin configurar: no apunta a ningún equipo de nadie."""
 
     def module(self, path):
+        # Las piezas del bot leen la configuración al cargarse: aquí se cargan de nuevo.
+        for name in [name for name in sys.modules if name.split('.')[0] == 'bot']:
+            del sys.modules[name]
         with mock.patch.dict(os.environ, {'ATALAYA_CONFIG': str(ROOT / 'no-existe.json')}):
             spec = importlib.util.spec_from_file_location(path.replace('/', '_'), ROOT / path)
             module = importlib.util.module_from_spec(spec)
@@ -101,8 +104,9 @@ class Unconfigured(unittest.TestCase):
 
     def test_the_approvals_touch_nothing(self):
         app = self.module('aprobaciones.py')
-        self.assertEqual((app.APPS, app.DEPLOY, app.PANEL), ({}, {}, ''))
-        self.assertNotIn('Abrir panel', str(app.links([])))
+        from bot import comun, textos
+        self.assertEqual((app.APPS, app.DEPLOY, comun.PANEL), ({}, {}, ''))
+        self.assertNotIn('Abrir panel', str(textos.links([])))
 
     def test_the_analysis_has_no_fixed_exceptions(self):
         self.assertEqual(self.module('inventory/analisis-central.py').NEVER_PATCH, set())
@@ -180,10 +184,10 @@ class Neighbours(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'inventory').mkdir()
-            (root / 'monitoring-71.py').write_text('x', encoding='utf-8')
+            (root / 'agente.py').write_text('x', encoding='utf-8')
             central = Unconfigured().module('inventory/analisis-central.py')
-            found = central.beside('monitoring-71.py', root / 'inventory')
-            self.assertEqual(Path(found), root / 'monitoring-71.py')
+            found = central.beside('agente.py', root / 'inventory')
+            self.assertEqual(Path(found), root / 'agente.py')
 
 
 class Localizing(unittest.TestCase):

@@ -20,7 +20,8 @@ En los comandos, cambia lo que va entre `< >` por tu valor, sin los signos.
 
 **No necesitas Cloudflare ni OPNsense.** Si no los usas, sáltate los apartados 5 y 6, no marques
 **Detalle de Cloudflare** y omite con **o** los pasos 08 y 09 de la consola (y el 05 si no tienes
-Nginx Proxy Manager). Sus paneles quedarán sin datos; el resto funciona igual.
+Nginx Proxy Manager). Atalaya usa otra fuente o no enseña esa parte:
+[qué se ve sin cada uno](#qué-se-ve-sin-opnsense-cloudflare-o-nginx).
 
 ## 1. Antes de empezar
 
@@ -103,8 +104,36 @@ Safari y pulsa **Compartir** y **Añadir a pantalla de inicio**. La primera vez 
 otra vez. Si se queda en blanco es por el certificado propio: instálalo en el iPhone y márcalo como
 de confianza, o usa una dirección con certificado reconocido.
 
+**Cada cuánto se actualiza cada cosa:**
+
+| Dato | Cuándo cambia en el panel |
+|---|---|
+| CPU, memoria, estado, webs y conexión | cada minuto |
+| Versiones, parches y CVE de un equipo, si lo ha cambiado Atalaya | al terminar el cambio |
+| Lo mismo, si lo has cambiado tú | en la siguiente revisión, cada hora |
+| Todo | en el análisis de las 06:00 |
+
+El CT de Monitoring sale como un equipo más. Sus imágenes también cuentan en los CVE.
+
 Si borras un contenedor en Proxmox, deja de salir en los paneles en cuanto su agente lleva tres
 minutos callado. No se borran su clave ni sus informes.
+
+### Qué se ve sin OPNsense, Cloudflare o Nginx
+
+| No tienes | Qué hace Atalaya |
+|---|---|
+| OPNsense conectado | pregunta a Proxmox cuál es el router y prueba cada minuto, por separado, **router, Internet y DNS**. Salen en el mapa y en la tarjeta de la IP, y avisan por Telegram si fallan |
+| OPNsense o pfSense como máquina de Proxmox | el tráfico es el del nodo entero y se llama «Tráfico del nodo»: incluye tu red local, no solo Internet |
+| Cloudflare | los intentos de ataque se leen del registro de Nginx Proxy Manager, con IP y país. La sección se llama «Ataques» |
+| Nginx Proxy Manager | no salen las webs, su disponibilidad ni el tráfico |
+| Ni Cloudflare ni Nginx | tampoco sale la sección de ataques |
+
+- **Nginx avisa, no bloquea.** Son intentos que han llegado a tu casa y nadie los está parando; los paneles
+  y la tarjeta lo dicen. Si una web tuya respondió con éxito a uno, sale en rojo.
+- Se cuentan las rutas que buscan los atacantes y las respuestas 403, 429 y 444. Una respuesta 401 no:
+  muchas aplicaciones la dan en uso normal.
+- Si algo que sí tienes deja de funcionar no desaparece: sale en rojo.
+- Al añadir o quitar Cloudflare o Nginx, los paneles se rehacen solos en menos de una hora.
 
 Los paneles se llenan al conectar tus equipos. Abre la consola:
 
@@ -179,8 +208,8 @@ instalación de Telegram con la opción de actualizar. Se sigue registrando en l
 deja de avisar.
 
 **Si cambia tu IP pública** llega una tarjeta con la anterior y la nueva, para que revises lo que
-apunte a la anterior (DNS, WireGuard). Se comprueba cada 10 minutos, preguntando a Cloudflare; no
-cambia nada por sí solo.
+apunte a la anterior (DNS, WireGuard). Se comprueba cada 10 minutos, preguntando a Cloudflare o, si no
+contesta, a ipify; no cambia nada por sí solo.
 
 ## 5. Cloudflare (opcional)
 
@@ -540,6 +569,33 @@ echo "/dev/pve2/copias /mnt/copias-sata ext4 defaults,nofail 0 2" >> /etc/fstab
 mount /mnt/copias-sata && chmod 700 /mnt/copias-sata
 ```
 
+### Comprobar que las copias valen (opcional)
+
+Que una copia termine sin error no demuestra que se pueda restaurar. Si tienes activado el
+[clon de pruebas](#clon-de-pruebas-opcional), los domingos desde las 09:00, con el nodo tranquilo, se
+prueba la última copia de cada base:
+
+| Base | Qué se exige |
+|---|---|
+| PostgreSQL, MySQL y MariaDB en Docker | que se restaure sin un solo error en un motor vacío de la misma versión y tenga todas las tablas y filas de la copia |
+| SQLite | `integrity_check` correcto y tablas legibles |
+| BoltDB | cabeceras, sumas de control y páginas correctas |
+
+Además, que tenga menos de 2 días, que la del segundo disco sea idéntica y que no haya perdido más de la
+mitad de las filas desde la semana anterior. Llega una tarjeta con el resultado de cada base.
+
+- Se clona **un solo CT**, el más pequeño con base de datos en Docker, sin red, y se borra al acabar. A ese
+  clon se le pasan las imágenes de los demás motores. Nunca se restaura sobre una base real.
+- Una copia que no vale es un aviso rojo, pero no frena los parches: antes de cada cambio se hace otra.
+- Si no se pudo probar (sin sitio, en pausa, o el clon no arrancó), dice «sin probar», nunca «bien».
+- Las bases instaladas en el CT sin Docker salen como no comprobadas.
+
+A mano, y para apagarlo `"verificar_copias": false`:
+
+```bash
+python3 /opt/atalaya/aprobaciones.py verificar-copias
+```
+
 Las copias siguen **en la misma máquina**: no protegen de perder el equipo entero. No se restauran solas. En
 el clon de pruebas y en el CT real se mira además que cada servidor de base de datos conteste y no
 tenga menos tablas que antes.
@@ -619,6 +675,26 @@ python3 /opt/agente/propuesta.py unidades
 
 ## 11. Bloqueos, historial y ajustes
 
+### Mandos de Telegram
+
+En el chat del bot, tú y nadie más:
+
+| Escribe | Qué hace |
+|---|---|
+| `/estado` | equipos en marcha, bloqueados, pausa, almacenamiento, lo que se está haciendo y los últimos cambios |
+| `/pendientes` | lo programado con su hora, lo que espera tu botón y lo bloqueado, con su motivo |
+| `/pausar 24h` | nada cambia solo durante ese tiempo. Admite horas (`3h`) y días (`2d`); sin número, 24 horas; como mucho 7 días |
+| `/reanudar` | quita la pausa |
+
+- La pausa frena los parches de las 04:00, lo programado de las 04:30, las altas de equipos nuevos y las
+  pruebas en un clon. **Siguen** los botones, los avisos, los análisis y las copias de cada noche.
+- Siempre tiene final, avisa al terminar y sobrevive a un reinicio. No corta lo que ya esté a medias.
+- `/reanudar` **no desbloquea** un equipo que espera tu revisión.
+- Contesta aunque haya una actualización larga en marcha. Los botones sí esperan su turno.
+- No frena los PR del agente en GitHub: no cambian ningún equipo.
+
+Sin Telegram, desde el nodo: `python3 /opt/atalaya/aprobaciones.py pausar 24h` y `reanudar`.
+
 ### Cuando un equipo queda bloqueado
 
 Si un cambio sale mal y la marcha atrás tampoco lo deja bien, llega una tarjeta 🔴 y ese equipo queda
@@ -690,6 +766,7 @@ algo a medias.
 | `recursos_actualizar` | 4 núcleos, 6 GB, 2 GB | máquina prestada mientras algo se actualiza o se construye |
 | `apps_recursos` | Vaultwarden | lo mismo, para una aplicación concreta |
 | `copias_segundo_disco` | vacío | carpeta de otro disco donde repetir las copias |
+| `verificar_copias` | igual que `sandbox` | comprobar cada domingo que las copias se restauran: `true` o `false` |
 | `telegram_modo` | `grafico` | `grafico`, `auto` (tarjeta solo en lo crítico) o `texto` |
 | `ips_propias` | vacío | tus IP públicas: sus accesos fallidos no avisan |
 | `ia_diagnostico` | `true` | la IA investiga los errores 5xx |
@@ -707,6 +784,7 @@ algo a medias.
 | El análisis de CVE falla | comprueba Trivy: `pct exec <CT de Monitoring> -- trivy --version` |
 | Una pieza no se instaló | `atalaya` → **Añadir piezas** |
 | «En marcha: CT …» al actualizar Atalaya | hay un cambio a medias: espera a que acabe y repite |
+| No se actualiza nada solo | escribe `/estado` al bot: puede haber una pausa |
 | Un equipo no se actualiza | mira si está bloqueado: `python3 /opt/atalaya/aprobaciones.py historial <CT>` |
 
 Al pedir ayuda, **no pegues tokens, claves ni cabeceras de autorización**, ni capturas donde salgan.

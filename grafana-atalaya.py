@@ -14,11 +14,15 @@ FILES = ('base.js', 'base.css', 'cabecera.js', 'kpi.js', 'mapa.js', 'lateral.js'
          'actividad.js', 'panorama.js', 'tactil.js', 'armazon.js', 'movil.js', 'nativo.js', 'movil.css')
 
 
+# Lo que hay en esta instalación; grafana-elite.py lo mira al generar los paneles.
+CASA = {'cloudflare': True, 'npm': True}
+
+
 def ui(name):
     """Dentro del CT el código de los paneles viaja en ATALAYA_UI; en el repositorio, en atalaya-ui/."""
-    if 'ATALAYA_UI' in globals():
-        return globals()['ATALAYA_UI'][name]
-    return (Path(__file__).with_name('atalaya-ui') / name).read_text(encoding='utf-8')
+    text = (globals()['ATALAYA_UI'][name] if 'ATALAYA_UI' in globals()
+            else (Path(__file__).with_name('atalaya-ui') / name).read_text(encoding='utf-8'))
+    return text.replace('const CASA = {"cloudflare": true, "npm": true};', 'const CASA = %s;' % json.dumps(CASA), 1)
 
 
 BOOT = '''
@@ -34,8 +38,9 @@ TODO = 'TODO'
 NODE_CPU = '100 * max(infra_pve_cpu{recurso=~"node/.+"})'
 NODE_MEM = '100 * max(infra_pve_mem{recurso=~"node/.+"}) / max(infra_pve_maxmem{recurso=~"node/.+"})'
 # Sin rate(): el contador no acaba en _total y Grafana le pone un aviso al panel.
-NET = ('sum(clamp_min(infra_pve_net%s{nombre=~"(?i).*(opnsense|pfsense).*"} - '
-       'infra_pve_net%s{nombre=~"(?i).*(opnsense|pfsense).*"} offset 5m, 0)) / 300')
+FIREWALL = '{nombre=~"(?i).*(opnsense|pfsense).*"}'
+NET = ('(sum(clamp_min(infra_pve_netin' + FIREWALL + ' - infra_pve_netin' + FIREWALL + ' offset 5m, 0)) / 300) '
+       'or sum(infra_nodo_red{sentido="in"})')     # el del nodo solo existe sin cortafuegos en Proxmox
 UPTIME = 'avg(100 * avg_over_time(probe_success[24h]%s))'
 CVE = 'sum(infra_cve_total{prioridad="critica"}%s)'
 EVENTS = '{job="infra_agente"} |~ `"tipo": "(codigo|ejecucion|ciclo|propuesta)"`'
@@ -70,10 +75,10 @@ PANELS = {
         now('pcpu', 'max by(nombre) (100 * infra_pve_cpu{recurso=~"lxc/.+"})'),
         now('pmem', 'max by(nombre) (100 * infra_pve_mem{recurso=~"lxc/.+"} '
                     '/ infra_pve_maxmem{recurso=~"lxc/.+"})'),
-        now('net', NET % ('in', 'in'))]),
+        now('net', NET), now('nodo', 'infra_nodo_red')]),
     'lateral': (18, 7, 6, 13, '24h', [
         now('todo', TODO), over('cpur', NODE_CPU), over('memr', NODE_MEM),
-        now('net', NET % ('in', 'in')), over('inr', NET % ('in', 'in')), logs('log', EVENTS)]),
+        now('net', NET), over('inr', NET), now('nodo', 'infra_nodo_red'), logs('log', EVENTS)]),
     'servicios': (0, 20, 24, 7, '24h', [
         over('hist', 'min by(web) (probe_success)'),
         now('lat', 'avg by(web) (probe_duration_seconds)'),
@@ -116,17 +121,82 @@ def panel(ident, name, todo):
 
 
 IP = '''def ip_publica(known={}):
-    """La IP con la que sale a Internet, preguntada a Cloudflare como mucho una vez por hora."""
+    """La IP con la que sale a Internet, preguntada como mucho una vez por hora."""
     if time.time() - known.get('at', 0) > (3600 if known.get('ip') else 600):
         known['at'] = time.time()
-        try:
-            with urllib.request.urlopen('https://www.cloudflare.com/cdn-cgi/trace', timeout=8) as answer:
-                found = re.search(r'^ip=(.+)$', answer.read(4096).decode(), re.M)
-            address = ipaddress.ip_address(found.group(1).strip())
-            known['ip'] = str(address) if address.is_global else ''
-        except Exception as error:
-            print('ip publica', type(error).__name__, flush=True)
+        for service in ('https://www.cloudflare.com/cdn-cgi/trace', 'https://api.ipify.org'):
+            try:
+                with urllib.request.urlopen(service, timeout=8) as answer:
+                    found = re.search(r'^(?:ip=)?([^=\\s]+)$', answer.read(4096).decode(), re.M)
+                address = ipaddress.ip_address(found.group(1))
+                known['ip'] = str(address) if address.is_global else ''
+                break
+            except Exception as error:
+                print('ip publica', type(error).__name__, flush=True)
     return ['infra_ip_publica{ip="%s"} 1' % known['ip']] if known.get('ip') else []
+
+
+'''
+# Lo que contaría un OPNsense, para quien no lo tiene. Con él configurado, manda él.
+SALIDAS = r'''import socket
+
+
+def proxmox(path):
+    """Una consulta de solo lectura a Proxmox, con el acceso que ya hay."""
+    c = json.loads((config / "pve.json").read_text())
+    req = urllib.request.Request(c["url"].split("/api2/json")[0] + "/api2/json" + path,
+                                 headers={"Authorization": c["authorization"]})
+    ctx = ssl.create_default_context(cafile=c.get("ca"))
+    return json.load(urllib.request.urlopen(req, context=ctx, timeout=8))["data"]
+
+
+def contesta(host, *ports, rechazo=False):
+    """¿Hay alguien en esa dirección? Con «rechazo», negar la conexión también es contestar."""
+    for port in ports:
+        try:
+            socket.create_connection((host, port), 2).close()
+            return True
+        except ConnectionRefusedError:
+            if rechazo:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def salidas(lines, known={}):
+    """Tráfico del nodo sin cortafuegos en Proxmox; y router, Internet y DNS sin OPNsense."""
+    text, out = "\n".join(lines), []
+    nodes = list(dict.fromkeys(re.findall(r'recurso="node/([\w.-]+)"', text)))
+    if nodes and not re.search(r'nombre="[^"]*(?:opnsense|pfsense)', text, re.I):
+        try:
+            rows = proxmox("/nodes/" + nodes[0] + "/rrddata?timeframe=hour&cf=AVERAGE")
+            row = [r for r in rows if r.get("netin") is not None and r.get("netout") is not None][-1]
+            out += ['infra_nodo_red{sentido="%s"} %s' % (k[3:], float(row[k])) for k in ("netin", "netout")]
+        except Exception as error:
+            print("trafico del nodo", type(error).__name__, flush=True)
+    if (config / "opnsense.json").exists():
+        return out
+    if nodes and time.time() - known.get("at", 0) > (3600 if known.get("router") else 300):
+        known["at"] = time.time()
+        try:
+            router = next((str(ipaddress.IPv4Address(i["gateway"])) for node in nodes
+                           for i in proxmox("/nodes/" + node + "/network") if i.get("gateway") and i.get("active")), "")
+            # Uno que nunca contesta no se puede dar por caído: solo se sabe que va cuando hay Internet.
+            known.update(router=router, habla=bool(router) and contesta(router, 443, 80, 53, rechazo=True))
+        except Exception as error:
+            print("router", type(error).__name__, flush=True)
+    internet = any(contesta(ip, 443) for ip in ("1.1.1.1", "8.8.8.8", "9.9.9.9"))
+    if known.get("router"):
+        up = internet or contesta(known["router"], 443, 80, 53, rechazo=True)
+        if up or known.get("habla"):
+            out.append('infra_gateway{nombre="Router",ip="%s"} %d' % (known["router"], up))
+    try:
+        socket.getaddrinfo("example.com", 443)
+        dns = True
+    except OSError:
+        dns = False
+    return out + ['infra_gateway{nombre="Internet"} %d' % internet, 'infra_gateway{nombre="DNS"} %d' % dns]
 
 
 '''
@@ -186,6 +256,9 @@ def colector(source):
             raise SystemExit('El colector no es el esperado: no se toca nada.')
         source = source.replace('def external():', IP + 'def external():', 1)
         source = source.replace(SAVE, SAVE.replace('join(lines)', 'join(lines + ip_publica())'), 1)
+    if 'def salidas(' not in source:
+        source = source.replace('def external():', SALIDAS + 'def external():', 1)
+        source = source.replace('lines + ip_publica()', 'lines + ip_publica() + salidas(lines)', 1)
     return sin_borrados(source)
 
 
@@ -305,11 +378,13 @@ PAGINAS = {
             cifra('Última hora', de('Última hora'), icon='pulse'),
             cifra('IP distintas', de('IP distintas'), icon='link'),
             cifra('Países', de('Países'), icon='globe'),
+            cifra('Respondidos por tus webs', de('Respondidos por tus webs'), alert='bad', icon='alert'),
             cifra('Buscando secretos', de('Buscando secretos'), alert='warn', icon='alert'),
             cifra('Frente al día anterior', de('Frente al día anterior'), unit='%', signo=True))),
         ('horas', 0, 5, 24, 9, curva('Bloqueos por hora', (de('Cuándo  /  Bloqueos por hora'), ''),
             nombre=['accion'], icon='shield',
-            traduce={'block': 'Bloqueados', 'managed_challenge': 'Desafío', 'js_challenge': 'Desafío JS', 'challenge': 'Desafío'})),
+            traduce={'block': 'Bloqueados', 'managed_challenge': 'Desafío', 'js_challenge': 'Desafío JS', 'challenge': 'Desafío',
+                      'respondida': 'La web respondió', 'rechazada': 'La web lo rechazó'})),
         ('dominios', 0, 14, 8, 11, barras('Dominios más atacados', de('Dominios  /  Más atacados'),
             nombre=['web'], icon='globe')),
         ('rutas', 8, 14, 8, 11, barras('Qué buscan', de('Rutas  /  Qué buscan'), nombre=['ruta'], icon='code')),
@@ -666,6 +741,10 @@ def portada(doc, todo='vector(0) > 0'):
         y = max(cell['spec']['y'] + cell['spec']['height'] for cell in detail)
     cells = []
     for number, (name, (x, top, width, height, *_)) in enumerate(PANELS.items()):
+        if not CASA['npm']:                            # sin proxy no hay webs que vigilar
+            if name == 'servicios':
+                continue
+            top = PANELS['servicios'][1] if name == 'actividad' else top
         key = 'atalaya-' + name
         spec['elements'][key] = panel(900 + number, name, todo)
         cells.append({'kind': 'GridLayoutItem', 'spec': {

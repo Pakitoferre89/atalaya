@@ -360,7 +360,7 @@ def ranking(title, grid, expr, legend, color, links=(), description=''):
 def unwatched():
     """Lo que ningún análisis cubre, para que no falte en silencio."""
     watched = f'max by(maquina) ({named("max by(equipo) (infra_senal)")})'
-    machines = ('label_replace(infra_pve_status{recurso=~"(lxc|qemu)/.+",nombre!="Monitoring"}, '
+    machines = ('label_replace(infra_pve_status{recurso=~"(lxc|qemu)/.+"}, '
                 '"maquina", "$1", "nombre", "(.*)") unless on(maquina) (' + watched + ')')
     state = [{'type': 'value', 'options': {
         '0': {'text': '○ Apagado', 'color': '#6e7180', 'index': 0},

@@ -24,6 +24,8 @@ AT = (4, 30)                    # hora a la que se aplica lo que pasó la prueba
 WINDOW = 150 * 60               # hasta las 07:00; después, a la noche siguiente
 WARN, STOP = 85, 92             # % de almacenamiento: se avisa / no se cambia nada
 AUTOMATIC = ('noche', 'programada')      # quién lo lanza sin que nadie pulse
+PAUSE, LONGEST = 86400, 7 * 86400       # lo que dura una pausa si no se dice, y como mucho
+UNREADABLE = float('inf')       # la pausa está en un fichero que no se puede leer
 ALL = '*'                       # bloqueados todos: el registro no se podía leer
 LEGACY = Path('/var/lib/aprobaciones/estado.json')       # donde el bot apuntaba «revisar» antes
 CHANGES = {'set', 'stop', 'start', 'reboot', 'shutdown', 'destroy', 'rollback', 'snapshot',
@@ -69,6 +71,7 @@ class Policy:
         self.cfg, self.node, self.excluded, self.old = cfg, node, set(excluded), old
         self.journal = historial.Journal()
         self.path = historial.folder() / 'bloqueos.json'
+        self.pause_path = historial.folder() / 'pausa.json'
 
     # --- la decisión ------------------------------------------------------------
     def decide(self, ct, kind, who='boton', now=None, at=None, trial=True, delivered=True):
@@ -91,9 +94,15 @@ class Policy:
             full = self.full(ct)
             if full:
                 return No('almacen', full)
+        if (who in AUTOMATIC or who == 'prueba') and kind != 'limpieza':
+            until = self.paused(now)
+            if until:
+                return No('pausa', 'Atalaya está en pausa' + (
+                    ': no se puede leer hasta cuándo.' if until == UNREADABLE else
+                    dt.datetime.fromtimestamp(until).strftime(' hasta el %d/%m a las %H:%M.')))
         if who not in AUTOMATIC:
             return None
-        if ct == self.cfg.get('monitoring_ct') and not self.cfg.get('parchear_monitoring'):
+        if kind != 'alta' and ct == self.cfg.get('monitoring_ct') and not self.cfg.get('parchear_monitoring'):
             return No('monitoring', 'Monitoring solo se cambia con tu botón (parchear_monitoring).')
         if kind not in ('alta', 'limpieza') and ct in self.excluded | set(self.cfg.get('no_parchear') or ()):
             return No('excluido', 'Está excluido de lo automático (no_parchear).')
@@ -113,7 +122,7 @@ class Policy:
         """Lanza Refused si no se puede. Lo que se impide también queda en el historial."""
         no = self.decide(ct, kind, who, **facts)
         if no:
-            if no.code not in ('excluido', 'monitoring'):       # eso es así cada noche
+            if no.code not in ('excluido', 'monitoring', 'pausa'):       # eso ya se sabe
                 with contextlib.suppress(OSError):
                     self.journal.note(ct, kind, who, 'impedida', no.text)
             raise Refused(no)
@@ -141,6 +150,43 @@ class Policy:
         pudiera escribir, seguiría abierta, que también impide tocarlo."""
         self.block(op.ct, why, data.get('snapshot'), op.id)
         op.finish('revisar', why, **data)
+
+    # --- pausa ---------------------------------------------------------------------
+    def paused(self, now=None):
+        """Hasta cuándo está parado lo automático, o None. Si no se puede leer, está parado."""
+        now = time.time() if now is None else now
+        try:
+            until = int(json.loads(self.pause_path.read_text(encoding='utf-8'))['hasta'])
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError):
+            return UNREADABLE
+        if until > now + LONGEST + 86400:       # nadie ha podido pedir eso: siempre tiene final
+            return UNREADABLE
+        return until if until > now else None
+
+    def pause(self, until, who):
+        historial.write_atomic(self.pause_path, json.dumps(dict(hasta=int(until), desde=int(time.time()))))
+        with contextlib.suppress(OSError):
+            self.journal.note(ALL, 'pausa', who, 'hecho', dt.datetime.fromtimestamp(until).strftime(
+                'Nada automático hasta el %d/%m a las %H:%M'))
+
+    def resume(self, who):
+        """Quita la pausa; los bloqueos no los toca. Dice si había alguna."""
+        try:
+            self.pause_path.unlink()
+        except FileNotFoundError:
+            return False
+        with contextlib.suppress(OSError):
+            self.journal.note(ALL, 'reanudar', who, 'hecho', 'Lo automático vuelve a su hora')
+        return True
+
+    def over(self, now):
+        """¿Acaba de terminar una pausa? Solo lo dice una vez."""
+        if not self.pause_path.exists() or self.paused(now):
+            return False
+        self.pause_path.unlink(missing_ok=True)
+        return True
 
     # --- bloqueos ----------------------------------------------------------------
     def blocks(self):

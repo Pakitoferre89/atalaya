@@ -540,6 +540,9 @@ class Install(Base):
                 name = 'seguridad' if uid == 'infra-seguridad' else uid
                 (base / 'dashboards' / f'{name}.json').write_text(json.dumps(doc), encoding='utf-8')
             original = (base / 'dashboards/infra-npm.json').read_text(encoding='utf-8')
+            (base / 'runtime/collector/keys').mkdir(parents=True)
+            (base / 'runtime/collector/keys/npm.key').write_text('x')
+            (base / 'runtime/collector/guard.json').write_text('{"cf": {}, "cf": {"zones": []}}')
             with mock.patch.object(elite, 'BASE', base), mock.patch.object(elite, 'restart'), \
                     mock.patch('builtins.print'):
                 elite.install()
@@ -917,7 +920,7 @@ class Summary(Base):
         panel = self.panel('infra-inicio', 'Salidas a Internet')
         self.assertIn('infra_gateway', panel['targets'][0]['expr'])
         self.assertEqual((panel['gridPos']['y'], panel['gridPos']['h'], panel['gridPos']['w']), (4, 3, 24))
-        self.assertEqual(panel['fieldConfig']['defaults']['noValue'], 'OPNsense sin conectar')
+        self.assertEqual(panel['fieldConfig']['defaults']['noValue'], 'Sin datos')
         todo = self.panel('infra-inicio', 'Qué atender ahora')
         self.assertEqual(todo['gridPos']['y'], 7)
 

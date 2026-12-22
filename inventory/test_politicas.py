@@ -78,8 +78,10 @@ class Permiso(Escenario):
     def test_nobody_goes_around_the_only_way_in(self):
         """Fuera de Node.pct no hay ninguna orden de Proxmox que cambie un CT."""
         verbs = '|'.join(politicas.CHANGES)
+        pieces = [path.relative_to(root).as_posix() for path in (root / 'bot').glob('*.py')]
+        self.assertGreater(len(pieces), 5)
         for name in ('aprobaciones.py', 'sandbox.py', 'recuperacion.py', 'politicas.py', 'historial.py',
-                     'inventory/analisis-central.py'):
+                     'inventory/analisis-central.py', *pieces):
             text = (root / name).read_text(encoding='utf-8')
             self.assertEqual(re.findall(rf"""['"](?:pct|qm)['"], *['"](?:{verbs})['"]""", text), [], name)
 

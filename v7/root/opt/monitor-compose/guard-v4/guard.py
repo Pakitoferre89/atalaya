@@ -72,6 +72,50 @@ def transitions(state,events,now):
     return out
 def utc(t):
     return dt.datetime.fromtimestamp(t,dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+def lugar(v,state):
+    other=v['clientCountryName']
+    try:ip=ipaddress.ip_address(v.get('clientIP') or '')
+    except ValueError:return other
+    if not ip.is_global:return other
+    known=state.setdefault('paises',{})
+    ip=str(ip)
+    if ip in known:return known[ip]
+    if time.time()<state.get('dbip_pausa',0):return other
+    try:code=str(api('https://api.db-ip.com/v2/free/'+ip).get('countryCode'))
+    except Exception:
+        state['dbip_pausa']=time.time()+600
+        return other
+    if not re.fullmatch('[A-Z]{2}',code) or code=='ZZ':return other
+    while len(known)>=3000:del known[next(iter(known))]
+    known[ip]=code
+    return code
+# Lo que se busca en una web ajena. Con Cloudflare lo cuenta él; sin él, se mira en el registro de Nginx.
+PROBES=r'(?i)(\.env|\.git|\.aws|\.ssh|wp-login|wp-admin|xmlrpc|phpmyadmin|\.sql|backup)'
+def nginx(state,now):
+    """Los intentos que han llegado a las webs. Nginx los apunta, pero no los para."""
+    end=now-30                                  # margen para lo que tarda en llegar el registro
+    start=max(state.get('nginx',0),end-600)
+    if end<=start:return 'OK'
+    r=api(LOKI+'query_range?'+parse.urlencode({'query':'{job="npm"} | json | estado=~"403|429|444" or ruta=~`.*'+PROBES+'.*`',
+        'start':start*10**9,'end':end*10**9,'limit':1000,'direction':'forward'}))
+    if r['status']!='success':raise ValueError()
+    lines=[v for s in r['data']['result'] for v in s['values']]
+    if len(lines)>=1000:print('Nginx: 1000 intentos o más en una vuelta, se guardan los primeros',flush=True)
+    out=[]
+    for ts,line in sorted(lines):
+        try:
+            v=json.loads(line)
+            if not ipaddress.ip_address(v['ip']).is_global:continue      # la red de casa no ataca
+            code=int(v['estado'])
+        except (ValueError,KeyError,TypeError):continue
+        route=str(v.get('ruta') or '')
+        out.append(dict(fecha=utc(int(ts)//10**9),web=web(str(v.get('web') or '')),
+            accion='respondida' if code<400 else 'rechazada',fuente='sondeo' if re.search(PROBES,route) else 'rechazo',
+            pais=lugar(dict(clientIP=v['ip'],clientCountryName=str(v.get('pais') or '-')),state),ip=v['ip'],
+            ruta=route[:120],metodo=str(v.get('metodo') or '')[:10],agente=str(v.get('ua') or v.get('agente') or '')[:120],estado=str(code)))
+    push('infra_waf',out)
+    state['nginx']=end
+    return 'OK'
 def cloud(c,state,now):
     # Overlap windows to allow for delayed analytics. Keep zone and Ray IDs locally.
     seen={k:t for k,t in state.get('seen',{}).items() if now-t<1800}
@@ -108,6 +152,7 @@ def persist(state):
     t=S.with_suffix('.tmp')
     t.write_text(json.dumps(state)); t.replace(S)
 def cycle(c,state,now):
+    state.setdefault('active',{})               # sin una sola visita también hay que decir que funciona
     status=dict(cloudflare='Desactivado',telegram='En espera' if c.get('tg') else 'Desactivado')
     try:
         alerts=api('http://prometheus:9090/api/v1/alerts')['data']['alerts']
@@ -140,6 +185,9 @@ def cycle(c,state,now):
             except Exception as e:state['cf_status']=error(e)
             state['poll']=now
         status['cloudflare']=state.get('cf_status','En espera')
+    else:
+        try:status['ataques']=nginx(state,now)
+        except Exception as e:status['ataques']=error(e)
     if pending and now-state.get('last_group',0)>=600:
         text='Seguridad web · '+utc(now)+'\n'+'\n'.join(f'{k} · {n}' for k,n in sorted(pending.items()))
         if c.get('tg'):

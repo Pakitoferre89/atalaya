@@ -3,7 +3,8 @@
 // grafana-atalaya.py delante de este código.
 const SECCIONES = [['infra-inicio', 'Resumen', 'casa', ''], ['infra-servicios', 'Equipos', 'equipo', ''], ['infra-pve', 'Proxmox', 'cubo', ''],
   ['infra-seguridad', 'Seguridad', 'escudo', ''], ['infra-npm', 'Tráfico', 'pulso', 'Visitas, errores y conexiones'],
-  ['infra-cloudflare', 'Cloudflare', 'nube', 'Bloqueos y ataques'], ['infra-agentes', 'Agentes IA', 'chispa', 'Repasos y propuestas']];
+  ['infra-cloudflare', ATAQUES, 'nube', CASA.cloudflare ? 'Bloqueos y ataques' : 'Intentos vistos en Nginx'],
+  ['infra-agentes', 'Agentes IA', 'chispa', 'Repasos y propuestas']].filter(s => !OCULTAS.includes(s[0]));
 const FIJAS = 4;                                        // las que están siempre en la barra; el resto, en «Más»
 const PERIODOS = [['now-15m', '15 min'], ['now-1h', '1 h'], ['now-3h', '3 h'], ['now-6h', '6 h'], ['now-24h', '24 h'],
   ['now-26h', '26 h'], ['now-7d', '7 días'], ['now-30d', '30 días']];

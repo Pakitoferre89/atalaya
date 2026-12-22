@@ -14,6 +14,7 @@ from pathlib import Path
 os.environ['ATALAYA_CONFIG'] = str(Path(__file__).with_name('config-pruebas.json'))
 root = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(root), str(root / 'inventory')]
+import historial
 from simulador import sitio
 
 
@@ -25,6 +26,7 @@ def load(name, path):
 
 
 app = load('aprobaciones', root / 'aprobaciones.py')
+from bot import comun, diagnostico, telegram, textos
 central = load('central', root / 'inventory/analisis-central.py')
 
 ME, NOW = 111, 1797715200
@@ -192,7 +194,7 @@ class Pictures(unittest.TestCase):
         return self.send('sendMessage', dict(chat_id=ME, text=text, parse_mode='HTML', **more))
 
     def test_a_card_goes_as_a_picture_with_its_buttons(self):
-        markup = app.keyboard(('Actualizar', 'a:x'))
+        markup = comun.keyboard(('Actualizar', 'a:x'))
         sent = self.card(reply_markup=markup)
         method, body, files = self.calls[0]
         self.assertEqual((method, files['photo'], body['reply_markup']), ('sendPhoto', b'PNG', markup))
@@ -201,7 +203,7 @@ class Pictures(unittest.TestCase):
 
     def test_editing_a_picture_redraws_it(self):
         self.card()
-        markup = app.keyboard(('Confirmar', 'c:x'))
+        markup = comun.keyboard(('Confirmar', 'c:x'))
         self.send('editMessageText', dict(chat_id=ME, message_id=1, parse_mode='HTML',
                                           text=self.CARD + '\n\n⏳ En marcha…', reply_markup=markup))
         method, body, files = self.calls[-1]
@@ -233,16 +235,16 @@ class Pictures(unittest.TestCase):
         self.assertEqual([c[0] for c in self.calls], ['sendMessage', 'sendMessage', 'sendPhoto'])
 
     def test_the_picture_reads_without_tags_or_emoji(self):
-        art = app.picture_of(self.CARD)
+        art = telegram.picture_of(self.CARD)
         self.assertEqual((art['title'], art['tone']), ('3 de seguridad', 'warn'))
         words = json.dumps(art['body'], ensure_ascii=False)
         self.assertIn('openssl 3.5', words)
         self.assertNotIn('<', words)
-        done = app.picture_of(self.CARD + '\n\n✅ Terminado.')
+        done = telegram.picture_of(self.CARD + '\n\n✅ Terminado.')
         self.assertEqual(done['tone'], 'good')
 
     def test_the_caption_is_short_but_keeps_links(self):
-        short = app.short_caption(self.CARD + '\n' + 'detalle largo\n' * 200 + '\n⚠️ Se corta.')
+        short = telegram.short_caption(self.CARD + '\n' + 'detalle largo\n' * 200 + '\n⚠️ Se corta.')
         self.assertLessEqual(len(short), 1024)
         self.assertIn('https://example.com/cve', short)
         self.assertIn('Se corta', short)
@@ -308,7 +310,7 @@ class Redaction(unittest.TestCase):
                 'password=hunter2 token: "s3cr3t" ip6 2001:db8::1 '
                 'jwt eyJhbGciOi.eyJzdWIiOi.SflKxwRJSM key=Zx9Yw8Vv7Uu6Tt5Ss4Rr3Qq2 '
                 'abcdef0123456789abcdef0123456789')
-        clean = app.redact(text)
+        clean = historial.redact(text)
         for leaked in ('203.0.113.7', 'ana@example.com', 'abc.def', 'hunter2', 's3cr3t',
                        '2001:db8', 'eyJhbGciOi', 'Zx9Yw8Vv7Uu6Tt5Ss4Rr3Qq2',
                        'abcdef0123456789abcdef0123456789'):
@@ -316,15 +318,15 @@ class Redaction(unittest.TestCase):
         self.assertIn('POST /login 500', clean)
 
     def test_times_are_not_taken_for_addresses(self):
-        self.assertEqual(app.redact('a las 19:57:59 falla'), 'a las 19:57:59 falla')
+        self.assertEqual(historial.redact('a las 19:57:59 falla'), 'a las 19:57:59 falla')
 
     def test_the_clues_stay(self):
         line = ('Error: PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED caching_sha2_password '
                 '/usr/src/app/src/db/connection.js:12')
-        self.assertEqual(app.redact(line), line)
+        self.assertEqual(historial.redact(line), line)
 
     def test_it_is_cut(self):
-        self.assertEqual(len(app.redact('x ' * 10000)), 6000)
+        self.assertEqual(len(historial.redact('x ' * 10000)), 6000)
 
 
 class Diagnose(Base):
@@ -380,7 +382,7 @@ class Diagnose(Base):
         self.node.outputs['diagnosticar'] = answer or self.FIXABLE
         self.node.outputs['arreglar'] = json.dumps(
             dict(estado='pr', url='https://github.com/usuario/club_reservas/pull/9', motivo=''))
-        with mock.patch.object(app, 'ARREGLO_AUTO', auto):
+        with mock.patch.object(diagnostico, 'ARREGLO_AUTO', auto):
             self.service.diagnose(NOW)
 
     def fixes(self):
@@ -423,13 +425,13 @@ class Diagnose(Base):
         self.node.outputs['arreglar'] = json.dumps(
             dict(estado='nada', url='', motivo='La causa no está en el código.'))
         self.node.outputs['diagnosticar'] = self.FIXABLE
-        with mock.patch.object(app, 'ARREGLO_AUTO', True):
+        with mock.patch.object(diagnostico, 'ARREGLO_AUTO', True):
             self.service.diagnose(NOW)
         self.assertIn('La causa no está en el código.', self.last_card())
         self.assertNotIn('🟢', self.last_card())
 
     def test_two_automatic_pull_requests_a_day_at_most(self):
-        day = app.dt.datetime.fromtimestamp(NOW).strftime('%Y-%m-%d')
+        day = datetime.datetime.fromtimestamp(NOW).strftime('%Y-%m-%d')
         self.state['diagnoses'] = dict(day=day, n=0, fixes=2)
         self.fixable(auto=True)
         self.assertEqual(self.fixes(), [])
@@ -438,7 +440,7 @@ class Diagnose(Base):
     def test_a_broken_agent_does_not_lose_the_diagnosis(self):
         self.node.outputs['diagnosticar'] = self.FIXABLE
         self.node.outputs['arreglar'] = RuntimeError('boom')
-        with mock.patch.object(app, 'ARREGLO_AUTO', True):
+        with mock.patch.object(diagnostico, 'ARREGLO_AUTO', True):
             self.service.diagnose(NOW)
             self.service.diagnose(NOW + 30)
         self.assertIn('Diagnóstico · v.es', self.sent())
@@ -540,7 +542,7 @@ class Diagnose(Base):
         self.assertIn('Causa: otra', self.sent())
 
     def test_it_can_be_switched_off(self):
-        with mock.patch.object(app, 'DIAGNOSE', False):
+        with mock.patch.object(diagnostico, 'DIAGNOSE', False):
             self.service.diagnose(NOW)
         self.assertEqual(self.node.inputs, [])
 
@@ -768,8 +770,8 @@ class Exploited(Base):
         self.assertNotIn('─', text)                     # la fuente de la imagen no lo dibuja
         self.assertIn('\n\n<b>CVE-2026-2222</b>', text)
         self.assertIn('Dónde (1):</b> ', text)
-        self.assertEqual(app.picture_of(text)['title'], '2 fallos que ya se explotan')
-        caption = app.short_caption(text)
+        self.assertEqual(telegram.picture_of(text)['title'], '2 fallos que ya se explotan')
+        caption = telegram.short_caption(text)
         for cve in ('CVE-2026-1111', 'CVE-2026-2222'):
             row = next(line for line in caption.split('\n') if f'osv.dev/vulnerability/{cve}' in line)
             self.assertTrue(row.endswith(f'de {cve}'), row)
@@ -1263,7 +1265,7 @@ class Relay(Base):
         self.service.say = lambda text, markup=None: sent.append(markup)
         self.service.relay(NOW)
         urls = [row[0]['url'] for row in sent[0]['inline_keyboard']]
-        self.assertEqual(urls, ['https://github.com/yo/tienda/pull/7', app.PANEL])
+        self.assertEqual(urls, ['https://github.com/yo/tienda/pull/7', comun.PANEL])
 
 
 class Project(Node):
@@ -1449,7 +1451,7 @@ class Deploying(DeployBase):
         self.assertEqual(' ; '.join(self.node.orders()).count('compose build'), 2)
 
     def test_a_package_swap_is_flagged_on_the_card(self):
-        card = app.proposal('tienda', dict(number=7, title='Cambio de paquete',
+        card = textos.proposal('tienda', dict(number=7, title='Cambio de paquete',
                                            body='**Cambio de paquete**\n- a → b'), False)
         self.assertIn('Cambia un paquete por otro', card)
 
@@ -1534,8 +1536,17 @@ class NewImages(DeployBase):
     def test_an_ignored_image_is_offered_again_after_a_week(self):
         self.world()
         self.service.new_images(NOW)
-        self.service.new_images(NOW + app.REMIND)
+        self.service.new_images(NOW + comun.REMIND)
         self.assertEqual(len(self.told()), 2 * len(app.DEPLOY))
+
+    def test_an_image_already_updated_takes_its_card_away(self):
+        self.world()
+        self.service.new_images(NOW)
+        name = next(iter(app.DEPLOY))
+        self.service.offer('imagen', f'{name}|mysql:8', 'tarjeta', NOW)
+        self.world(local='["mysql@sha256:nueva"]')
+        self.service.new_images(NOW + 6 * 3600)
+        self.assertNotIn(f'{name}|mysql:8', [o['target'] for o in self.state['offers'].values()])
 
     def test_nothing_is_said_when_it_is_the_one_in_use(self):
         self.world(remote='sha256:vieja')
@@ -1568,6 +1579,95 @@ class NewImages(DeployBase):
         self.node.found = RuntimeError('pct caído')
         self.service.new_images(NOW)
         self.assertIn('No he podido comprobar si hay base de datos', self.told()[0])
+
+
+class Withdrawn(Base):
+    """Una tarjeta cuyo cambio ya está hecho no puede seguir con el botón vivo."""
+
+    def last(self, message):
+        """Cómo ha quedado una tarjeta: (texto, tiene botones)."""
+        body = [b for m, b in self.bot.calls if m == 'editMessageText' and b['message_id'] == message][-1]
+        return body['text'], 'reply_markup' in body
+
+    def sent(self):
+        return [n for n, (m, b) in enumerate(self.bot.calls, 1) if m == 'sendMessage' and 'reply_markup' in b]
+
+    def test_updated_by_hand(self):
+        data = self.offer_adguard()
+        self.node.versions[100] = '0.108.0'
+        self.service.scan(NOW + 6 * 3600)
+        text, buttons = self.last(self.sent()[0])
+        self.assertIn('✅ Ya está al día', text)
+        self.assertFalse(buttons)
+        self.assertEqual(self.state['offers'], {})
+        self.press(data)
+        self.assertEqual(self.node.log, [])
+
+    def test_patched_by_hand(self):
+        self.node.packages = {100: ['openssl']}
+        self.service.scan(NOW)
+        self.node.packages = {}
+        self.service.scan(NOW + 6 * 3600)
+        self.assertIn('✅ Ya está al día', self.last(self.sent()[0])[0])
+
+    def test_a_newer_card_replaces_the_old_one(self):
+        self.node.packages = {100: ['openssl']}
+        self.service.scan(NOW)
+        self.node.packages = {100: ['openssl', 'curl']}
+        self.service.scan(NOW + 6 * 3600)
+        text, buttons = self.last(self.sent()[0])
+        self.assertIn('aviso más nuevo', text)
+        self.assertFalse(buttons)
+        self.assertEqual(len(self.state['offers']), 1)
+
+    def test_the_old_one_stays_if_the_new_one_does_not_arrive(self):
+        self.node.packages = {100: ['openssl']}
+        self.service.scan(NOW)
+        self.node.packages, working = {100: ['openssl', 'curl']}, self.service.post
+        self.service.post = mock.Mock(side_effect=OSError('sin red'))
+        with self.assertRaises(OSError):
+            self.service.scan(NOW + 6 * 3600)
+        self.service.post = working
+        self.assertEqual(len(self.state['offers']), 1)
+
+    def test_a_card_from_before_without_its_number_loses_the_button(self):
+        data = self.offer_adguard()
+        del self.state['offers'][data[2:]]['message']
+        self.node.versions[100] = '0.108.0'
+        self.service.scan(NOW + 6 * 3600)
+        self.assertEqual(self.state['offers'], {})
+
+    def test_pressing_when_it_is_already_done_changes_nothing(self):
+        data = self.offer_adguard()
+        self.press(data)
+        self.node.versions[100] = '0.108.0'
+        self.press(self.bot.buttons()[0])
+        self.assertEqual(self.node.log, [])
+        self.assertIn('✅ Ya está al día', self.bot.texts()[-1])
+
+    def test_if_it_cannot_be_checked_the_button_still_works(self):
+        data = self.offer_adguard()
+        self.press(data)
+        self.service.latest = mock.Mock(side_effect=OSError('GitHub no contesta'))
+        self.press(self.bot.buttons()[0])
+        self.assertNotEqual(self.node.log, [])
+
+
+class WithdrawnCode(DeployBase):
+    def test_code_brought_by_hand(self):
+        self.service.hub, self.node.remote = None, 'bbb2222'
+        self.service.projects(NOW)
+        self.assertEqual(len(self.state['offers']), 1)
+        self.node.head = 'bbb2222'
+        self.service.projects(NOW + 600)
+        self.assertEqual(self.state['offers'], {})
+        self.assertIn('✅ Ya está al día', self.bot.texts()[-1])
+
+    def test_a_proposal_closed_without_merging(self):
+        self.card()
+        self.hub.state = 'closed'
+        self.service.projects(NOW + 600)
+        self.assertEqual(self.state['offers'], {})
 
 
 class Cycle(DeployBase):
@@ -1797,15 +1897,15 @@ class Singular(DeployBase):
 
 class Setup(unittest.TestCase):
     def test_versions_compare_as_numbers(self):
-        self.assertTrue(app.newer('1.10.0', '1.9.9'))
-        self.assertTrue(app.newer('v2.0', '1.99'))
-        self.assertFalse(app.newer('1.2.3', 'v1.2.3'))
+        self.assertTrue(comun.newer('1.10.0', '1.9.9'))
+        self.assertTrue(comun.newer('v2.0', '1.99'))
+        self.assertFalse(comun.newer('1.2.3', 'v1.2.3'))
 
     def test_the_declared_version_wins_over_other_figures(self):
         text = '{"description": "Compatible with 9.9 APIs", "version": "3.8.55"}'
-        self.assertEqual(app.number(text), '3.8.55')
-        self.assertEqual(app.number('AdGuard Home, version v0.107.57\n'), '0.107.57')
-        self.assertEqual(app.number('Vaultwarden 1.37.0\nWeb-Vault 2026.1.0\n'), '1.37.0')
+        self.assertEqual(comun.number(text), '3.8.55')
+        self.assertEqual(comun.number('AdGuard Home, version v0.107.57\n'), '0.107.57')
+        self.assertEqual(comun.number('Vaultwarden 1.37.0\nWeb-Vault 2026.1.0\n'), '1.37.0')
 
     def test_the_updates_are_saved_before_running_anything(self):
         order = []
@@ -2160,7 +2260,7 @@ class Rebuild(DeployBase):
         self.assertIn('Probado en un clon', self.bot.texts()[0])
 
     def test_a_fresh_image_is_left_alone(self):
-        self.created = app.dt.datetime.fromtimestamp(NOW).strftime('%Y-%m-%dT00:00:00Z')
+        self.created = datetime.datetime.fromtimestamp(NOW).strftime('%Y-%m-%dT00:00:00Z')
         self.assertEqual(self.offered(), [])
 
     def test_a_third_party_image_is_not_rebuilt(self):
@@ -2263,9 +2363,9 @@ class Database(DeployBase):
         text = self.bot.results()
         self.assertIn('tienda: imagen actualizada</b>', text)
         self.assertIn('mysql:8, en marcha y comprobada.', text)
-        when = app.dt.datetime.fromtimestamp(NOW)
+        when = datetime.datetime.fromtimestamp(NOW)
         self.assertIn(f'\nCopia de la base: tienda-db-1 ({when:%d/%m %H:%M})', text)
-        limit = app.dt.datetime.fromtimestamp(NOW + app.KEEP)
+        limit = datetime.datetime.fromtimestamp(NOW + comun.KEEP)
         self.assertIn(f'\nMarcha atrás: snapshot hasta el {limit:%d/%m %H:%M}', text)
         self.assertNotIn('/var/lib', text)
         self.assertNotIn('antes_app_', text)
@@ -2492,7 +2592,7 @@ class Automatic(DeployBase):
 
     def test_it_is_scheduled_for_half_past_four_with_both_buttons(self):
         ident, offer = self.schedule()
-        at = app.dt.datetime.fromtimestamp(offer['at'])
+        at = datetime.datetime.fromtimestamp(offer['at'])
         self.assertEqual((at.hour, at.minute), (4, 30))
         self.assertTrue(0 < offer['at'] - NOW <= 86400)
         card = [t for t in self.bot.texts() if 'mysql:8' in t][-1]
@@ -2511,7 +2611,7 @@ class Automatic(DeployBase):
 
     def test_it_is_still_there_after_a_day(self):
         ident, offer = self.schedule()
-        offer['made'] -= app.VALID
+        offer['made'] -= comun.VALID
         self.service.scan(NOW)
         self.assertIn(ident, self.state['offers'])
 
@@ -2520,7 +2620,7 @@ class Automatic(DeployBase):
         self.press('x:' + ident)
         self.service.run_due(offer['at'] + 60)
         self.assertFalse(self.applied())
-        self.service.new_images(NOW + app.REMIND)
+        self.service.new_images(NOW + comun.REMIND)
         self.assertNotIn('at', self.mine()[1])
 
     def test_a_missed_night_waits_for_the_next_one_instead_of_running_by_day(self):

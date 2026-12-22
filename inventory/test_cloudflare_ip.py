@@ -80,6 +80,12 @@ class Patch(Base):
             module.patch('print(1)\n')
 
 
+class SameCode(unittest.TestCase):
+    def test_the_new_guard_already_carries_the_country_lookup(self):
+        guard = ROOT / 'v7/root/opt/monitor-compose/guard-v4/guard.py'
+        self.assertIn(module.LOOKUP, guard.read_text(encoding='utf-8'))
+
+
 class Country(Base):
     def setUp(self):
         super().setUp()

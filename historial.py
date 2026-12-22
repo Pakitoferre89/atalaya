@@ -186,7 +186,8 @@ class Journal:
             detail = ' · '.join(filter(None, [
                 op.get('motivo'), ', '.join(op.get('versiones') or [])[:200], op.get('texto'),
                 op.get('recuperacion') and 'recuperación: ' + op['recuperacion']]))
-            out.append(f"{when} · CT {op.get('ct')} · {op.get('tipo', '?')} · {op.get('quien', '?')} · "
+            where = 'Todos los equipos' if op.get('ct') == '*' else f"CT {op.get('ct')}"
+            out.append(f"{when} · {where} · {op.get('tipo', '?')} · {op.get('quien', '?')} · "
                        f"{op.get('resultado', 'SIN ACABAR')}{took}\n    {detail}")
         return out
 

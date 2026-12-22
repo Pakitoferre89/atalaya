@@ -13,9 +13,9 @@ function render(D, h) {
   // Sin datos no es lo mismo que bien: cada nota sale en gris hasta que llega algo.
   const note = (known, tone, text, none) => `<span class="delta ${known ? tone : 'idle'}">${known ? text : none}</span>`;
 
-  return `<div class="at bento">
+  return `<div class="at bento${CASA.npm ? '' : ' sin-webs'}">
   <a class="card kpi salud" href="/d/infra-inicio?dtab=Detalle" data-salud="${total ? health : ''}"
-     title="Comprobaciones en verde entre webs, equipos, contenedores y salidas WAN">
+     title="Comprobaciones en verde entre ${CASA.npm ? 'webs, ' : ''}equipos, contenedores y salidas WAN">
     <svg viewBox="0 0 100 100" class="ring"><circle cx="50" cy="50" r="42"/>
       <circle cx="50" cy="50" r="42" class="arc" style="stroke:${color}" stroke-dasharray="${(total ? health / 100 * ring : 0).toFixed(1)} ${ring.toFixed(1)}"/>
       <text x="50" y="55">${total ? health : '—'}</text><text x="50" y="70" class="unit">de 100</text></svg>
@@ -23,7 +23,7 @@ function render(D, h) {
       <b>${ok} de ${total} comprobaciones</b>
       <ul>${parts.map(([name, a, b]) => `<li class="${a === b ? '' : 'bad'}"><span>${name}</span><em>${a}/${b}</em></li>`).join('')}</ul></div>
   </a>
-  ${card('', '/d/infra-npm', 'pulse', 'Disponibilidad · 24 h',
+  ${!CASA.npm ? '' : card('', '/d/infra-npm', 'pulse', 'Disponibilidad · 24 h',
     `<p><b>${h.num(up, 2)}</b><small>%</small></p>
      ${note(Number.isFinite(up), up < prev - 0.1 ? 'bad' : up < prev ? 'idle' : 'good',
     Number.isFinite(prev) ? signed(up - prev, 2) + ' pts frente al día anterior' : 'sin día anterior', 'Sin datos de webs')}
@@ -32,7 +32,7 @@ function render(D, h) {
     `<p><b>${count(hosts)}</b><small>/ ${hosts.length} equipos</small></p>
      ${note(docker.length, dockerOk === docker.length ? 'good' : 'warn', `${dockerOk} de ${docker.length} contenedores sanos`, 'Sin datos de contenedores')}
      <div class="pips">${hosts.map(s => `<i class="${s.v === 1 ? '' : 'bad'}"></i>`).join('')}</div>`)}
-  ${card('', '/d/infra-npm', 'globe', 'Servicios web',
+  ${!CASA.npm ? '' : card('', '/d/infra-npm', 'globe', 'Servicios web',
     `<p><b>${count(webs)}</b><small>/ ${webs.length} operativas</small></p>
      ${count(webs) === webs.length ? note(webs.length, 'good', 'Todos los trayectos responden', 'Sin datos de webs') : note(true, 'bad', 'Hay webs sin respuesta')}
      <div class="pips">${webs.map(s => `<i class="${s.v === 1 ? '' : 'bad'}"></i>`).join('')}</div>`)}
@@ -44,6 +44,6 @@ function render(D, h) {
   ${card('ip', '/d/infra-pve', 'link', 'IP pública y conectividad',
     `<p><b class="addr">${ip ? h.esc(ip.l.ip) : 'Sin configurar'}</b></p>
      <span class="delta idle">${ip ? 'Selecciona el texto para copiarla' : 'El colector aún no la publica'}</span>
-     <div class="wans">${gw.map(g => `<span class="pill ${g.v === 1 ? 'good' : 'bad'}">${h.esc(g.l.nombre)} ${g.v === 1 ? 'activa' : 'caída'}</span>`).join('')}</div>`)}
+     <div class="wans">${gw.map(g => `<span class="pill ${g.v === 1 ? 'good' : 'bad'}">${h.esc(g.l.nombre)} ${h.salida(g)}</span>`).join('')}</div>`)}
   </div>`;
 }

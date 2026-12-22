@@ -12,7 +12,7 @@ function render(D, h) {
   const todo = D.todo || [], hosts = D.ficha || [];
   const {n, tone, text, url} = h.estado(todo, hosts);
   const menu = [['infra-inicio', 'Resumen'], ['infra-servicios', 'Equipos'], ['infra-pve', 'Proxmox'], ['infra-npm', 'Tráfico'],
-    ['infra-cloudflare', 'Cloudflare'], ['infra-seguridad', 'Seguridad'], ['infra-agentes', 'Agentes IA']];
+    ['infra-cloudflare', ATAQUES], ['infra-seguridad', 'Seguridad'], ['infra-agentes', 'Agentes IA']].filter(([uid]) => !OCULTAS.includes(uid));
   // Con incidencias el aviso se pulsa: a la única que hay, o a la lista si son varias.
   const [open, close] = n ? [`a class="verdict ${tone}" href="${url}" title="Ver qué pasa"`, 'a']
     : [`div class="verdict ${tone}"`, 'div'];

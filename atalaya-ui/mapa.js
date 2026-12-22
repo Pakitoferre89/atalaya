@@ -38,16 +38,18 @@ function render(D, h) {
   const octets = ip => String(ip).split('.').reduce((a, b) => a * 256 + Number(b || 0), 0);
   const columns = [...nets].sort((a, b) => octets(a[0].replace('.x', '.0')) - octets(b[0].replace('.x', '.0')));
   const others = guests.filter(s => s !== gateway && !known.has(s.l.nombre));
-  const gws = D.gw || [], online = gws.some(g => g.v === 1) || !gws.length;
+  const todas = D.gw || [], router = todas.find(g => g.l.nombre === 'Router'), gws = todas.filter(g => g !== router);
+  const online = gws.some(g => g.v === 1) || !gws.length, sola = h.sola(todas);
+  // El cortafuegos si está en Proxmox; si no, el router que dice Proxmox, con su IP.
   const rows = Math.max(2, Math.min(3, Math.max(...columns.map(c => c[1].length))));
 
   return `<div class="at"><div class="card fill map">
     <div class="edge"><div class="up">
       <a class="core ${online ? '' : 'bad'}" href="/d/infra-pve">${h.icon('globe')}<b>Internet</b>
-        <span>${gws.map(g => `${h.esc(g.l.nombre)} · ${g.v === 1 ? 'activa' : 'caída'}`).join('<br>') || 'sin datos de WAN'}</span></a>
-      <div class="wire ${online ? 'live' : 'cut'}"><s>${h.rate(h.value(D, 'net'))}</s></div></div>
-      <a class="core ${gateway && gateway.v !== 1 ? 'bad' : ''}" href="/d/infra-pve">${h.icon('shield')}<b>${h.esc(gateway ? gateway.l.nombre : 'Cortafuegos')}</b>
-        <span>puerta de enlace</span></a>
+        <span>${gws.map(g => `${h.esc(g.l.nombre)} · ${h.salida(g)}`).join('<br>') || 'sin datos de WAN'}</span></a>
+      <div class="wire ${online ? 'live' : 'cut'}"><s>${(D.nodo || []).length ? '' : h.rate(h.value(D, 'net'))}</s></div></div>
+      <a class="core ${(gateway || router || {v: 1}).v !== 1 ? 'bad' : ''}" href="/d/infra-pve">${h.icon('shield')}<b>${h.esc(gateway ? gateway.l.nombre : sola ? 'Router' : 'Cortafuegos')}</b>
+        <span>${!gateway && router ? h.esc(router.l.ip) : 'puerta de enlace'}</span></a>
     </div>
     <div class="wire short ${online ? 'live' : 'cut'}"></div>
     <section class="pve">
