@@ -13,6 +13,7 @@ import io
 import ipaddress
 import json
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -277,6 +278,7 @@ def worse(before, after):
 
 COPIES = '/var/lib/aprobaciones/copias'     # solo para root
 KEEP_COPIES = 7
+MIRROR = CFG['copias_segundo_disco']        # punto de montaje en otro disco; vacío, sin segunda copia
 _MYSQL = 'export MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; '
 _DUMP = ('t=$(command -v mysqldump || command -v mariadb-dump); '
          'exec "$t" -uroot --all-databases --single-transaction')
@@ -380,6 +382,31 @@ finally:
 '''
 
 
+def prune(path, keep):
+    """De la serie de «path» (misma base, distinta fecha) quedan las «keep» últimas."""
+    series, suffix = re.fullmatch(r'(.+\.)\d{14}(\.(?:sql|db)\.gz)', path.name).groups()
+    for old in sorted(path.parent.glob(series + '[0-9]' * 14 + suffix))[:-keep]:
+        old.unlink()
+
+
+def mirror(path):
+    """Repite la copia en el segundo disco. Sin él montado no se escribe nada en su hueco."""
+    if not MIRROR:
+        return
+    if not os.path.ismount(MIRROR):
+        raise OSError(f'el segundo disco no está montado en {MIRROR}')
+    target = Path(MIRROR) / Path(path).name
+    half = target.with_name(target.name + '.a-medias')
+    try:
+        with open(path, 'rb') as source, \
+                os.fdopen(os.open(half, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as out:
+            shutil.copyfileobj(source, out)
+        half.replace(target)
+    finally:
+        half.unlink(missing_ok=True)
+    prune(target, KEEP_COPIES)
+
+
 def databases(node, ct):
     """Todas las bases de un CT. Sin respuesta válida es un error, nunca «no hay»."""
     listed = node.databases_listing(ct)
@@ -404,8 +431,10 @@ def describe(found):
     return ', '.join(names[:4]) + (f' y {len(names) - 4} más' if len(names) > 4 else '')
 
 
-def backup(node, ct):
-    """Copia al nodo todas las bases del CT. Intenta todas y lanza si alguna no se deja."""
+def backup(node, ct, problems=None):
+    """Copia al nodo todas las bases del CT. Intenta todas y lanza si alguna no se deja.
+
+    Lo que falle en el segundo disco no detiene nada (la copia ya está): se apunta."""
     stamp_ = datetime.datetime.now().strftime('%Y%m%d%H%M%S')
     kept, failed = [], []
     for base in databases(node, ct):
@@ -415,6 +444,14 @@ def backup(node, ct):
             kept.append(path)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
             failed.append(f"{base['label']}: {str(exc)[-120:]}")
+            continue
+        try:
+            mirror(path)
+        except OSError as exc:
+            note = f"CT {ct}, segunda copia de {base['label']}: {str(exc)[-120:]}"
+            print(f'    {note}', file=sys.stderr, flush=True)
+            if problems is not None:
+                problems.append(note)
     if failed:
         raise RuntimeError('; '.join(failed))
     return kept
@@ -425,7 +462,7 @@ def backup_all(node, cts):
     failed = []
     for ct, name in cts:
         try:
-            print(f'    CT {ct} · {name}: {len(backup(node, ct))} copia(s)', flush=True)
+            print(f'    CT {ct} · {name}: {len(backup(node, ct, failed))} copia(s)', flush=True)
         except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
             failed.append(f'{name} (CT {ct}): {str(exc)[-200:]}')
             print(f'    CT {ct}: COPIA FALLIDA: {exc}', file=sys.stderr, flush=True)
@@ -919,9 +956,7 @@ class Node:
             half.replace(path)
         finally:
             half.unlink(missing_ok=True)
-        series, suffix = re.fullmatch(r'(.+\.)\d{14}(\.(?:sql|db)\.gz)', path.name).groups()
-        for old in sorted(path.parent.glob(series + '[0-9]' * 14 + suffix))[:-keep]:
-            old.unlink()
+        prune(path, keep)
 
     def send(self, ct):
         self.run(ct, 'systemctl', 'start', 'infra-report.service')

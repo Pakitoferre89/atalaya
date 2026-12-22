@@ -931,6 +931,48 @@ class Databases(unittest.TestCase):
             self.assertEqual(central.running(monitor=True),
                              [(central.MONITOR, 'vigia'), (108, 'club')])
 
+    def mirrored(self, mounted=True, runs=1):
+        node = self.node(self.FOUND)
+
+        def export(ct, argv, path, keep=3):
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_bytes(b'datos')
+        node.export = export
+        problems = []
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as other, \
+                mock.patch.object(central, 'COPIES', first), \
+                mock.patch.object(central, 'MIRROR', other), \
+                mock.patch.object(central.os.path, 'ismount', return_value=mounted):
+            kept = central.backup(node, 109, problems)
+            names = sorted(p.name for p in Path(other).iterdir())
+        return kept, names, problems
+
+    def test_every_copy_also_goes_to_the_second_disk(self):
+        kept, names, problems = self.mirrored()
+        self.assertEqual(names, sorted(Path(p).name for p in kept))
+        self.assertEqual(problems, [])
+
+    def test_an_unmounted_second_disk_is_said_and_nothing_is_written_in_its_place(self):
+        kept, names, problems = self.mirrored(mounted=False)
+        self.assertEqual((len(kept), names), (3, []))
+        self.assertIn('segundo disco', problems[0])
+
+    def test_without_a_second_disk_configured_nothing_changes(self):
+        node, problems = self.node(self.FOUND), []
+        with mock.patch.object(central, 'MIRROR', ''):
+            self.assertEqual(len(central.backup(node, 109, problems)), 3)
+        self.assertEqual(problems, [])
+
+    def test_the_second_disk_keeps_only_the_last_ones_of_each_series(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as other, \
+                mock.patch.object(central, 'MIRROR', other), \
+                mock.patch.object(central.os.path, 'ismount', return_value=True):
+            for day in range(10):
+                path = Path(first) / f'ct1.x.db.202612{day + 10}040000.db.gz'
+                path.write_bytes(b'x')
+                central.mirror(path)
+            self.assertEqual(len(list(Path(other).iterdir())), central.KEEP_COPIES)
+
     def test_without_a_copy_the_patches_do_not_touch_the_ct(self):
         node = PatchNode()
         with mock.patch.object(central, 'backup', side_effect=RuntimeError('sin copia')), \

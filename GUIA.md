@@ -506,7 +506,19 @@ se detectan otros motores (MongoDB, Redis…) ni ficheros SQLite con otra extens
 apagados no se copian. La tarjeta dice qué bases ha visto. Si la copia de la noche falla en algún
 CT, llega un aviso a Telegram.
 
-Las copias están **en el mismo nodo**: no protegen de que falle su disco. No se restauran solas. En
+Con `"copias_segundo_disco": "/mnt/copias-sata"` en la configuración, cada copia se repite en otro
+disco del nodo montado en esa carpeta (solo para root, fuera de cualquier carpeta compartida). Si no
+está montado o la segunda copia falla, la actualización sigue (la primera ya está) y lo de la noche
+se avisa por Telegram. El volumen se crea a mano una vez, por ejemplo en un grupo thin:
+
+```bash
+lvcreate -V 20G --thinpool data2 -n copias pve2 && mkfs.ext4 /dev/pve2/copias
+mkdir -p /mnt/copias-sata
+echo "/dev/pve2/copias /mnt/copias-sata ext4 defaults,nofail 0 2" >> /etc/fstab
+mount /mnt/copias-sata && chmod 700 /mnt/copias-sata
+```
+
+Las copias siguen **en la misma máquina**: no protegen de perder el equipo entero. No se restauran solas. En
 el clon de pruebas y en el CT real se mira además que cada servidor de base de datos conteste y no
 tenga menos tablas que antes.
 
