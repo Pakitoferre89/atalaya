@@ -482,14 +482,33 @@ Al añadir un proyecto puedes dar una dirección vista desde su contenedor, por 
 responden y antes sí lo hacían, se vuelve a la versión anterior. No detecta una pantalla que
 falle al usarla.
 
-### Copia de la base de datos
+### Copia de las bases de datos
 
-Antes de desplegar, reconstruir o cambiar una imagen de un proyecto con PostgreSQL, MySQL o
-MariaDB, se vuelca la base al nodo (`/var/lib/aprobaciones/copias`, comprimida, solo para root, las
-tres últimas). La tarjeta lo dice tras mirarlo: qué base hay y si se guarda copia. Una base
-SQLite se detecta y se nombra, pero **no se copia**. Si el volcado falla, no se toca nada. Después, en el clon de pruebas y en el CT real,
-se mira que cada base conteste y no tenga menos tablas que antes. La base no se restaura sola: el
-volcado está para hacerlo a mano.
+Todo lo que sea una base de datos en un CT se copia al nodo, en `/var/lib/aprobaciones/copias`
+(comprimido, solo para root, las siete últimas de cada base):
+
+- **cada noche a las 04:00**, en todos los CT encendidos, también Monitoring y los que no se
+  parchean;
+- **antes de tocar un CT**: parches, actualización de una aplicación, despliegue, reconstrucción o
+  imagen nueva. Si una copia falla, no se toca nada.
+
+Se encuentran solas, mirando dentro de cada CT:
+
+| Qué | Cómo se copia |
+|---|---|
+| PostgreSQL, MySQL y MariaDB en Docker | volcado completo desde su contenedor |
+| PostgreSQL, MariaDB o MySQL instalados en el CT | volcado completo como root |
+| Ficheros SQLite (`.db`, `.db3`, `.sqlite`, `.sqlite3`) | con la API de copia de SQLite, íntegra aunque se esté escribiendo |
+| Ficheros BoltDB (los de AdGuard) | se copia el fichero; si se escribía en ese instante puede no valer |
+
+No se cuentan las carpetas de copias (`backup`, `copia`), las cachés ni los ficheros del sistema. No
+se detectan otros motores (MongoDB, Redis…) ni ficheros SQLite con otra extensión, y los CT
+apagados no se copian. La tarjeta dice qué bases ha visto. Si la copia de la noche falla en algún
+CT, llega un aviso a Telegram.
+
+Las copias están **en el mismo nodo**: no protegen de que falle su disco. No se restauran solas. En
+el clon de pruebas y en el CT real se mira además que cada servidor de base de datos conteste y no
+tenga menos tablas que antes.
 
 ### Clon de pruebas (opcional)
 

@@ -86,25 +86,6 @@ SUSPECTS = '/var/lib/infra/avisos/state.json'     # estado de telegram-elite, en
 DIAGNOSES_PER_DAY = 6
 FIXABLE = re.compile(r'^\s*arreglo en c[oó]digo:\s*s[ií]\s*\.?\s*$', re.I | re.M)
 RISKY = ('Saltos de versión mayor', 'Cambio de paquete')    # propuestas que se prueban antes
-COPIES = '/var/lib/aprobaciones/copias'    # volcados de las bases antes de tocar un proyecto
-
-# Servidor de base de datos (primera palabra de la orden del contenedor): cómo se vuelca y cómo se
-# cuentan sus tablas. Las claves se usan dentro del contenedor; no se leen.
-_MYSQL = ('P="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; export MYSQL_PWD="$P"; ')
-_DUMP = ('exec $(command -v mariadb-dump || command -v mysqldump) -uroot --all-databases '
-         '--single-transaction --routines --events --triggers')
-_COUNT = ('exec $(command -v mariadb || command -v mysql) -uroot -N -e "select count(*) from '
-          'information_schema.tables where table_schema not in '
-          "('mysql','information_schema','performance_schema','sys')\"")
-DATABASES = {
-    'postgres': ('exec pg_dumpall -U "${POSTGRES_USER:-postgres}"',
-                 'U="${POSTGRES_USER:-postgres}"; exec psql -U "$U" -d "${POSTGRES_DB:-$U}" -Atc '
-                 '"select count(*) from information_schema.tables where table_schema not in '
-                 "('pg_catalog','information_schema')\""),
-    'mysqld': (_MYSQL + _DUMP, _MYSQL + _COUNT),
-    'mariadbd': (_MYSQL + _DUMP, _MYSQL + _COUNT),
-}
-
 
 def redact(text):
     """Lo que sale hacia la IA: sin IP, correos, claves ni cadenas que parezcan un token."""
@@ -632,52 +613,23 @@ class Service:
                 first = str((json.loads(command) or [''])[0]).rsplit('/', 1)[-1]
             except (ValueError, TypeError, KeyError, IndexError):
                 continue
-            if first in DATABASES and re.fullmatch(r'[\w.-]+', container):
+            if first in self.central.DATABASES and re.fullmatch(r'[\w.-]+', container):
                 found.append((container, first))
         return found
 
-    def sqlite_files(self, spec):
-        """Nombres de las bases SQLite en los volúmenes del proyecto (se mira la cabecera)."""
-        listed = self.git(spec, "docker inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' "
-                                '$(docker compose ps -q) | sort -u | while read -r d; do '
-                                '[ -n "$d" ] && find "$d" -maxdepth 3 -type f -not -path '
-                                "'*/node_modules/*' \\( -name '*.db' -o -name '*.sqlite' "
-                                "-o -name '*.sqlite3' \\) 2>/dev/null; done | while read -r f; do "
-                                'head -c 15 "$f" | grep -q "SQLite format 3" && echo "$f"; done; true')
-        return sorted({line.strip().rsplit('/', 1)[-1] for line in listed.split('\n')
-                       if line.strip().startswith('/') and ' ' not in line.strip()
-                       and re.search(r'\.(db|sqlite3?)$', line.strip())})
-
-    def database_note(self, spec):
-        """Para la tarjeta: qué bases de datos hay y de cuáles se guarda copia."""
+    def database_note(self, ct):
+        """Para la tarjeta: qué bases hay en el CT, dicho tras mirarlo."""
         unknown = 'No he podido comprobar si hay base de datos; si la hay, antes se guarda una copia.'
-        if not spec:
+        if ct is None:
             return unknown
         try:
-            found, files = self.databases(spec), self.sqlite_files(spec)
-        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            found = self.central.databases(self.node, ct)
+        except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired):
             return unknown
-        notes = []
-        if found:
-            engines = {'postgres': 'PostgreSQL', 'mysqld': 'MySQL', 'mariadbd': 'MariaDB'}
-            listed = ', '.join(f'{engines[server]} en {container}' for container, server in found)
-            notes.append(f'Tiene base de datos ({listed}): antes se guarda una copia en el nodo.')
-        if files:
-            notes.append(f'Tiene base de datos SQLite ({", ".join(files[:3])}): de esa no se guarda '
-                         'copia.')
-        return ' '.join(notes) or ('Sin base de datos PostgreSQL, MySQL, MariaDB ni SQLite: no se '
-                                   'hace copia.')
-
-    def backup(self, name, spec, now):
-        """Vuelca cada base del proyecto al nodo. Lanza si alguna no se deja."""
-        stamp = dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M%S')
-        kept = []
-        for container, server in self.databases(spec):
-            path = f'{COPIES}/{name}.{container}.{stamp}.sql.gz'
-            self.node.export(spec['ct'], ['docker', 'exec', container, 'sh', '-c',
-                                          DATABASES[server][0]], path)
-            kept.append(path)
-        return kept
+        if not found:
+            return 'Sin base de datos: no hace falta copia.'
+        return (f'Tiene base de datos ({self.central.describe(found)}): antes se guarda una copia '
+                'en el nodo.')
 
     def tables(self, spec):
         """Cuántas tablas responde cada base; None si no contesta."""
@@ -685,7 +637,7 @@ class Service:
         for container, server in self.databases(spec):
             try:
                 answer = self.node.run(spec['ct'], 'docker', 'exec', container, 'sh', '-c',
-                                       DATABASES[server][1])
+                                       self.central.DATABASES[server][1])
                 counts[container] = int(answer.strip())
             except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
                 counts[container] = None
@@ -935,6 +887,18 @@ class Service:
                     self.offer('arreglo', project, text, now, button='Proponer arreglo',
                                diagnostico=answer[:1500])
 
+    def new_copy_failures(self, now):
+        """La copia de las 04:00 apunta lo que no ha podido copiar; aquí se cuenta, una vez."""
+        try:
+            left = json.loads(Path(self.central.COPIES, 'fallos.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        if left.get('fallos') and self.state.get('copias') != left.get('fecha'):
+            self.say('🔴 <b>Copia de base de datos fallida</b>\n'
+                     + html.escape('\n'.join(left['fallos'][:8])))
+            self.state['copias'] = left.get('fecha')
+            self.save()
+
     def new_exploited(self, now):
         """Avisa de la base de datos vieja y de los CVE de tus equipos que se están explotando."""
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
@@ -1017,7 +981,7 @@ class Service:
                 if self.due('imagen-' + key, None if digest in digests else digest, now):
                     card = (f'🔵 <b>{html.escape(short(name))}: imagen nueva</b>\n'
                             f'<code>{html.escape(image)}</code>\nNo se actualiza sola.\n'
-                            f'{html.escape(self.database_note(spec))}')
+                            f'{html.escape(self.database_note(spec["ct"]))}')
                     trial = self.rehearse_image(name, spec)
                     if trial is WAIT:
                         continue
@@ -1253,7 +1217,7 @@ class Service:
                 return result('🟠', f"Hay cambios hechos a mano en {spec['folder']}. No se ha "
                                     'tocado.', 'fallo')
             try:
-                copies = self.backup(name, spec, now)
+                copies = self.central.backup(self.node, spec['ct'])
                 tables = self.tables(spec) if copies else {}
             except errors as exc:
                 return result('🟠', 'No se ha podido copiar la base de datos; no se ha tocado. '
@@ -1412,9 +1376,15 @@ class Service:
             text = 'Se hace un snapshot antes y puede reiniciar el equipo.'
             if market(offer['target']):
                 text += ' Comprueba que el mercado esté cerrado.'
-        if offer['kind'] in ('desplegar', 'reconstruir', 'imagen'):
-            note = self.database_note(DEPLOY.get(offer['target'].split('|')[0]))
-            if note.startswith('Tiene base de datos ('):
+        if offer['kind'] != 'arreglo':
+            project = offer['kind'] in ('desplegar', 'reconstruir', 'imagen')
+            if offer['kind'] == 'parches':
+                ct = offer['target']
+            else:
+                known = DEPLOY if project else APPS
+                ct = known.get(str(offer['target']).split('|')[0], {}).get('ct')
+            note = self.database_note(ct)
+            if project and note.startswith('Tiene'):
                 note += ' Si hay que deshacer, la base no se restaura sola.'
             text += '\n' + html.escape(note)
         return text
@@ -1507,7 +1477,7 @@ class Service:
                 return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
                                     f'CT {ct}. No se ha tocado.')
             try:
-                copies = self.backup(name, spec, now)
+                copies = self.central.backup(self.node, spec['ct'])
                 tables = self.tables(spec) if copies else {}
             except errors as exc:
                 return result('🟠', 'No se ha podido copiar la base de datos; no se ha tocado. '
@@ -1619,6 +1589,11 @@ class Service:
             if self.node.free_mb(ct) < spec['space']:
                 return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
                                     f'CT {ct}. No se ha tocado.')
+            try:
+                copies = self.central.backup(self.node, ct)
+            except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
+                return result('🟠', 'No se ha podido copiar la base de datos; no se ha tocado. '
+                                    f'{str(exc)[-200:]}')
             before, old = self.node.health(ct), self.installed(name)
             snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
             self.node.snapshot(ct, snapshot)
@@ -1929,6 +1904,7 @@ def serve():
                 service.new_rebuilds(now)
                 service.new_fixes(now)
                 service.new_exploited(now)
+                service.new_copy_failures(now)
             service.diagnose(now)
             service.poll(time.time())
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:

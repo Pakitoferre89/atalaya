@@ -272,6 +272,169 @@ def worse(before, after):
     return reasons
 
 
+# --- Copias de las bases de datos --------------------------------------------
+# Todo lo que sea una base en un CT se copia al nodo cada noche y antes de tocarlo.
+
+COPIES = '/var/lib/aprobaciones/copias'     # solo para root
+KEEP_COPIES = 7
+_MYSQL = 'export MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; '
+_DUMP = ('t=$(command -v mysqldump || command -v mariadb-dump); '
+         'exec "$t" -uroot --all-databases --single-transaction')
+_COUNT = ('t=$(command -v mysql || command -v mariadb); exec "$t" -uroot -N -e '
+          '"select count(*) from information_schema.tables where table_schema not in '
+          "('mysql','sys','information_schema','performance_schema')\"")
+# En Docker: por programa, (volcado, cuántas tablas). La clave sale del entorno del contenedor.
+DATABASES = {
+    'postgres': ('exec pg_dumpall -U "${POSTGRES_USER:-postgres}"',
+                 'U="${POSTGRES_USER:-postgres}"; exec psql -U "$U" -d "${POSTGRES_DB:-$U}" -Atc '
+                 '"select count(*) from information_schema.tables where table_schema not in '
+                 "('pg_catalog','information_schema')\""),
+    'mysqld': (_MYSQL + _DUMP, _MYSQL + _COUNT),
+    'mariadbd': (_MYSQL + _DUMP, _MYSQL + _COUNT),
+}
+# Instaladas en el propio CT, sin Docker: se vuelcan como root por el socket.
+NATIVE = {'postgresql': 'exec su postgres -c pg_dumpall',
+          'mariadb': 'exec mariadb-dump --all-databases --single-transaction',
+          'mysql': 'exec mysqldump --all-databases --single-transaction'}
+ENGINES = {'postgres': 'PostgreSQL', 'mysqld': 'MySQL', 'mariadbd': 'MariaDB',
+           'postgresql': 'PostgreSQL', 'mariadb': 'MariaDB', 'mysql': 'MySQL'}
+# Corre dentro del CT. Un fichero es una base si lo dice su cabecera, no su nombre.
+FINDER = r'''
+import json, os, shutil, subprocess, sys
+
+root = sys.argv[1]
+found = dict(servidores=[], nativos=[], ficheros=[])
+
+def out(*argv):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=60)
+
+if root == '/' and shutil.which('docker'):
+    ids = out('docker', 'ps', '-q')
+    if ids.returncode:
+        raise SystemExit('docker no contesta')
+    if ids.stdout.split():
+        listed = out('docker', 'inspect', '--format', '{{.Name}} {{json .Config.Cmd}}',
+                     *ids.stdout.split())
+        if listed.returncode:
+            raise SystemExit('docker inspect ha fallado')
+        for line in listed.stdout.splitlines():
+            name, _, command = line.strip().lstrip('/').partition(' ')
+            first = str((json.loads(command or 'null') or [''])[0]).rsplit('/', 1)[-1]
+            if first in ('postgres', 'mysqld', 'mariadbd'):
+                found['servidores'].append([name, first])
+if root == '/' and shutil.which('systemctl'):
+    for service in ('postgresql', 'mariadb', 'mysql'):
+        if out('systemctl', 'is-active', service).stdout.strip() == 'active':
+            found['nativos'].append(service)
+    if 'mariadb' in found['nativos'] and 'mysql' in found['nativos']:
+        found['nativos'].remove('mysql')                # alias del mismo servicio
+
+top = {'proc', 'sys', 'dev', 'run', 'tmp', 'usr', 'etc'}
+paths = {'var/log', 'var/cache', 'var/lib/apt', 'var/lib/dpkg', 'var/lib/command-not-found',
+         'var/lib/containerd'}
+
+def skipped(parent, name):
+    where = os.path.relpath(os.path.join(parent, name), root).replace(os.sep, '/')
+    low = name.lower()
+    return (where in top or where in paths or name in ('node_modules', '.cache', 'overlay2')
+            or 'backup' in low or 'copia' in low
+            or (os.path.dirname(where) == 'var/lib/docker' and name != 'volumes'))
+
+for parent, folders, files in os.walk(root):
+    folders[:] = [f for f in folders if not skipped(parent, f)]
+    for name in files:
+        if (not name.lower().endswith(('.db', '.db3', '.sqlite', '.sqlite3'))
+                or os.path.relpath(parent, root).replace(os.sep, '/') == 'var/lib/docker/volumes'):
+            continue
+        path = os.path.join(parent, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        with open(path, 'rb') as handle:
+            head = handle.read(20)
+        if head.startswith(b'SQLite format 3'):
+            found['ficheros'].append([path, 'sqlite'])
+        elif head[16:20] == bytes.fromhex('edda0ced'):
+            found['ficheros'].append([path, 'bolt'])
+print(json.dumps(found))
+'''
+# La copia de SQLite usa su propia API: sale entera aunque la aplicación esté escribiendo.
+COPIER = r'''
+import os, shutil, sqlite3, sys, tempfile, urllib.parse
+
+path, kind = sys.argv[1], sys.argv[2]
+handle, spare = tempfile.mkstemp()
+os.close(handle)
+try:
+    if kind == 'sqlite':
+        source = sqlite3.connect('file:' + urllib.parse.quote(path) + '?mode=ro', uri=True)
+        target = sqlite3.connect(spare)
+        source.backup(target)
+        target.close()
+        source.close()
+    else:
+        shutil.copyfile(path, spare)
+    with open(spare, 'rb') as done:
+        shutil.copyfileobj(done, sys.stdout.buffer)
+finally:
+    os.unlink(spare)
+'''
+
+
+def databases(node, ct):
+    """Todas las bases de un CT. Sin respuesta válida es un error, nunca «no hay»."""
+    listed = node.databases_listing(ct)
+    found = []
+    for container, server in listed.get('servidores', []):
+        found.append(dict(label=container, ext='sql', kind=server, where=f'en {container}',
+                          argv=['docker', 'exec', container, 'sh', '-c', DATABASES[server][0]]))
+    for service in listed.get('nativos', []):
+        found.append(dict(label=service, ext='sql', kind=service, where='del equipo',
+                          argv=['sh', '-c', NATIVE[service]]))
+    for path, kind in listed.get('ficheros', []):
+        short_path = path.replace('/var/lib/docker/volumes/', '/').replace('/_data/', '/')
+        found.append(dict(label=re.sub(r'[^\w.-]+', '_', short_path.strip('/')), ext='db', kind=kind,
+                          where=path.rsplit('/', 1)[-1], argv=['python3', '-c', COPIER, path, kind]))
+    return found
+
+
+def describe(found):
+    """«PostgreSQL en tienda-db-1, SQLite datos.db», para la tarjeta."""
+    names = [f"{ENGINES.get(d['kind'], 'SQLite' if d['kind'] == 'sqlite' else 'BoltDB')} {d['where']}"
+             for d in found]
+    return ', '.join(names[:4]) + (f' y {len(names) - 4} más' if len(names) > 4 else '')
+
+
+def backup(node, ct):
+    """Copia al nodo todas las bases del CT. Intenta todas y lanza si alguna no se deja."""
+    stamp_ = datetime.datetime.now().strftime('%Y%m%d%H%M%S')
+    kept, failed = [], []
+    for base in databases(node, ct):
+        path = f"{COPIES}/ct{ct}.{base['label']}.{stamp_}.{base['ext']}.gz"
+        try:
+            node.export(ct, base['argv'], path, keep=KEEP_COPIES)
+            kept.append(path)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            failed.append(f"{base['label']}: {str(exc)[-120:]}")
+    if failed:
+        raise RuntimeError('; '.join(failed))
+    return kept
+
+
+def backup_all(node, cts):
+    """La copia de cada noche. Lo que falle queda apuntado para avisar por Telegram."""
+    failed = []
+    for ct, name in cts:
+        try:
+            print(f'    CT {ct} · {name}: {len(backup(node, ct))} copia(s)', flush=True)
+        except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
+            failed.append(f'{name} (CT {ct}): {str(exc)[-200:]}')
+            print(f'    CT {ct}: COPIA FALLIDA: {exc}', file=sys.stderr, flush=True)
+    Path(COPIES).mkdir(mode=0o700, parents=True, exist_ok=True)
+    Path(COPIES, 'fallos.json').write_text(json.dumps(dict(fecha=stamp(), fallos=failed)),
+                                           encoding='utf-8')
+    return failed
+
+
 def patchable(cts, skip):
     return [(ct, name) for ct, name in cts if ct not in NEVER_PATCH and ct not in skip]
 
@@ -309,6 +472,10 @@ def patch(node, ct, simulate=False):
 
     if node.free_mb(ct) < MIN_FREE_MB:
         return record('Sin espacio libre: no se ha tocado')
+    try:
+        backup(node, ct)
+    except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
+        return record(f'Sin copia de la base, no se ha tocado: {str(exc)[-200:]}')
     before = node.health(ct)
     name = 'antes_parches_' + datetime.datetime.now().strftime('%Y%m%d%H%M')
     try:
@@ -423,10 +590,10 @@ def analyze(node, ct):
     return len(rows), len(findings)
 
 
-def running():
+def running(monitor=False):
     listing = subprocess.check_output(['pct', 'list'], text=True).splitlines()[1:]
     return [(int(parts[0]), parts[-1]) for parts in (line.split() for line in listing)
-            if parts[1] == 'running' and int(parts[0]) != MONITOR]
+            if parts[1] == 'running' and (monitor or int(parts[0]) != MONITOR)]
 
 
 def load_installer(path):
@@ -724,6 +891,9 @@ class Node:
         if out.wait(timeout=60) or into.returncode:
             raise RuntimeError(f'CT {ct}: no se pudo exportar con {source[0]}.')
 
+    def databases_listing(self, ct):
+        return json.loads(self.run(ct, 'python3', '-c', FINDER, '/', timeout=600))
+
     def export(self, ct, argv, path, keep=3):
         """Guarda en el nodo, comprimido y solo para root, lo que imprime una orden del CT.
 
@@ -749,8 +919,8 @@ class Node:
             half.replace(path)
         finally:
             half.unlink(missing_ok=True)
-        series = path.name[:-len('AAAAMMDDhhmmss.sql.gz')]
-        for old in sorted(path.parent.glob(series + '*.sql.gz'))[:-keep]:
+        series, suffix = re.fullmatch(r'(.+\.)\d{14}(\.(?:sql|db)\.gz)', path.name).groups()
+        for old in sorted(path.parent.glob(series + '[0-9]' * 14 + suffix))[:-keep]:
             old.unlink()
 
     def send(self, ct):
@@ -858,6 +1028,8 @@ def main():
         import fcntl  # solo existe en Linux
         lock = open('/run/analisis-cve.lock', 'w')
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.accion == 'parchear' and not args.simular and not args.ct:
+            backup_all(node, running(monitor=True))   # todos, se parcheen o no, y aunque haya carga
         if not ready(args.accion):
             print('El nodo está cargado: queda para el siguiente turno.')
             return 0

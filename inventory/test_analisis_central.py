@@ -298,6 +298,9 @@ class FakeNode:
     def containers(self, ct):
         return [('web', 'sha256:abc', 1000)] if self.docker else []
 
+    def databases_listing(self, ct):
+        return {}
+
     def apt_candidates(self, ct, names):
         return {'openssl': ('1', '2')}
 
@@ -591,6 +594,17 @@ class Export(unittest.TestCase):
             self.assertEqual(len(kept), 3)
             self.assertIn(b'volcado', gzip.decompress((Path(folder) / kept[-1]).read_bytes()))
 
+    def test_a_sqlite_copy_is_pruned_the_same_way_and_leaves_other_series_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            other = Path(folder) / 'club.web.20261201040000.sql.gz'
+            other.write_bytes(b'x')
+            for day in range(5):
+                self.run_export('print("datos")', Path(folder) / f'club.liga.db.2026122{day}040000.db.gz')
+            kept = sorted(p.name for p in Path(folder).iterdir())
+            self.assertEqual(kept, ['club.liga.db.20261222040000.db.gz',
+                                    'club.liga.db.20261223040000.db.gz',
+                                    'club.liga.db.20261224040000.db.gz', other.name])
+
     def test_a_failed_or_empty_dump_leaves_no_file(self):
         with tempfile.TemporaryDirectory() as folder:
             for code in ('import sys; print("a medias"); sys.exit(1)', 'pass'):
@@ -643,6 +657,9 @@ Conf openssl (2 Debian-Security:13/stable-security [amd64])
 
 
 class PatchNode:
+    def databases_listing(self, ct):
+        return {}
+
     def __init__(self, after=None, snapshot=True, free=2000, install=True, old_libs=False, restored=None):
         good = ({'x.service'}, {'web'}, {'80'})
         self.states, self.old_libs = [good, after or good, restored or good], old_libs
@@ -810,6 +827,117 @@ class Patching(unittest.TestCase):
         units = central.units('/root/analisis-central.py')
         self.assertIn('OnCalendar=*-*-* 04:00', units['analisis-cve-parches.timer'])
         self.assertIn('analisis-central.py parchear\n', units['analisis-cve-parches.service'])
+
+
+class Databases(unittest.TestCase):
+    """Todo lo que sea una base de datos en un CT se encuentra y se copia."""
+
+    def find(self, files):
+        with tempfile.TemporaryDirectory() as root:
+            for name, data in files.items():
+                path = Path(root) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            out = subprocess.run([sys.executable, '-c', central.FINDER, root],
+                                 capture_output=True, text=True, check=True).stdout
+            return sorted((Path(p).relative_to(root).as_posix(), kind)
+                          for p, kind in json.loads(out)['ficheros'])
+
+    def test_sqlite_and_bolt_files_are_found_wherever_they_live(self):
+        lite, bolt = b'SQLite format 3\x00resto', b'\x00' * 16 + b'\xed\xda\x0c\xed' + b'resto'
+        self.assertEqual(self.find({
+            'opt/vaultwarden/data/db.sqlite3': lite,
+            'opt/AdGuardHome/data/stats.db': bolt,
+            'var/lib/docker/volumes/liga/_data/liga.db': lite,
+            'home/yo/liga/liga.db': lite,
+        }), [('home/yo/liga/liga.db', 'sqlite'), ('opt/AdGuardHome/data/stats.db', 'bolt'),
+             ('opt/vaultwarden/data/db.sqlite3', 'sqlite'),
+             ('var/lib/docker/volumes/liga/_data/liga.db', 'sqlite')])
+
+    def test_copies_caches_and_system_files_are_not_databases_to_copy(self):
+        lite = b'SQLite format 3\x00'
+        self.assertEqual(self.find({
+            'var/lib/docker/volumes/o/_data/db_backups/old.sqlite': lite,
+            'home/yo/app.copia-1/app.db': lite,
+            'root/.cache/trivy/java.db': lite,
+            'var/log/wtmp.db': lite,
+            'var/lib/docker/overlay2/x/a.db': lite,
+            'var/lib/docker/volumes/metadata.db': b'\x00' * 16 + b'\xed\xda\x0c\xed',
+            'usr/share/x.db': lite,
+            'etc/aliases.db': b'otra cosa',
+            'opt/app/notas.db': b'texto',
+        }), [])
+
+    def node(self, answer, broken=()):
+        class Fake:
+            def __init__(self):
+                self.copied = []
+
+            def databases_listing(self, ct):
+                return answer
+
+            def export(self, ct, argv, path, keep=3):
+                if any(word in ' '.join(argv) for word in broken):
+                    raise RuntimeError('sin respuesta')
+                self.copied.append((ct, argv, str(path), keep))
+        return Fake()
+
+    FOUND = dict(servidores=[['tienda-db-1', 'postgres']], nativos=['mariadb'],
+                 ficheros=[['/var/lib/docker/volumes/datos_vol/_data/liga.db', 'sqlite']])
+
+    def test_every_one_is_copied_each_with_its_own_series(self):
+        node = self.node(self.FOUND)
+        paths = central.backup(node, 109)
+        (server, native, lite) = node.copied
+        self.assertIn('pg_dumpall', server[1][-1])
+        self.assertEqual(server[1][:3], ['docker', 'exec', 'tienda-db-1'])
+        self.assertIn('mariadb-dump', native[1][-1])
+        self.assertIn('.backup(', lite[1][2])
+        self.assertRegex(server[2], r'/ct109\.tienda-db-1\.\d{14}\.sql\.gz$')
+        self.assertRegex(lite[2], r'/ct109\.datos_vol_liga\.db\.\d{14}\.db\.gz$')
+        self.assertEqual(lite[3], central.KEEP_COPIES)
+        self.assertEqual(len(paths), 3)
+
+    def test_a_copy_that_fails_does_not_stop_the_others_but_is_an_error(self):
+        node = self.node(self.FOUND, broken=['pg_dumpall'])
+        with self.assertRaises(RuntimeError) as error:
+            central.backup(node, 109)
+        self.assertIn('tienda-db-1', str(error.exception))
+        self.assertEqual(len(node.copied), 2)
+
+    def test_an_answer_that_is_not_the_list_is_an_error_not_an_empty_ct(self):
+        node = central.Node()
+        with mock.patch.object(node, 'run', return_value=''), self.assertRaises(ValueError):
+            central.backup(node, 100)
+
+    def test_the_names_are_said_for_the_card(self):
+        self.assertEqual(central.describe(central.databases(self.node(self.FOUND), 109)),
+                         'PostgreSQL en tienda-db-1, MariaDB del equipo, SQLite liga.db')
+
+    def test_the_night_run_goes_through_every_ct_and_leaves_what_failed(self):
+        node = self.node(self.FOUND, broken=['pg_dumpall'])
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(central, 'COPIES', folder), \
+                contextlib.redirect_stdout(io.StringIO()):
+            central.backup_all(node, [(108, 'club'), (109, 'liga')])
+            left = json.loads((Path(folder) / 'fallos.json').read_text(encoding='utf-8'))
+        self.assertEqual({row[0] for row in node.copied}, {108, 109})
+        self.assertEqual(len(left['fallos']), 2)
+        self.assertIn('club', left['fallos'][0])
+
+    def test_the_monitoring_ct_is_copied_too_although_it_is_never_patched(self):
+        listing = f'VMID Status Lock Name\n{central.MONITOR} running vigia\n108 running club\n104 stopped x\n'
+        with mock.patch.object(central.subprocess, 'check_output', return_value=listing):
+            self.assertEqual(central.running(), [(108, 'club')])
+            self.assertEqual(central.running(monitor=True),
+                             [(central.MONITOR, 'vigia'), (108, 'club')])
+
+    def test_without_a_copy_the_patches_do_not_touch_the_ct(self):
+        node = PatchNode()
+        with mock.patch.object(central, 'backup', side_effect=RuntimeError('sin copia')), \
+                contextlib.redirect_stdout(io.StringIO()):
+            central.patch(node, 100)
+        self.assertIn('Sin copia de la base', node.saved['estado'])
+        self.assertNotIn('upgrade', str(node.calls))
 
 
 if __name__ == '__main__':

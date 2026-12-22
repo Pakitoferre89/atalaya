@@ -63,6 +63,18 @@ class Node:
     def free_mb(self, ct):
         return self.space
 
+    found, copy_fails = {}, False          # bases de datos que «hay» en cada CT
+
+    def databases_listing(self, ct):
+        if isinstance(self.found, Exception):
+            raise self.found
+        return self.found
+
+    def export(self, ct, argv, path, keep=3):
+        if self.copy_fails:
+            raise RuntimeError('volcado sin respuesta')
+        self.log.append(('copia', ct, ' '.join(argv), str(path)))
+
     def run(self, ct, *args, timeout=120, input=None):
         command = ' '.join(args)
         if '--version' in command or 'package.json' in command or 'omniroute/package' in command:
@@ -1519,49 +1531,23 @@ class NewImages(DeployBase):
         self.service.new_images(NOW)
         self.assertEqual(self.service.said, [])
 
-    def cmd(self, answer):
-        """Lo que contesta «docker inspect» sobre qué ejecuta cada contenedor."""
-        plain = self.node.run
-
-        def run(ct, *args, **options):
-            if '.Config.Cmd' in args[-1]:
-                if isinstance(answer, Exception):
-                    raise answer
-                return answer
-            return plain(ct, *args, **options)
-        self.node.run = run
-
     def test_the_card_says_there_is_a_database(self):
         self.world()
-        self.cmd('/tienda-db-1 ["postgres"]\n/tienda-app-1 ["node","server.js"]\n')
+        self.node.found = (dict(servidores=[['tienda-db-1', 'postgres']],
+                      ficheros=[['/var/lib/docker/volumes/d/_data/tienda.db', 'sqlite']]))
         self.service.new_images(NOW)
-        self.assertIn('Tiene base de datos (PostgreSQL en tienda-db-1): antes se guarda una copia',
-                      self.told()[0])
-        self.assertNotIn('Si hay base', self.told()[0])
+        self.assertIn('Tiene base de datos (PostgreSQL en tienda-db-1, SQLite tienda.db): antes se '
+                      'guarda una copia', self.told()[0])
 
-    def test_the_card_says_there_is_no_database_server(self):
+    def test_the_card_says_there_is_no_database(self):
         self.world()
-        self.cmd('/tienda-app-1 ["node","server.js"]\n')
+        self.node.found = {}
         self.service.new_images(NOW)
-        self.assertIn('Sin base de datos PostgreSQL, MySQL, MariaDB ni SQLite: no se hace copia',
-                      self.told()[0])
-
-    def test_a_sqlite_file_is_said_and_that_it_is_not_copied(self):
-        self.world()
-        self.cmd('/tienda-app-1 ["node","server.js"]\n')
-        plain = self.node.run
-        self.node.run = lambda ct, *a, **k: (
-            '/var/lib/docker/volumes/tienda_datos/_data/tienda.db\n' if 'SQLite format' in a[-1]
-            else plain(ct, *a, **k))
-        self.service.new_images(NOW)
-        text = self.told()[0]
-        self.assertIn('Tiene base de datos SQLite (tienda.db): de esa no se guarda copia', text)
-        self.assertNotIn('Sin base de datos', text)
-        self.assertNotIn('/var/lib', text)
+        self.assertIn('Sin base de datos: no hace falta copia', self.told()[0])
 
     def test_the_card_admits_when_it_could_not_look(self):
         self.world()
-        self.cmd(RuntimeError('pct caído'))
+        self.node.found = RuntimeError('pct caído')
         self.service.new_images(NOW)
         self.assertIn('No he podido comprobar si hay base de datos', self.told()[0])
 
@@ -2071,20 +2057,19 @@ class RehearsalImages(DeployBase):
         self.node.log.clear()
         self.accept(data)
 
-    def confirm_text(self, listed):
+    def confirm_text(self, found):
         data = self.mine()
-        plain = self.node.run
-        self.node.run = lambda ct, *a, **k: listed if '.Config.Cmd' in a[-1] else plain(ct, *a, **k)
+        self.node.found = found
         self.press(data)
         return self.bot.texts()[-1]
 
     def test_the_warning_asks_for_a_copy_of_the_database(self):
-        text = self.confirm_text('/tienda-db-1 ["mysqld"]\n')
+        text = self.confirm_text(dict(servidores=[['tienda-db-1', 'mysqld']]))
         self.assertIn('Tiene base de datos (MySQL en tienda-db-1)', text)
         self.assertIn('la base no se restaura sola', text)
 
     def test_the_warning_does_not_talk_of_a_copy_without_a_database(self):
-        text = self.confirm_text('/tienda-app-1 ["node"]\n')
+        text = self.confirm_text({})
         self.assertIn('Sin base de datos', text)
         self.assertNotIn('no se restaura sola', text)
 
@@ -2211,12 +2196,13 @@ class Rebuild(DeployBase):
 
 
 class Database(DeployBase):
-    """Antes de tocar un proyecto con base de datos se copia, y la prueba mira que siga entera."""
+    """Antes de tocar un CT se copian sus bases, y la prueba mira que sigan enteras."""
 
     def setUp(self):
         super().setUp()
         self.fail = False
         self.tables = {102: '12', 999: '12'}
+        self.node.found = dict(servidores=[['tienda-db-1', 'postgres']])
         plain = self.node.run
 
         def run(ct, *args, **options):
@@ -2228,7 +2214,7 @@ class Database(DeployBase):
                 return self.tables[ct] + '\n'
             return plain(ct, *args, **options)
 
-        def export(ct, argv, path):
+        def export(ct, argv, path, keep=3):
             if self.fail:
                 raise RuntimeError('pg_dumpall: sin conexión')
             self.node.log.append(('copia', ct, ' '.join(argv), str(path)))
@@ -2242,7 +2228,7 @@ class Database(DeployBase):
         (copy,) = self.copies()
         self.assertIn('tienda-db-1', copy[2])
         self.assertIn('pg_dumpall', copy[2])
-        self.assertIn('tienda', copy[3])
+        self.assertIn('ct102.tienda-db-1.', copy[3])
         self.assertEqual(self.node.kinds()[0], 'copia')
         self.assertIn('copia', self.bot.results().lower())
 
@@ -2392,6 +2378,40 @@ class PinnedDeploy(DeployBase):
         self.hub.body = self.hub.body.replace('ib-gateway', 'x; rm -rf /')
         self.accept(self.card())
         self.assertNotIn('rm -rf', ' ; '.join(self.node.orders()))
+
+
+class AppCopies(Base):
+    """Las aplicaciones sueltas (Vaultwarden, NPM…) también se copian antes de actualizarlas."""
+
+    def setUp(self):
+        super().setUp()
+        self.node.found = dict(ficheros=[['/opt/vaultwarden/data/db.sqlite3', 'sqlite']])
+
+    def test_its_database_is_copied_before_the_snapshot(self):
+        self.service.update('vaultwarden', NOW)
+        kinds = [row[0] for row in self.node.log]
+        self.assertLess(kinds.index('copia'), kinds.index('snapshot'))
+
+    def test_without_the_copy_the_app_is_not_updated(self):
+        self.node.copy_fails = True
+        self.service.update('vaultwarden', NOW)
+        self.assertNotIn('snapshot', [row[0] for row in self.node.log])
+        self.assertIn('No se ha podido copiar', self.bot.texts()[-1])
+
+
+class CopyFailures(Base):
+    """Si la copia de cada noche falla en algún sitio, se dice; no se calla."""
+
+    def test_a_failed_night_copy_is_told_once(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(central, 'COPIES', folder):
+            self.service.new_copy_failures(NOW)
+            (Path(folder) / 'fallos.json').write_text(app.json.dumps(
+                dict(fecha='2026-12-23 04:00', fallos=['club (CT 108): sin respuesta'])),
+                encoding='utf-8')
+            self.service.new_copy_failures(NOW)
+            self.service.new_copy_failures(NOW)
+        self.assertEqual(len(self.bot.texts()), 1)
+        self.assertIn('club', self.bot.texts()[0])
 
 
 class Wiring(unittest.TestCase):
