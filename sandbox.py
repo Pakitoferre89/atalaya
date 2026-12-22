@@ -10,6 +10,7 @@ mientras descarga, con todo lo que corre parado, y siempre con una dirección pr
 """
 import argparse
 import re
+import subprocess
 import sys
 import time
 
@@ -103,7 +104,7 @@ class Sandbox:
         why = self.room(config)
         if why:
             return self.report(False, False, [f'No se ha probado: {why}.'], began)
-        snapshot, clone, notes = f'sandbox_{int(began)}', None, []
+        snapshot, clone, notes, tested = f'sandbox_{int(began)}', None, [], True
         try:
             self.node.snapshot(ct, snapshot)
             clone = int(self.node.host('pvesh', 'get', '/cluster/nextid').strip())
@@ -122,11 +123,15 @@ class Sandbox:
             if plan.get('check'):
                 notes += plan['check'](clone)
             ok = not notes
+        except subprocess.TimeoutExpired as exc:   # no dice nada del cambio: queda sin probar
+            step = ' '.join(map(str, exc.cmd))[:120]
+            ok, tested = False, False
+            notes = [f'No se ha probado: una orden tardó más de {round(exc.timeout)} s ({step}).']
         except (RuntimeError, OSError) as exc:
             ok, notes = False, [str(exc)[-300:]]
         finally:
             left = self.cleanup(ct, snapshot, clone)
-        return self.report(ok, True, notes + left, began)
+        return self.report(ok, tested, notes + left, began)
 
     def settle(self, clone, config, plan):
         quiet = ['docker stop $(docker ps -q) 2>/dev/null || true']

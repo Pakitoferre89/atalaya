@@ -1,5 +1,6 @@
 """Pruebas de sandbox.py con un nodo simulado: nada toca un Proxmox de verdad."""
 import importlib.util
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -121,6 +122,21 @@ class Cycle(unittest.TestCase):
         snapshot = next(row for row in self.node.log if row[0] == 'snapshot')
         self.assertEqual(clone[clone.index('--snapname') + 1], snapshot[2])
         self.assertLess(self.node.log.index(snapshot), self.node.log.index(clone))
+
+    def test_an_order_that_runs_out_of_time_is_reported_and_leaves_nothing_behind(self):
+        real = self.node.run
+
+        def slow(ct, *args, **kwargs):
+            if 'dhclient' in ' '.join(args):
+                raise subprocess.TimeoutExpired(['pct', 'exec', str(ct), '--', *args], 60)
+            return real(ct, *args, **kwargs)
+
+        self.node.run = slow
+        result = self.probe()                       # antes: la excepción rompía el ciclo entero
+        self.assertEqual((result['ok'], result['tested']), (False, False))
+        self.assertIn('más de 60 s', result['notes'][0])
+        self.assertIn('dhclient', result['notes'][0])
+        self.assertEqual(self.clones(), [])
 
     def test_it_is_born_without_network_and_without_the_agent_key(self):
         self.probe()
