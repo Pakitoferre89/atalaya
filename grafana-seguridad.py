@@ -129,12 +129,12 @@ def overview():
     def total(extra):
         return f'sum by(equipo,objetivo) ({TOTAL % extra})'
 
-    # El color señala solo lo que pide acción; el resto queda neutro y los ceros, apagados.
+    # Cada gravedad con su color; los ceros, apagados.
     columns = [('A', 'Críticos', ',prioridad="critica"', 'red'),
                ('B', 'Altos', ',prioridad="alta"', 'orange'),
-               ('C', 'Medios', ',prioridad="media"', 'text'),
-               ('D', 'Bajos', ',prioridad="baja"', 'text'),
-               ('E', 'Arreglables', ',corregible="si"', 'text')]
+               ('C', 'Medios', ',prioridad="media"', 'yellow'),
+               ('D', 'Bajos', ',prioridad="baja"', 'blue'),
+               ('E', 'Arreglables', ',corregible="si"', 'green')]
     targets = [target(named(total(extra)), ref, table=True) for ref, _, extra, _ in columns]
     urgent = (f'(({total(chr(44) + "prioridad=" + chr(34) + "critica" + chr(34) + ",corregible=" + chr(34) + "si" + chr(34))}) >bool 0) * 2 '
               f'+ (({total(chr(44) + "corregible=" + chr(34) + "si" + chr(34))}) >bool 0)')
@@ -155,6 +155,17 @@ def overview():
     result = table(5, 'Por contenedor · CVE distintos', {'x': 0, 'y': 33, 'w': 24, 'h': 19}, targets,
                  [{'id': 'merge', 'options': {}}, organize(['Time', 'equipo'], renames)],
                  overrides, 'Críticos')
+    # Etiqueta también en las cifras. Grafana solo la pinta sobre texto (que sigue ordenando como
+    # número) y con el modo de color declarado; el estilo común la dejaría como texto de color.
+    figures = [title for _, title, _, _ in columns]
+    for item in result['fieldConfig']['overrides']:
+        for prop in item['properties']:
+            if prop['id'] == 'custom.cellOptions':
+                prop['value'] = {'type': 'pill'}
+        if item['matcher']['options'] in figures and any(p['id'] == 'thresholds' for p in item['properties']):
+            item['properties'].append({'id': 'color', 'value': {'mode': 'thresholds'}})
+    result['transformations'].append({'id': 'convertFieldType', 'options': {
+        'fields': {}, 'conversions': [{'targetField': name, 'destinationType': 'string'} for name in figures]}})
     result['fieldConfig']['defaults']['custom']['filterable'] = False
     return result
 

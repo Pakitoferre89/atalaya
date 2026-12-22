@@ -193,6 +193,22 @@ class Style(unittest.TestCase):
                 for name, props in overrides]}}]}
         return elite.styled(doc)['panels'][0]['fieldConfig']
 
+    def test_the_figures_by_equipment_are_coloured_badges(self):
+        panel = self.panel('infra-seguridad', 'Por contenedor · CVE distintos')
+        cells = {o['matcher']['options']: p['value']['type']
+                 for o in panel['fieldConfig']['overrides'] for p in o['properties']
+                 if p['id'] == 'custom.cellOptions'}
+        for column in ('Críticos', 'Altos', 'Medios', 'Bajos', 'Arreglables', 'Estado'):
+            self.assertEqual(cells[column], 'pill', column)
+        # Grafana solo pinta etiquetas sobre texto, y solo con un modo de color declarado.
+        converted = [c['targetField'] for t in panel['transformations']
+                     if t['id'] == 'convertFieldType' for c in t['options']['conversions']]
+        colour = {o['matcher']['options'] for o in panel['fieldConfig']['overrides']
+                  for p in o['properties'] if p['id'] == 'color' and p['value']['mode'] == 'thresholds'}
+        for column in ('Críticos', 'Altos', 'Medios', 'Bajos', 'Arreglables'):
+            self.assertIn(column, converted)
+            self.assertIn(column, colour)
+
     def test_state_words_become_badges_and_numbers_do_not(self):
         words = [{'type': 'value', 'options': {'0': {'text': 'Vigilar'}, '3': {'text': 'Urgente'}}}]
         zero = [{'type': 'value', 'options': {'0': {'text': 'sin cambios'}}}]

@@ -245,13 +245,13 @@ class Visual(unittest.TestCase):
     def test_tables_have_no_solid_colour_blocks(self):
         self.assertNotIn('color-background', json.dumps([p for p in self.all() if p['type'] == 'table']))
 
-    def test_only_critical_and_high_are_coloured_in_the_container_table(self):
+    def test_each_severity_has_its_colour_in_the_container_table(self):
         table = [p for p in self.all() if p['title'].startswith('Por contenedor')][0]
         colours = {o['matcher']['options']: prop['value']['steps'][-1]['color']
                    for o in table['fieldConfig']['overrides'] for prop in o['properties']
                    if prop['id'] == 'thresholds'}
-        self.assertEqual(colours, {'Críticos': 'red', 'Altos': 'orange', 'Medios': 'text',
-                                   'Bajos': 'text', 'Arreglables': 'text'})
+        self.assertEqual(colours, {'Críticos': 'red', 'Altos': 'orange', 'Medios': 'yellow',
+                                   'Bajos': 'blue', 'Arreglables': 'green'})
 
     def test_rankings_sit_right_under_the_traffic_light(self):
         grid = {p['title']: p['gridPos'] for p in self.all()}

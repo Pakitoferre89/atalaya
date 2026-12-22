@@ -136,7 +136,9 @@ def style_table(panel):
         mappings = (props['mappings']['value'] if 'mappings' in props
                     else [] if 'thresholds' in props else config['defaults'].get('mappings', []))
         state = bool(mappings) and words(mappings)
-        cell['value'] = {'type': 'pill' if state else 'color-text'}
+        # Una cifra que ya pide etiqueta se respeta: sigue siendo número y ordena bien.
+        figure = cell['value']['type'] == 'pill' and 'thresholds' in props
+        cell['value'] = {'type': 'pill' if state or figure else 'color-text'}
         if state and override['matcher'].get('id') == 'byName' and numeric(mappings):
             badges.append(override['matcher']['options'])
     if badges:

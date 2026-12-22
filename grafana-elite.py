@@ -1153,7 +1153,7 @@ def waiting_for_you():
     where = ' | label_format telegram=`Abrir el bot`' if BOT else ''
     by = 'repo,url,que,telegram' if BOT else 'repo,url,que'
     open_ = last(CYCLE + ' | label_format que=`Propuesta por integrar`' + where, 'abierta', by)
-    code = last(CODE + ' | label_format que=`Código sin desplegar`' + where, 'sin_desplegar', by)
+    code = last(CODE + ' | label_format que=`Ya integrado, falta desplegar (no es una PR)`' + where, 'sin_desplegar', by)
     names = {'repo': 'Proyecto', 'que': 'Qué falta', 'Value #B': 'Commits', 'url': 'GitHub'}
     order = ['repo', 'que', 'Value #B', 'url']
     columns = [wide('Proyecto', 220), wide('Qué falta', 260), wide('Commits', 100),
@@ -1390,7 +1390,7 @@ def agents_dashboard():
         figure('Último repaso', f'sum(count_over_time({REVIEW} [26h])) or vector(0)', 'green',
                'Si pone «Sin repaso», el resto de cifras no significan nada.'),
         tile(figure('Te esperan', pending, 'purple',
-                    'Propuestas y despliegues que piden tu botón.'), alarm('purple')),
+                    'PR abiertas por integrar y código ya integrado sin desplegar.'), alarm('purple')),
         with_history(tile(figure('Críticas', total('criticos'), 'red'), alarm('dark-red'))),
         with_history(tile(figure('Altas', total('altos'), 'orange'), alarm('orange'))),
         tile(figure('Basta actualizar', fixed_by_updating, 'blue',
