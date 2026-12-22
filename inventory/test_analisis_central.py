@@ -1,4 +1,5 @@
 import contextlib
+import gzip
 import inspect
 import importlib.util
 import io
@@ -7,8 +8,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 os.environ['ATALAYA_CONFIG'] = str(Path(__file__).with_name('config-pruebas.json'))
 spec = importlib.util.spec_from_file_location(
@@ -568,6 +571,32 @@ class Cleanup(unittest.TestCase):
 class Listing_backups(unittest.TestCase):
     def test_the_backup_adguard_keeps_of_itself_is_not_scanned(self):
         self.assertEqual(central.LISTING.count("! -path '*/agh-backup/*'"), 2)
+
+
+class Export(unittest.TestCase):
+    def run_export(self, code, path):
+        real = central.subprocess.Popen
+
+        def popen(argv, **options):
+            return real([sys.executable, '-c', code], **options)
+        with mock.patch.object(central.subprocess, 'Popen', popen):
+            central.Node().export(102, ['docker', 'exec', 'db'], path)
+
+    def test_the_output_is_kept_compressed_and_only_the_last_three(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for day in range(5):
+                path = Path(folder) / f'tienda.db.2026122{day}040000.sql.gz'
+                self.run_export('print("-- volcado")', path)
+            kept = sorted(p.name for p in Path(folder).iterdir())
+            self.assertEqual(len(kept), 3)
+            self.assertIn(b'volcado', gzip.decompress((Path(folder) / kept[-1]).read_bytes()))
+
+    def test_a_failed_or_empty_dump_leaves_no_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for code in ('import sys; print("a medias"); sys.exit(1)', 'pass'):
+                with self.assertRaises(RuntimeError):
+                    self.run_export(code, Path(folder) / 'tienda.db.20261222040000.sql.gz')
+            self.assertEqual(list(Path(folder).iterdir()), [])
 
 
 class TrivyCache(unittest.TestCase):

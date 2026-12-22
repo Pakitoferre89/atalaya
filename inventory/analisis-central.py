@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -722,6 +723,35 @@ class Node:
         out.stdout.close()
         if out.wait(timeout=60) or into.returncode:
             raise RuntimeError(f'CT {ct}: no se pudo exportar con {source[0]}.')
+
+    def export(self, ct, argv, path, keep=3):
+        """Guarda en el nodo, comprimido y solo para root, lo que imprime una orden del CT.
+
+        Si la orden falla o no imprime nada no queda fichero. De cada serie se guardan «keep»."""
+        path = Path(path)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        half, size = path.with_name(path.name + '.a-medias'), 0
+        handle = os.open(half, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(handle, 'wb') as raw, gzip.GzipFile(fileobj=raw, mode='wb') as packed, \
+                    subprocess.Popen(['pct', 'exec', str(ct), '--', *argv],
+                                     stdout=subprocess.PIPE) as out:
+                clock = threading.Timer(1800, out.kill)
+                clock.start()
+                try:
+                    for piece in iter(lambda: out.stdout.read(1 << 20), b''):
+                        size += len(piece)
+                        packed.write(piece)
+                finally:
+                    clock.cancel()
+            if out.returncode or not size:
+                raise RuntimeError(f'CT {ct}: el volcado ha fallado o está vacío.')
+            half.replace(path)
+        finally:
+            half.unlink(missing_ok=True)
+        series = path.name[:-len('AAAAMMDDhhmmss.sql.gz')]
+        for old in sorted(path.parent.glob(series + '*.sql.gz'))[:-keep]:
+            old.unlink()
 
     def send(self, ct):
         self.run(ct, 'systemctl', 'start', 'infra-report.service')

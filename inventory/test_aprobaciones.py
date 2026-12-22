@@ -2065,6 +2065,73 @@ class Rebuild(DeployBase):
         self.assertIn('🟠', self.bot.results())
 
 
+class Database(DeployBase):
+    """Antes de tocar un proyecto con base de datos se copia, y la prueba mira que siga entera."""
+
+    def setUp(self):
+        super().setUp()
+        self.fail = False
+        self.tables = {102: '12', 999: '12'}
+        plain = self.node.run
+
+        def run(ct, *args, **options):
+            command = args[-1]
+            if '.Config.Cmd' in command:
+                return ('/tienda-db-1 ["postgres"]\n/tienda-app-1 ["node","server.js"]\n'
+                        '/tienda-copias-1 ["/bin/sh","-c","pg_dump"]\n')
+            if 'information_schema' in command:
+                return self.tables[ct] + '\n'
+            return plain(ct, *args, **options)
+
+        def export(ct, argv, path):
+            if self.fail:
+                raise RuntimeError('pg_dumpall: sin conexión')
+            self.node.log.append(('copia', ct, ' '.join(argv), str(path)))
+        self.node.run, self.node.export = run, export
+
+    def copies(self):
+        return [row for row in self.node.log if row[0] == 'copia']
+
+    def test_only_the_database_server_is_copied_before_anything_is_touched(self):
+        self.accept(self.card())
+        (copy,) = self.copies()
+        self.assertIn('tienda-db-1', copy[2])
+        self.assertIn('pg_dumpall', copy[2])
+        self.assertIn('tienda', copy[3])
+        self.assertEqual(self.node.kinds()[0], 'copia')
+        self.assertIn('copia', self.bot.results().lower())
+
+    def test_without_a_copy_nothing_is_done(self):
+        data = self.card()
+        self.fail = True
+        self.node.log.clear()
+        self.accept(data)
+        self.assertEqual((self.hub.merged, self.node.kinds()), ([], []))
+        self.assertIn('No se ha podido copiar', self.bot.results())
+
+    def test_the_image_update_copies_it_too(self):
+        self.service.refresh('tienda', NOW)
+        self.assertEqual(self.node.kinds()[0], 'copia')
+
+    def test_an_update_that_loses_tables_is_undone(self):
+        orig = self.node.run
+
+        def run(ct, *args, **options):
+            if 'docker compose pull' in args[-1]:
+                self.tables[102] = '3'
+            return orig(ct, *args, **options)
+        self.node.run = run
+        self.service.refresh('tienda', NOW)
+        self.assertIn('docker tag', ' ; '.join(self.node.orders()))
+        self.assertIn('tabla', self.bot.results())
+
+    def test_the_trial_checks_the_tables_of_the_copy(self):
+        spec = app.DEPLOY['tienda']
+        self.assertEqual(self.service.healthy(spec, 999), [])
+        self.tables[999] = '0'
+        self.assertIn('tabla', self.service.healthy(spec, 999)[0])
+
+
 class General(DeployBase):
     """Todo lo que actualiza o construye recibe más máquina solo mientras dura."""
 

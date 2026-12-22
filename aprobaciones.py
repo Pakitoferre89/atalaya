@@ -85,6 +85,24 @@ SUSPECTS = '/var/lib/infra/avisos/state.json'     # estado de telegram-elite, en
 DIAGNOSES_PER_DAY = 6
 FIXABLE = re.compile(r'^\s*arreglo en c[oó]digo:\s*s[ií]\s*\.?\s*$', re.I | re.M)
 RISKY = ('Saltos de versión mayor', 'Cambio de paquete')    # propuestas que se prueban antes
+COPIES = '/var/lib/aprobaciones/copias'    # volcados de las bases antes de tocar un proyecto
+
+# Servidor de base de datos (primera palabra de la orden del contenedor): cómo se vuelca y cómo se
+# cuentan sus tablas. Las claves se usan dentro del contenedor; no se leen.
+_MYSQL = ('P="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"; export MYSQL_PWD="$P"; ')
+_DUMP = ('exec $(command -v mariadb-dump || command -v mysqldump) -uroot --all-databases '
+         '--single-transaction --routines --events --triggers')
+_COUNT = ('exec $(command -v mariadb || command -v mysql) -uroot -N -e "select count(*) from '
+          'information_schema.tables where table_schema not in '
+          "('mysql','information_schema','performance_schema','sys')\"")
+DATABASES = {
+    'postgres': ('exec pg_dumpall -U "${POSTGRES_USER:-postgres}"',
+                 'U="${POSTGRES_USER:-postgres}"; exec psql -U "$U" -d "${POSTGRES_DB:-$U}" -Atc '
+                 '"select count(*) from information_schema.tables where table_schema not in '
+                 "('pg_catalog','information_schema')\""),
+    'mysqld': (_MYSQL + _DUMP, _MYSQL + _COUNT),
+    'mariadbd': (_MYSQL + _DUMP, _MYSQL + _COUNT),
+}
 
 
 def redact(text):
@@ -602,6 +620,74 @@ class Service:
             trust = f'git() {{ command git -c safe.directory={spec["folder"]} "$@"; }}; '
         return f"cd {spec['folder']} && {trust}{command}"
 
+    def databases(self, spec):
+        """Los contenedores del proyecto que son un servidor de base de datos."""
+        listed = self.git(spec, "docker inspect --format '{{.Name}} {{json .Config.Cmd}}' "
+                                '$(docker compose ps -q)')
+        found = []
+        for line in listed.split('\n'):
+            container, _, command = line.strip().lstrip('/').partition(' ')
+            try:
+                first = str((json.loads(command) or [''])[0]).rsplit('/', 1)[-1]
+            except (ValueError, TypeError, KeyError, IndexError):
+                continue
+            if first in DATABASES and re.fullmatch(r'[\w.-]+', container):
+                found.append((container, first))
+        return found
+
+    def backup(self, name, spec, now):
+        """Vuelca cada base del proyecto al nodo. Lanza si alguna no se deja."""
+        stamp = dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M%S')
+        kept = []
+        for container, server in self.databases(spec):
+            path = f'{COPIES}/{name}.{container}.{stamp}.sql.gz'
+            self.node.export(spec['ct'], ['docker', 'exec', container, 'sh', '-c',
+                                          DATABASES[server][0]], path)
+            kept.append(path)
+        return kept
+
+    def tables(self, spec):
+        """Cuántas tablas responde cada base; None si no contesta."""
+        counts = {}
+        for container, server in self.databases(spec):
+            try:
+                answer = self.node.run(spec['ct'], 'docker', 'exec', container, 'sh', '-c',
+                                       DATABASES[server][1])
+                counts[container] = int(answer.strip())
+            except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
+                counts[container] = None
+        return counts
+
+    def lost(self, spec, before):
+        """Espera a que las bases contesten y avisa si alguna tiene menos tablas que antes."""
+        errors = (RuntimeError, OSError, subprocess.TimeoutExpired)
+        for attempt in range(20):
+            try:
+                now = self.tables(spec)
+            except errors:
+                now = {}
+            waiting = [c for c in before if now.get(c) is None]
+            if not waiting:
+                break
+            self.sleep(15)
+        reasons = [f'la base de {c} no responde' for c in waiting]
+        reasons += [f'la base de {c} tiene {now[c]} tablas y antes tenía {n}'
+                    for c, n in before.items() if n is not None and now.get(c) is not None
+                    and now[c] < n]
+        return reasons
+
+    def healthy(self, spec, clone):
+        """Lo que se mira en un clon: que arranque y que las bases sigan enteras."""
+        copy = dict(spec, ct=clone)
+        reasons = self.started(copy)
+        if reasons:
+            return reasons
+        try:
+            before = self.tables(spec)     # la real solo se lee
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            before = {}
+        return self.lost(copy, before)
+
     def rehearse_app(self, name, have):
         spec = APPS[name]
         raised, _ = self.resources(spec['ct'], name) if self.box else ([], [])
@@ -639,8 +725,7 @@ class Service:
 
     def rehearse_image(self, name, spec):
         def check(clone):
-            clone_spec = dict(spec, ct=clone)
-            return self.started(clone_spec)
+            return self.healthy(spec, clone)
 
         raised, _ = self.resources(spec['ct'], name)
         return self.rehearse(spec['ct'], dict(
@@ -894,8 +979,8 @@ class Service:
                 key = f'{name}|{image}'
                 if self.due('imagen-' + key, None if digest in digests else digest, now):
                     card = (f'🔵 <b>{html.escape(short(name))}: imagen nueva</b>\n'
-                            f'<code>{html.escape(image)}</code>\nNo se actualiza sola. Antes de '
-                            'hacerlo, copia la base de datos.')
+                            f'<code>{html.escape(image)}</code>\nNo se actualiza sola. Si hay base de '
+                            'datos, antes se guarda una copia.')
                     trial = self.rehearse_image(name, spec)
                     if trial is WAIT:
                         continue
@@ -972,7 +1057,7 @@ class Service:
 
     def rehearse_rebuild(self, name, spec, now):
         def check(clone):
-            return self.started(dict(spec, ct=clone))
+            return self.healthy(spec, clone)
 
         raised, _ = self.resources(spec['ct'], name)
         return self.rehearse(spec['ct'], dict(
@@ -1130,6 +1215,13 @@ class Service:
             if self.git(spec, 'git status --porcelain --untracked-files=no').strip():
                 return result('🟠', f"Hay cambios hechos a mano en {spec['folder']}. No se ha "
                                     'tocado.', 'fallo')
+            try:
+                copies = self.backup(name, spec, now)
+                tables = self.tables(spec) if copies else {}
+            except errors as exc:
+                return result('🟠', 'No se ha podido copiar la base de datos; no se ha tocado. '
+                                    f'{str(exc)[-200:]}', 'fallo')
+            saved = f' Copia de la base en el nodo: {", ".join(copies)}.' if copies else ''
             if offer.get('pull'):
                 path = f"/repos/{spec['repo']}/pulls/{offer['pull']}"
                 pull = self.hub('GET', path)
@@ -1169,6 +1261,7 @@ class Service:
             try:
                 self.git(spec, up, timeout=900)
                 reasons = self.started(dict(spec, service=every)) \
+                    or self.lost(spec, tables) \
                     or (self.pages(spec, 3) if web else []) \
                     or self.central.worse(before, self.node.health(ct))
             except errors as exc:
@@ -1177,7 +1270,7 @@ class Service:
                 unchecked = ' La dirección de comprobación ya no respondía antes: no se ha ' \
                             'comprobado la web.' if spec.get('url') and not web else ''
                 return result('🟢', f'Desplegado y en marcha. El snapshot {snapshot} se borra en '
-                                    f'48 horas.{unchecked}', 'desplegado')
+                                    f'48 horas.{unchecked}{saved}', 'desplegado')
             # Se vuelve al código anterior; restaurar el CT perdería lo guardado desde entonces.
             self.state.setdefault('keep', []).append(snapshot)
             try:
@@ -1194,9 +1287,9 @@ class Service:
                 missing = [str(exc)[-200:]]
             if missing:
                 return result('🔴', f"REVISAR A MANO: {'; '.join(missing)}. Snapshot guardado: "
-                                    f'{snapshot}.', 'fallo')
+                                    f'{snapshot}.{saved}', 'fallo')
             return result('🟠', f"Ha vuelto la versión anterior: {'; '.join(reasons)}. Snapshot "
-                                f'guardado: {snapshot}.', 'fallo')
+                                f'guardado: {snapshot}.{saved}', 'fallo')
 
     def forward(self, ct, now, name, key):
         """Envía un fichero de sucesos si es nuevo. Devuelve lo enviado."""
@@ -1278,7 +1371,8 @@ class Service:
                 text += ' Comprueba que el mercado esté cerrado.'
         elif offer['kind'] == 'imagen':
             text = ('Se hace un snapshot, se baja la imagen nueva y el servicio se reinicia. '
-                    'Antes, copia la base de datos: si hay que deshacer, no se restaura.')
+                    'Antes se guarda una copia de la base en el nodo; si hay que deshacer, la base no '
+                    'se restaura sola.')
         else:
             text = 'Se hace un snapshot antes y puede reiniciar el equipo.'
             if market(offer['target']):
@@ -1372,6 +1466,13 @@ class Service:
             if self.node.free_mb(ct) < spec['space']:
                 return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
                                     f'CT {ct}. No se ha tocado.')
+            try:
+                copies = self.backup(name, spec, now)
+                tables = self.tables(spec) if copies else {}
+            except errors as exc:
+                return result('🟠', 'No se ha podido copiar la base de datos; no se ha tocado. '
+                                    f'{str(exc)[-200:]}')
+            saved = f' Copia de la base en el nodo: {", ".join(copies)}.' if copies else ''
             before = self.node.health(ct)
             snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
             self.node.snapshot(ct, snapshot)
@@ -1382,12 +1483,13 @@ class Service:
             try:
                 self.git(spec, 'docker compose pull', timeout=3600)
                 self.git(spec, 'docker compose up -d', timeout=900)
-                reasons = self.started(spec) or self.central.worse(before, self.node.health(ct))
+                reasons = self.started(spec) or self.lost(spec, tables) \
+                    or self.central.worse(before, self.node.health(ct))
             except errors as exc:
                 reasons = [str(exc)[-200:]]
             if not reasons:
                 return result('🟢', f'Actualizada y en marcha. El snapshot {snapshot} se borra en '
-                                    '48 horas.')
+                                    f'48 horas.{saved}')
             self.state.setdefault('keep', []).append(snapshot)
             try:                # las de antes, tal cual; la base de datos no retrocede
                 for image, tag in old:
@@ -1398,9 +1500,9 @@ class Service:
                 missing = [str(exc)[-200:]]
             if missing:
                 return result('🔴', f"REVISAR A MANO: {'; '.join(missing)}. Snapshot guardado: "
-                                    f'{snapshot}.')
+                                    f'{snapshot}.{saved}')
             return result('🟠', f"Ha vuelto la imagen anterior: {'; '.join(reasons)}. Snapshot "
-                                f'guardado: {snapshot}.')
+                                f'guardado: {snapshot}.{saved}')
 
     def within_node(self, wanted, now):
         """Lo pedido, sin pasarse de lo que el nodo tiene: ni más núcleos, ni la RAM que no sobra."""
