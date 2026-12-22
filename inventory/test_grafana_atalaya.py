@@ -1115,6 +1115,33 @@ process.stdout.write([enlaceMovil('/d/infra-pve?dtab=Red%20y%20disco&var-a=b%20c
         self.assertNotIn('data-vista="', muchas)
         self.assertEqual(len(re.findall(r'<option', re.search(r'<select data-vistas.*?</select>', muchas, re.S)[0])), 5)
 
+    def test_los_desplegables_usan_la_hoja_de_atalaya_y_no_la_del_telefono(self):
+        # La lista gris de Android no se puede vestir: el campo guarda el valor, pero quien responde al dedo es su rótulo.
+        self.assertRegex(atalaya.ui('movil.css'), r'\.at\.movil label select\{[^}]*pointer-events:none')
+        page = self.dibujo(self.doc(grafana_panel('stat', 'X', [('A', 'x')])))
+        self.assertEqual(page.count('id="hoja-elegir"'), 1)
+
+    def test_la_hoja_de_elegir_marca_la_puesta_y_escapa_los_textos(self):
+        code = (atalaya.ui('base.js') + "const PAGE = '', VISTA = '', VISTAS = [], PERIODO = '';\n" + atalaya.ui('tactil.js') + atalaya.ui('armazon.js')
+                + "\nprocess.stdout.write(opciones('Vista', [['a', 'Panorama'], ['b\"', '<Detalle>']], 'b\"'));")
+        out = subprocess.run(['node', '-'], input=code, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(out.returncode, 0, out.stderr[-600:])
+        self.assertIn('<h2>Vista</h2>', out.stdout)
+        self.assertEqual(out.stdout.count('role="option"'), 2)
+        self.assertRegex(out.stdout, r'aria-selected="false" data-opcion="a"')
+        self.assertRegex(out.stdout, r'class="on" aria-selected="true" data-opcion="b&quot;"><b>&lt;Detalle&gt;</b><svg')
+
+    def test_al_refrescar_el_rotulo_sigue_diciendo_el_filtro_puesto(self):
+        code = (atalaya.ui('base.js') + "const PAGE = '', VISTA = '', VISTAS = [], PERIODO = '';\n" + atalaya.ui('tactil.js') + atalaya.ui('armazon.js') + '''
+const lista = valores => { const rotulo = {textContent: 'Todos'}, campo = {value: '', options: valores.map(v => ({value: v, textContent: v || 'Todos'})),
+    add(o) { this.options.push(o); }, closest: () => ({querySelector: () => rotulo})};
+  return {rotulo, campo, dataset: {lista: 'Webs'}, ownerDocument: {createElement: () => ({})}, querySelector: () => campo}; };
+const prueba = (valores, listas) => { const l = lista(valores); recordar(l, {listas}); return l.rotulo.textContent + '/' + l.campo.value; };
+process.stdout.write([prueba(['', 'Caído'], {Webs: {filtro: 'Caído'}}), prueba(['', 'Activo'], {Webs: {filtro: 'Caído'}}), prueba(['', 'Caído'], {})].join());''')
+        out = subprocess.run(['node', '-'], input=code, capture_output=True, text=True, encoding='utf-8')
+        # Aunque ya no quede ninguna fila así, el filtro sigue puesto y hay que decirlo.
+        self.assertEqual(out.stdout, 'Caído/Caído,Caído/Caído,Todos/', out.stderr[-600:])
+
     def test_hay_un_solo_buscador_por_pagina(self):
         cols = [[columna(k, 'string', ['%s%d' % (k, i) for i in range(30)]) for k in ('ip', 'ruta')]]
         out = self.dibujo(self.doc(grafana_panel('table', 'Una', [('A', 'x')]), grafana_panel('table', 'Otra', [('A', 'y')])), {'x': cols, 'y': cols})

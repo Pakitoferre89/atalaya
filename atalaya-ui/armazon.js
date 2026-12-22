@@ -35,6 +35,9 @@ function filtros(D, url) {
 }
 
 const hoja = (id, titulo, dentro) => `<div class="hoja" id="hoja-${id}" role="dialog" aria-label="${titulo}">${dentro}</div>`;
+// Lo que se elige en un desplegable, con el diseño de Atalaya en vez de la lista del propio teléfono.
+const opciones = (titulo, lista, elegido) => `<header><h2>${h.esc(titulo)}</h2></header><div role="listbox" aria-label="${h.esc(titulo)}">${lista.map(([v, t]) =>
+  `<button type="button" role="option" ${v === elegido ? 'class="on" aria-selected="true"' : 'aria-selected="false"'} data-opcion="${h.esc(v)}"><b>${h.esc(t)}</b>${v === elegido ? ico('bien', 'aqui') : ''}</button>`).join('')}</div>`;
 
 // opciones: periodo elegido, si aún se está cargando, la dirección y la hora de los datos.
 function armazon(D, cuerpo, periodo = PERIODO, espera = false, url = '', hora = '') {
@@ -73,7 +76,8 @@ function armazon(D, cuerpo, periodo = PERIODO, espera = false, url = '', hora = 
   ${hoja('mas', 'Más secciones', SECCIONES.slice(FIJAS).map(([uid, name, icon, que]) =>
     `<a ${uid === PAGE ? 'class="on" aria-current="page" ' : ''}href="${enlaceMovil('/d/' + uid)}">${cara(icon, '', name, que, uid === PAGE ? ico('bien', 'aqui') : flecha)}</a>`).join('')
     + `<a class="escritorio" href="/d/${PAGE}?escritorio=1&amp;dtab=${h.esc(encodeURIComponent(pestana(VISTA)))}" target="_self">${cara('pantalla', 'idle', 'Versión de escritorio', '', flecha)}</a>`)}
-  ${boton ? hoja('filtros', 'Filtros', `<header><h2>Filtros</h2><button type="button" class="ver" data-cerrar>Listo</button></header><div class="campos">${campos.join('')}</div>`) : ''}</div>`;
+  ${boton ? hoja('filtros', 'Filtros', `<header><h2>Filtros</h2><button type="button" class="ver" data-cerrar>Listo</button></header><div class="campos">${campos.join('')}</div>`) : ''}
+  ${hoja('elegir', 'Elegir', '')}</div>`;
 }
 
 // Una lista larga enseña las primeras; buscar o filtrar mira en todas.
@@ -88,6 +92,15 @@ function coinciden(filas, filtro, texto) {
   return filas.filter((_, i) => (!estado || filas.claves[i][0] === estado) && (!texto || filas.claves[i][1].includes(texto)));
 }
 const montadas = new WeakMap();                          // qué filas tiene puestas cada lista enorme
+// Los datos nuevos traen el desplegable de cero; la lista sigue filtrada, así que se vuelve a decir por qué.
+function recordar(lista, yo) {
+  const campo = lista.querySelector('[data-filtro]'), {filtro} = yo.listas[lista.dataset.lista] || {};
+  if (!campo || !filtro) return;
+  if (![...campo.options].some(o => o.value === filtro)) campo.add(Object.assign(lista.ownerDocument.createElement('option'), {value: filtro, textContent: filtro}));
+  campo.value = filtro;
+  campo.closest('label').querySelector('span').textContent = filtro;
+}
+
 function filtrar(lista, yo) {
   const mio = yo.listas[lista.dataset.lista] || {}, texto = (yo.busca || '').trim().toLocaleLowerCase('es');
   const todas = guardadas[lista.dataset.guardadas], filas = todas ? [] : [...lista.querySelectorAll('[data-fila]')], primeras = Number(lista.dataset.primeras ?? PRIMERAS), tope = texto ? SIGUIENTES + (mio.tope || 0) : mio.tope || primeras;
@@ -272,6 +285,12 @@ function montar(context, html, win = window) {
   molde.innerHTML = html;
   const nueva = molde.firstElementChild, previa = caja.querySelector('.at.movil');
   const igual = previa && previa.dataset.sitio === nueva.dataset.sitio;
+  if (igual && sitio.hoja === 'elegir') {   // se está eligiendo: se pinta al cerrar la hoja
+    let fin;
+    sitio.pendiente = () => { sitio.pendiente = null; fin = montar(context, html, win); };
+    return () => { sitio.pendiente = null; if (fin) fin(); };
+  }
+  sitio.pendiente = null;
   if (igual) {
     previa.querySelector('.rollo').replaceChildren(...nueva.querySelector('.rollo').childNodes);
     const viejos = previa.querySelector('#hoja-filtros'), otros = nueva.querySelector('#hoja-filtros');
@@ -334,6 +353,7 @@ function montar(context, html, win = window) {
     filtrar(l, yo);
     mover();
   };
+  for (const l of listas()) recordar(l, yo);
   for (const l of listas()) l.querySelector('[data-orden]') ? colocar(l, sitio.ordenar || guardado() || 'ram') : filtrar(l, yo);
   const buscar = () => {
     const activa = !!(yo.busca || '').trim();
@@ -362,8 +382,28 @@ function montar(context, html, win = window) {
     for (const b of raiz.querySelectorAll('[data-hoja]')) b.setAttribute('aria-expanded', String(b.dataset.hoja === cual));
     const abierta = cual && raiz.querySelector('#hoja-' + cual);
     if (abierta && enfocar && cual === 'mas') abierta.querySelector('a').focus({preventScroll: true, focusVisible: false});
+    if (cual !== 'elegir' && sitio.pendiente) sitio.pendiente();
   };
-  if (!igual && sitio.hoja === 'mas') sitio.hoja = '';
+  // Un desplegable abre su hoja. Si estaba dentro de los filtros, al terminar se vuelve a ellos.
+  let campo = null;
+  const elegir = select => {
+    const caja = raiz.querySelector('#hoja-elegir'), titulo = select.getAttribute('aria-label') || select.closest('label').querySelector('span').textContent;
+    campo = select;
+    caja.innerHTML = opciones(titulo, [...select.options].map(o => [o.value, o.textContent]), select.value);
+    caja.setAttribute('aria-label', titulo);
+    subir('elegir');
+    const puesta = caja.querySelector('.on') || caja.querySelector('button');
+    caja.scrollTop = Math.max(0, puesta.offsetTop - caja.clientHeight / 2);
+    puesta.focus({preventScroll: true, focusVisible: false});
+  };
+  const cerrar = () => subir(sitio.hoja === 'elegir' && campo.closest('#hoja-filtros') ? 'filtros' : '');
+  const elegida = valor => {
+    const suyo = campo, cambia = suyo.value !== valor;
+    // Primero el cambio: al cerrar puede repintarse la página con los datos que esperaban.
+    if (cambia) { suyo.value = valor; raiz.onchange({target: suyo}); }
+    cerrar();
+  };
+  if (!igual && /^(mas|elegir)$/.test(sitio.hoja)) sitio.hoja = '';
   subir(raiz.querySelector('#hoja-' + sitio.hoja) ? sitio.hoja : '', false);
 
   raiz.oninput = ev => { if (ev.target === caza) { for (const k in yo.listas) yo.listas[k].tope = 0; yo.busca = ev.target.value; buscar(); } };
@@ -380,11 +420,17 @@ function montar(context, html, win = window) {
       for (const l of listas()) if (l.querySelector('[data-orden]')) colocar(l, campo.value, true);
     }
   };
-  raiz.onkeydown = ev => { if (ev.key === 'Escape' && sitio.hoja) subir(''); };
+  raiz.onkeydown = ev => {
+    if (ev.key === 'Escape' && sitio.hoja) cerrar();
+    else if (ev.target.matches('select') && /^(Enter| |ArrowDown|ArrowUp)$/.test(ev.key)) { ev.preventDefault(); elegir(ev.target); }
+  };
   raiz.onclick = ev => {
+    const rotulo = ev.target.closest('label'), select = rotulo && rotulo.querySelector('select');
+    if (select) { ev.preventDefault(); elegir(select); return; }
     const nodo = ev.target.closest('a,button,summary,.tapa,.cima');
     if (!nodo) return;
-    if (nodo.matches('.tapa,[data-cerrar]')) subir('');
+    if (nodo.matches('.tapa,[data-cerrar]')) cerrar();
+    else if (nodo.dataset.opcion !== undefined) elegida(nodo.dataset.opcion);
     else if (nodo.matches('.cima')) rollo.scrollTo({top: 0, behavior: 'smooth'});
     else if (nodo.matches('summary')) nodo.parentElement.classList.add('recien');
     else if (nodo.matches('.barra a,.hoja a:not(.escritorio)')) {
