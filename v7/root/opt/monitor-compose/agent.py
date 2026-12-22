@@ -63,6 +63,9 @@ def collect():
             for cid in run("docker", "ps", "-aq").split():
                 d = json.loads(run("docker", "inspect", cid))[0]
                 s = d["State"]
+                restart = d.get("HostConfig", {}).get("RestartPolicy", {}).get("Name", "")
+                if s["Status"] == "exited" and s.get("ExitCode") == 0 and restart in ("", "no"):
+                    continue  # tarea de arranque terminada: no es un contenedor caído
                 data["docker"].append(
                     [
                         d["Name"].strip("/"),
