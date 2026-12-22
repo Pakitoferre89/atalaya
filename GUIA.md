@@ -85,6 +85,10 @@ En los menús: flechas para moverte, **espacio** para marcar, **Tabulador** para
 2. Abre `https://<IP de Monitoring>`. El certificado es propio: el navegador avisará.
 3. Entra con usuario `admin` y esa clave, y **cámbiala**.
 
+Cada panel está repartido en **pestañas** (por ejemplo, 01 Resumen tiene «Ahora» y «Detalle»):
+lo que hay que atender está en la primera y el resto a un clic. Los enlaces de arriba saltan de un
+panel a otro, y en las tablas y tarjetas el texto azul o la cifra abren su detalle.
+
 Los paneles se llenan al conectar tus equipos. Abre la consola:
 
 ```bash

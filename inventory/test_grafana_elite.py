@@ -544,8 +544,11 @@ class Install(Base):
                     mock.patch('builtins.print'):
                 elite.install()
                 created = json.loads((base / 'dashboards/cloudflare.json').read_text(encoding='utf-8'))
-                self.assertEqual(created['uid'], 'infra-cloudflare')
-                self.assertTrue(any(p['type'] == 'geomap' for p in created['panels']))
+                self.assertEqual(created['metadata']['name'], 'infra-cloudflare')
+                self.assertTrue(any(e['spec']['vizConfig']['group'] == 'geomap'
+                                    for e in created['spec']['elements'].values()))
+                with self.assertRaises(SystemExit):     # no se rediseña dos veces
+                    elite.install()
                 self.assertTrue((base / 'dashboards/agentes.json').exists())
                 elite.revert()
             self.assertFalse((base / 'dashboards/agentes.json').exists())

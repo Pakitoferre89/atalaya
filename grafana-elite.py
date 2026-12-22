@@ -19,6 +19,9 @@ from pathlib import Path
 
 BASE = Path('/opt/monitor-compose')
 TAG = 'elite'
+ESTILO = 'grafana-estilo.py'    # estilo y pestañas; en el CT llega pegado delante de este
+if 'tabbed' not in globals():
+    exec(compile(Path(__file__).with_name(ESTILO).read_text(encoding='utf-8'), ESTILO, 'exec'))
 MENU = [('infra-inicio', 'Resumen'), ('infra-servicios', 'Equipos'), ('infra-pve', 'Proxmox'),
         ('infra-npm', 'NPM'), ('infra-cloudflare', 'Cloudflare'),
         ('infra-seguridad', 'Seguridad'), ('infra-agentes', 'Agentes')]
@@ -1800,11 +1803,13 @@ def install():
     for path in (BASE / 'dashboards').glob('*.json'):
         if not path.is_symlink():
             doc = json.loads(path.read_text(encoding='utf-8'))
+            if doc.get('apiVersion', '').startswith('dashboard.grafana.app'):
+                raise SystemExit('El rediseño ya está instalado. Usa «revertir» antes de reinstalar.')
             if doc.get('uid') in LAYOUTS:
                 if doc['uid'] == 'infra-npm':
                     extra = cloudflare_dashboard(doc)
-                writes[path] = redesign(doc)
-    missing = set(LAYOUTS) - {d['uid'] for d in writes.values()}
+                writes[path] = tabbed(styled(redesign(doc)))
+    missing = set(LAYOUTS) - {d['metadata']['name'] for d in writes.values()}
     if missing or not (BASE / 'dashboards/seguridad.json').is_file():
         raise SystemExit('Faltan paneles (instala antes grafana-seguridad.py). No se modifica nada.')
     backup = Path(tempfile.mkdtemp(prefix='elite-previa-', dir=BASE))
@@ -1813,9 +1818,9 @@ def install():
     try:
         for path, doc in writes.items():
             path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding='utf-8')
-        (BASE / NEW).write_text(json.dumps(extra, ensure_ascii=False, indent=2), encoding='utf-8')
-        (BASE / AGENTS).write_text(json.dumps(agents_dashboard(), ensure_ascii=False, indent=2),
-                                   encoding='utf-8')
+        for name, doc in ((NEW, extra), (AGENTS, agents_dashboard())):
+            (BASE / name).write_text(json.dumps(tabbed(styled(doc)), ensure_ascii=False, indent=2),
+                                     encoding='utf-8')
         restart()
     except Exception:
         restore(backup)
@@ -1867,8 +1872,14 @@ def bot_name(config=Path('/root/.aprobaciones.json')):
         return ''
 
 
+def program():
+    """Lo que entra en el CT: el estilo y, detrás, este mismo script."""
+    return '\n'.join(Path(__file__).with_name(name).read_text(encoding='utf-8')
+                     for name in (ESTILO, Path(__file__).name))
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or 'Rediseño de paneles').splitlines()[0])
     parser.add_argument('accion', choices=('instalar', 'revertir'))
     parser.add_argument('--dentro', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -1879,7 +1890,7 @@ def main():
     cfg = ajustes.load()
     subprocess.run(['pct', 'exec', str(cfg['monitoring_ct']), '--', 'python3', '-', args.accion,
                     '--dentro'],
-                   input=ajustes.localize(Path(__file__).read_text(encoding='utf-8'),
+                   input=ajustes.localize(program(),
                                     ACORTAR=cfg['acortar'], BOT=bot_name(),
                                     OWN=ajustes.own_pattern(cfg)),
                    text=True, check=True)

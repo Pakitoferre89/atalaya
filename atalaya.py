@@ -369,6 +369,8 @@ class Atalaya:
             self.host('pct', 'push', ct, str(source), target)
 
     def panels(self):
+        # Los retoques trabajan sobre el formato clásico: se quita antes el rediseño si lo hay.
+        self.script('grafana-elite.py', 'revertir', check=False)
         for name, *args in EXTRAS:
             self.step_script(f'Retoque de paneles: {name}', name, *args, check=False)
         self.step_script('Paneles de equipos y seguridad', 'grafana-seguridad.py', 'instalar')
