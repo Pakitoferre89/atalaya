@@ -617,6 +617,21 @@ class Service:
                 found.append((container, first))
         return found
 
+    @staticmethod
+    def copy_line(copies, now):
+        """Qué bases se han copiado y cuándo, sin rutas: se leen en el móvil."""
+        if not copies:
+            return ''
+        names = [re.sub(r'^ct\d+\.|\.\d{14}\.\w+\.gz$', '', Path(c).name) for c in copies]
+        more = f' y {len(names) - 3} más' if len(names) > 3 else ''
+        when = dt.datetime.fromtimestamp(now).strftime('%d/%m %H:%M')
+        return f'\nCopia de la base: {", ".join(names[:3])}{more} ({when})'
+
+    @staticmethod
+    def undo_line(now):
+        limit = dt.datetime.fromtimestamp(now + KEEP).strftime('%d/%m %H:%M')
+        return f'\nMarcha atrás: snapshot hasta el {limit}'
+
     def database_note(self, ct):
         """Para la tarjeta: qué bases hay en el CT, dicho tras mirarlo."""
         unknown = 'No he podido comprobar si hay base de datos; si la hay, antes se guarda una copia.'
@@ -1222,7 +1237,7 @@ class Service:
             except errors as exc:
                 return result('🟠', 'No se ha podido copiar la base de datos; no se ha tocado. '
                                     f'{str(exc)[-200:]}', 'fallo')
-            saved = f' Copia de la base en el nodo: {", ".join(copies)}.' if copies else ''
+            saved = self.copy_line(copies, now)
             if offer.get('pull'):
                 path = f"/repos/{spec['repo']}/pulls/{offer['pull']}"
                 pull = self.hub('GET', path)
@@ -1270,8 +1285,8 @@ class Service:
             if not reasons:
                 unchecked = ' La dirección de comprobación ya no respondía antes: no se ha ' \
                             'comprobado la web.' if spec.get('url') and not web else ''
-                return result('🟢', f'Desplegado y en marcha. El snapshot {snapshot} se borra en '
-                                    f'48 horas.{unchecked}{saved}', 'desplegado')
+                return result('🟢', f'Desplegado y en marcha.{unchecked}{saved}{self.undo_line(now)}',
+                              'desplegado')
             # Se vuelve al código anterior; restaurar el CT perdería lo guardado desde entonces.
             self.state.setdefault('keep', []).append(snapshot)
             try:
@@ -1404,7 +1419,8 @@ class Service:
                 self.remedy(offer['target'], offer.get('diagnostico', ''))
             elif offer['kind'] == 'imagen' and offer['target'].partition('|')[0] in DEPLOY \
                     and DEPLOY[offer['target'].partition('|')[0]]['ct'] in cts:
-                self.refresh(offer['target'].partition('|')[0], now)
+                self.refresh(offer['target'].partition('|')[0], now,
+                             offer['target'].partition('|')[2])
             else:
                 self.say('No se ha hecho nada: ese equipo no está disponible.')
         except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
@@ -1463,13 +1479,14 @@ class Service:
                 stopped.append(f'el servicio {service} no está activo')
         return stopped
 
-    def refresh(self, name, now):
+    def refresh(self, name, now, image=''):
         """Baja la imagen nueva de un servicio de terceros. Si no arranca, vuelve la anterior."""
         spec, errors = DEPLOY[name], (RuntimeError, OSError, subprocess.TimeoutExpired)
         ct = spec['ct']
 
         def result(dot, text):
-            self.say(f'{dot} <b>{html.escape(short(name))}: imagen</b>\n{html.escape(text)}')
+            done = ' actualizada' if dot == '🟢' else ''
+            self.say(f'{dot} <b>{html.escape(short(name))}: imagen{done}</b>\n{html.escape(text)}')
             self.record(f'{name} · imagen', dot == '🟢', text, now)
 
         with self.lock(), self.boost(ct, name):
@@ -1482,7 +1499,7 @@ class Service:
             except errors as exc:
                 return result('🟠', 'No se ha podido copiar la base de datos; no se ha tocado. '
                                     f'{str(exc)[-200:]}')
-            saved = f' Copia de la base en el nodo: {", ".join(copies)}.' if copies else ''
+            saved = self.copy_line(copies, now)
             before = self.node.health(ct)
             snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
             self.node.snapshot(ct, snapshot)
@@ -1498,8 +1515,8 @@ class Service:
             except errors as exc:
                 reasons = [str(exc)[-200:]]
             if not reasons:
-                return result('🟢', f'Actualizada y en marcha. El snapshot {snapshot} se borra en '
-                                    f'48 horas.{saved}')
+                what = f'{image}, en marcha y comprobada.' if image else 'En marcha y comprobada.'
+                return result('🟢', f'{what}{saved}{self.undo_line(now)}')
             self.state.setdefault('keep', []).append(snapshot)
             try:                # las de antes, tal cual; la base de datos no retrocede
                 for image, tag in old:
@@ -1618,8 +1635,8 @@ class Service:
                         stuck = (f' No se han podido devolver los recursos del CT {ct}: '
                                  f'{" ".join(back)}.')
             if not reasons:
-                return result('🟢', f'Actualizado de {old} a {new}. El snapshot {snapshot} se '
-                                    'borra en 48 horas.' + stuck)
+                return result('🟢', f'Actualizado de {old} a {new}.{self.copy_line(copies, now)}'
+                                    f'{self.undo_line(now)}' + stuck)
             try:
                 self.node.rollback(ct, snapshot)
                 self.sleep(60)

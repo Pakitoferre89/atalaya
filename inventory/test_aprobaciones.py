@@ -2240,6 +2240,18 @@ class Database(DeployBase):
         self.assertEqual((self.hub.merged, self.node.kinds()), ([], []))
         self.assertIn('No se ha podido copiar', self.bot.results())
 
+    def test_the_result_is_short_and_says_what_copy_and_how_to_go_back(self):
+        self.service.refresh('tienda', NOW, 'mysql:8')
+        text = self.bot.results()
+        self.assertIn('tienda: imagen actualizada</b>', text)
+        self.assertIn('mysql:8, en marcha y comprobada.', text)
+        when = app.dt.datetime.fromtimestamp(NOW)
+        self.assertIn(f'\nCopia de la base: tienda-db-1 ({when:%d/%m %H:%M})', text)
+        limit = app.dt.datetime.fromtimestamp(NOW + app.KEEP)
+        self.assertIn(f'\nMarcha atrás: snapshot hasta el {limit:%d/%m %H:%M}', text)
+        self.assertNotIn('/var/lib', text)
+        self.assertNotIn('antes_app_', text)
+
     def test_the_image_update_copies_it_too(self):
         self.service.refresh('tienda', NOW)
         self.assertEqual(self.node.kinds()[0], 'copia')
