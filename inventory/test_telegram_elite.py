@@ -332,7 +332,21 @@ class Events(unittest.TestCase):
         patch = {'equipo': 'ct-102', 'dependencia': 'Actualizado', 'version': '2',
                  'declarada': '2026-12-19 18:46'}
         card = avisos.summary(lambda expr: [], lambda expr: [], [patch], NAMES, [], NOW + 3600)
-        self.assertIn('Tienda: Actualizado', card['text'])
+        self.assertIn('Tienda — Actualizado', card['text'])
+
+    def test_the_summary_has_one_patch_per_line_and_air_between_sections(self):
+        patches = [{'equipo': 'ct-102', 'dependencia': state, 'declarada': '2026-12-19 18:46'}
+                   for state in ('Actualizado', 'Actualizado y reiniciado')]
+        text = avisos.summary(lambda expr: [], lambda expr: [], patches, NAMES, [], NOW + 3600)['text']
+        self.assertIn('<blockquote>• Tienda — Actualizado\n• Tienda — Actualizado y reiniciado</blockquote>',
+                      text)
+        for label in ('\n\n🌐 <b>Webs:</b>', '\n\n🔧 <b>Parches de ayer y hoy</b>\n',
+                      '\n\n🔒 <b>Seguridad pendiente:</b> nada'):
+            self.assertIn(label, text)
+
+    def test_the_summary_without_patches_says_none(self):
+        text = avisos.summary(lambda expr: [], lambda expr: [], [], NAMES, [], NOW)['text']
+        self.assertIn('<b>Parches de ayer y hoy</b>\nninguno', text)
 
     def test_daily_summary_once_at_nine(self):
         nine = 11 * 60 - 20  # de las 22:20 a las 09:00 del día siguiente

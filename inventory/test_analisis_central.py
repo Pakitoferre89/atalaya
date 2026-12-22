@@ -200,6 +200,15 @@ class Limits(unittest.TestCase):
         _, kept = central.limit([], findings)
         self.assertEqual((len(kept), kept[0]['cve']), (300, 'WORST'))
 
+    def test_an_exploited_cve_survives_the_cap_even_without_a_fix(self):
+        findings = [aviso(f'C{i}', paquete=f'p{i}', prioridad='critica', corregida='2')
+                    for i in range(350)]
+        findings.append(aviso('CVE-KEV', paquete='ssh', prioridad='media'))
+        rows = [dict(nombre='Inteligencia CVE', inteligencia_cve=True, tipo='explotado',
+                     cve='CVE-KEV', objetivo='a', origen='analisis-central')]
+        _, kept = central.limit(rows, findings)
+        self.assertEqual((len(kept), kept[0]['cve']), (300, 'CVE-KEV'))
+
     def test_vulnerable_packages_survive_the_cap(self):
         rows = [dict(nombre='a', dependencia=f'p{i}', version='1', declarada='—',
                      origen='analisis-central') for i in range(250)]
@@ -554,6 +563,21 @@ class Cleanup(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()) as err:
             Node().cleanup('/var/tmp/analisis.abc')
         self.assertIn('/var/tmp/analisis.abc', err.getvalue())
+
+
+class TrivyCache(unittest.TestCase):
+    def test_scans_use_the_database_whose_age_is_reported(self):
+        ran = []
+
+        class Node(central.Node):
+            def run(self, ct, *args, **kwargs):
+                ran.append(args)
+                return '{}'
+
+        Node().trivy('rootfs', '/x')
+        args = list(ran[0])
+        folder = args[args.index('--cache-dir') + 1]
+        self.assertEqual(central.inteligencia.TRIVY_DB, folder + '/db/metadata.json')
 
 
 class Refresh(unittest.TestCase):

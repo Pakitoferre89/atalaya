@@ -207,7 +207,10 @@ def limit(rows, findings):
             return (1, found)
         return (2, 0) if row.get('declarada', '—') != '—' else (3, 0)
 
-    return sorted(rows, key=rank)[:MAX_APPS], spread(group(findings))[:MAX_FINDINGS]
+    # Lo que ya se está explotando no se recorta nunca, tenga o no corrección: el aviso lee de aquí.
+    exploited = {r['cve'] for r in rows if r.get('inteligencia_cve') and r.get('tipo') == 'explotado'}
+    kept = sorted(spread(group(findings)), key=lambda f: f.get('cve') not in exploited)
+    return sorted(rows, key=rank)[:MAX_APPS], kept[:MAX_FINDINGS]
 
 
 def merge_apps(old, new, targets):
@@ -544,7 +547,11 @@ class Node:
                 print(f'    Aviso: quedó sin borrar {path} en el CT {MONITOR}: {exc}', file=sys.stderr)
 
     def trivy(self, *args):
-        return json.loads(self.run(MONITOR, 'trivy', *args, '--scanners', 'vuln',
+        # Con la carpeta fija: sin ella, al no haber HOME, Trivy usa /tmp y la edad que se avisa
+        # es la de otra base.
+        cache = [] if inteligencia is None else \
+            ['--cache-dir', inteligencia.TRIVY_DB.removesuffix('/db/metadata.json')]
+        return json.loads(self.run(MONITOR, 'trivy', *cache, *args, '--scanners', 'vuln',
                                    '--list-all-pkgs', '--format', 'json', '--quiet',
                                    '--timeout', '20m', timeout=1300))
 

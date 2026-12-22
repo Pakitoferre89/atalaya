@@ -613,6 +613,18 @@ class Exploited(Base):
         self.assertNotIn('Se están explotando', text)
         self.assertIn('No significa que te estén atacando', text)
 
+    def test_the_notice_has_room_to_breathe(self):
+        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'),
+                 ('tar', 'CVE-2', '—', 'alta', 'Paquetes del CT'))
+        self.kev = {'CVE-1', 'CVE-2'}
+        self.service.new_exploited(NOW)
+        text = self.bot.texts()[0]
+        for part in ('\n\n<b>CVE-1</b>\nlibxml2\n\n📍 <b>Dónde:</b> ', '\n🔧 <b>Arreglo:</b> ',
+                     '\n\n─────\n\n<b>CVE-2</b>', '<blockquote>'):
+            self.assertIn(part, text)
+        self.assertLess(text.index('CVE-2'), text.index('No significa que te estén atacando'))
+        self.assertTrue(text.endswith('</i>'))
+
     def test_each_cve_has_a_summary_and_links_to_its_sources(self):
         self.put(102, ('libxml2', 'CVE-2026-1234', '2.1', 'alta', 'Paquetes del CT'))
         self.kev = {'CVE-2026-1234'}
@@ -665,7 +677,7 @@ class Exploited(Base):
         self.put(102, ('libxslt', 'CVE-1', '1.2', 'alta', 'tienda-db-1'),
                  ('libxslt', 'CVE-1', '1.2', 'alta', 'tienda-backup-1'))
         self.service.new_exploited(NOW)
-        lines = [l for l in self.bot.texts()[0].splitlines() if 'CVE-1' in l]
+        lines = [l for l in self.bot.texts()[0].splitlines() if 'Dónde' in l]
         self.assertEqual(len(lines), 1)
         self.assertIn('tienda-db-1', lines[0])
         self.assertIn('tienda-backup-1', lines[0])

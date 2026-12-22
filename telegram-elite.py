@@ -221,17 +221,19 @@ def summary(prometheus, loki, patches, names, opened, now):
     pending = [f"{names.get(labels.get('equipo'), labels.get('equipo', '-'))} ({round(value)})"
                for labels, value in prometheus('infra_seguridad > 0')]
     recent = {local(now - age).strftime('%Y-%m-%d') for age in (0, 86400)}
-    patched = [f"{names.get(row.get('equipo'), row.get('equipo', '-'))}: {row.get('dependencia')}"
+    patched = [f"• {names.get(row.get('equipo'), row.get('equipo', '-'))} — {row.get('dependencia')}"
                for row in patches if str(row.get('declarada', ''))[:10] in recent]
-    rows = [('Webs', f'{len(webs) - len(down)} de {len(webs)}'
-                     + (' · caídas: ' + ', '.join(down) if down else '')),
-            ('Incidencias abiertas', str(len(opened))),
-            ('Bloqueos 24 h', str(round(sum(v for _, v in blocks)))
-             + (f" · el que más: {blocks[0][0].get('web', '-')}" if blocks else '')),
-            ('Parches de ayer y hoy', '; '.join(patched) or 'ninguno'),
-            ('Seguridad pendiente', ', '.join(pending) or 'nada')]
-    body = '\n'.join(f'<b>{label}:</b> {html.escape(value)}' for label, value in rows)
-    return {'text': f'📋 <b>Resumen diario</b>\n\n<blockquote>{body}</blockquote>',
+    esc = html.escape
+    parts = [
+        f'🌐 <b>Webs:</b> {len(webs) - len(down)} de {len(webs)}'
+        + (esc(' · caídas: ' + ', '.join(down)) if down else ''),
+        f'🚨 <b>Incidencias abiertas:</b> {len(opened)}',
+        f'🛡 <b>Bloqueos 24 h:</b> {round(sum(v for _, v in blocks))}'
+        + (f"\n      el que más: {esc(blocks[0][0].get('web', '-'))}" if blocks else ''),
+        '🔧 <b>Parches de ayer y hoy</b>\n'
+        + (f"<blockquote>{esc(chr(10).join(patched))}</blockquote>" if patched else 'ninguno'),
+        f"🔒 <b>Seguridad pendiente:</b> {esc(', '.join(pending) or 'nada')}"]
+    return {'text': '📋 <b>Resumen diario</b>\n\n' + '\n\n'.join(parts),
             'buttons': [{'text': 'Abrir panel', 'url': f'{GRAFANA}/d/infra-inicio'}]}
 
 
