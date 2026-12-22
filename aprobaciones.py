@@ -111,6 +111,7 @@ class Service(Telegram, Despliegues, Programacion, Diagnostico, Mandos, Copias):
         self.attempt(self.recover, now)
         self.attempt(self.deliver, now)
         self.attempt(self.pause_watch, now)
+        self.attempt(self.tidy, now)
         if now - self.relayed >= RELAY_EVERY:
             self.relayed = now
             for task in (self.relay, self.projects, self.closing):

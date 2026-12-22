@@ -195,6 +195,47 @@ class Preguntar(Mandos):
                      'el servicio web no arranca'):
             self.assertIn(part, text)
 
+    def test_what_the_night_already_did_is_not_pending(self):
+        self.house.cts[112].inside['pending'] = [('openssl', '1', '2')]
+        self.look()
+        self.assertIn('Parches · archivos', self.order('/pendientes'))
+        self.patches()                                           # lo hace el otro programa, no el bot
+        self.assertIn('No hay nada pendiente', self.order('/pendientes'))
+        card = next(m for m in self.house.messages.values() if '1 parche' in m['text'])
+        self.assertIn('Ya está al día', card['text'])            # sin esperar al repaso de cada 6 horas
+        self.assertFalse(card.get('keys'))
+
+    def test_an_image_already_updated_by_hand_is_not_pending(self):
+        self.state.setdefault('offers', {})['vieja'] = dict(
+            kind='imagen', target='archivos|postgres:16-alpine', text='x', made=self.house.now, confirm=False)
+        with mock.patch.object(self.bot, 'newest', return_value=('sha256:1', False)):
+            self.assertIn('postgres:16-alpine', self.order('/pendientes'))
+        with mock.patch.object(self.bot, 'newest', return_value=('sha256:1', True)), \
+                mock.patch.dict('bot.programacion.DEPLOY', archivos=dict(ct=112)):
+            self.assertNotIn('postgres:16-alpine', self.order('/pendientes'))
+
+    def test_the_picture_already_says_it_all(self):
+        sent = []
+        post = app.illustrated(lambda method, body, files=None: sent.append((method, body)) or {'message_id': 1},
+                               lambda art: b'PNG', {}, lambda: None, 'grafico')
+        text = '🔵 <b>Pendiente</b>\n<b>Espera tu botón</b>\n👆 Parches · archivos\n✅ hecho'
+        post('sendMessage', dict(chat_id=1, text=text, pie=self.bot.under(text)))
+        self.assertEqual(sent[-1][0], 'sendPhoto')
+        self.assertEqual(sent[-1][1]['caption'], '🔵 <b>Pendiente</b>')
+        self.assertNotIn('pie', sent[-1][1])
+        paused = '⏸ <b>En pausa</b>\nNada se instala solo.\n\nPara quitarla antes: /reanudar'
+        self.assertEqual(self.bot.under(paused), '⏸ <b>En pausa</b>\nPara quitarla antes: /reanudar')  # se puede tocar
+        plain = app.illustrated(lambda method, body, files=None: sent.append((method, body)), None, {}, None, 'texto')
+        plain('sendMessage', dict(chat_id=1, text=text, pie='x'))
+        self.assertEqual(sent[-1], ('sendMessage', dict(chat_id=1, text=text)))
+
+    def test_every_order_uses_the_short_text(self):
+        asked = []
+        post = self.bot.post
+        self.bot.post = lambda method, body, *more: asked.append(body) or post(method, body, *more)
+        self.order('/estado')
+        self.assertIn('🟢 <b>Estado de Atalaya</b>', [body.get('pie') for body in asked])
+
     def test_asking_changes_nothing(self):
         self.house.published['adguard'] = '0.108.0'
         self.look()

@@ -80,6 +80,8 @@ def render_in_monitoring(art):
 def illustrated(post, render, state, save, mode):
     """Envuelve el envío a Telegram: cada mensaje sale como tarjeta, o en texto si no se puede."""
     def send(method, body, files=None):
+        under = body.get('pie') or short_caption(body.get('text', ''))      # «pie» es nuestro, no de Telegram
+        body = {key: value for key, value in body.items() if key != 'pie'}
         photos = state.setdefault('photos', [])
         editing = method == 'editMessageText' and body.get('message_id') in photos
         fresh = method == 'sendMessage' and (mode == 'grafico'
@@ -91,19 +93,19 @@ def illustrated(post, render, state, save, mode):
         try:
             picture = {'photo': render(picture_of(text))}
             if fresh:
-                sent = post('sendPhoto', dict(keep, caption=short_caption(text), parse_mode='HTML'), picture)
+                sent = post('sendPhoto', dict(keep, caption=under, parse_mode='HTML'), picture)
                 if isinstance(sent, dict):
                     photos.append(sent.get('message_id'))
                     del photos[:-300]
                     save()
                 return sent
-            media = dict(type='photo', media='attach://photo', caption=short_caption(text), parse_mode='HTML')
+            media = dict(type='photo', media='attach://photo', caption=under, parse_mode='HTML')
             return post('editMessageMedia', dict(keep, media=media), picture)
         except Exception as exc:        # la tarjeta es un adorno: el mensaje sale igual
             print('Tarjeta gráfica:', type(exc).__name__, getattr(exc, 'code', ''), file=sys.stderr, flush=True)
         if editing:
             return post('editMessageCaption', dict(keep, caption=text[:1024] if len(text) <= 1024
-                                                   else short_caption(text), parse_mode='HTML'))
+                                                   else under, parse_mode='HTML'))
         return post(method, body)
     return send
 

@@ -63,12 +63,19 @@ class Mandos:
         else:
             answer = 'ℹ️ <b>Lo que puedes pedirme</b>\n' + '\n'.join(
                 f'/{key} — {what}' for key, what in COMMANDS.items())
-        body = dict(chat_id=self.user, text=answer, parse_mode='HTML', disable_web_page_preview=True)
+        body = dict(chat_id=self.user, text=answer, parse_mode='HTML', disable_web_page_preview=True,
+                    pie=self.under(answer))
         try:
             self.post('sendMessage', body)      # sin say(): puede ser el otro hilo
         except OSError:
             if name in ('pausar', 'reanudar'):  # se ha hecho: tiene que saberse
                 self.outbox.put(answer)
+
+    @staticmethod
+    def under(text):
+        """Bajo la imagen, el título y los mandos, que se pueden tocar: lo demás ya se lee en ella."""
+        title, *rest = text.split('\n')
+        return '\n'.join([title] + [line for line in rest if re.search(r'(?<![\w<])/[a-z]{4,}', line)])
 
     def claim(self, ident):
         """Cada mensaje lo atiende un solo hilo, una sola vez, también tras un reinicio."""
@@ -233,7 +240,7 @@ class Mandos:
             what = html.escape(self.titled(offer, names))
             if 'at' in offer:
                 scheduled.append((offer['at'], f"⏰ {moment(offer['at'])} · {what}"))
-            else:
+            elif not self.finished(offer):      # quizá se hizo a mano y el repaso aún no ha pasado
                 buttons.append(f'👆 {what}')
         blocked = [f"🔒 {self.place(ct, names)}: {html.escape(str(lock.get('motivo', ''))[:200])}"
                    for ct, lock in self.policy.blocks().items()]

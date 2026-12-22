@@ -51,6 +51,10 @@ class Programacion:
         """¿Ya está hecho lo que ofrece la tarjeta? Si no se puede saber, no."""
         name, _, image = str(offer['target']).partition('|')
         try:
+            if offer['kind'] == 'parches':      # los de la noche los pone otro programa: consta en el historial
+                return any(op.get('tipo') == 'parches' and str(op.get('ct')) == name
+                           and op.get('resultado') == 'hecho' and op['inicio'] > offer['made']
+                           for op in self.policy.journal.operations())
             if offer['kind'] == 'app':
                 have = self.installed(name)
                 return bool(have) and not newer(self.latest(name), have)
@@ -60,6 +64,12 @@ class Programacion:
                 subprocess.TimeoutExpired):
             pass
         return False
+
+    def tidy(self, now):
+        """Las tarjetas de parches que ya entraron de noche, sin esperar al repaso de cada seis horas."""
+        for offer in list(self.state.get('offers', {}).values()):
+            if offer['kind'] == 'parches' and self.finished(offer):
+                self.withdraw('parches', offer['target'])
 
     def newest(self, spec, image):
         """(la publicada, si es la que ya se usa). (None, True): construida aquí, no hay otra."""
