@@ -134,22 +134,32 @@ SAVE = 'save(root / "api.prom", "\\n".join(lines) + "\\n")'
 
 GUESTS = r'''def guardar_invitados(data):
     """Los contenedores y máquinas que Proxmox tiene ahora. Una respuesta sin ninguno no vale."""
-    ids = [str(row.get('id', '')) for row in data]
-    ids = [i.split('/', 1)[1] for i in ids if i.startswith(('lxc/', 'qemu/'))]
-    if ids:
-        save(root / "guests.json", json.dumps(ids))
+    names = {}
+    for row in data:
+        kind, _, number = str(row.get('id', '')).partition('/')
+        if kind in ('lxc', 'qemu'):
+            names[number] = str(row.get('name', ''))
+    if names:
+        save(root / "guests.json", json.dumps(names))
 
 
 def borrados(reports, now):
-    """Agentes de contenedores que Proxmox ya no tiene y que además han dejado de informar."""
+    """Agentes callados de contenedores que Proxmox ya no tiene, aunque otro use su número."""
     try:
-        guests = set(json.loads((root / "guests.json").read_text()))
+        guests = dict(json.loads((root / "guests.json").read_text()))
     except Exception:
         return set()                          # sin lista de Proxmox no se oculta nada
     nodes = set(reports) | {key.stem for key in (config / 'keys').glob('*.key')}
-    return {node for node in nodes
-            if re.fullmatch(r'ct-\d+', node) and node[3:] not in guests
-            and now - reports.get(node, (0, {}))[0] > 180}
+    gone = set()
+    for node in nodes:
+        seen, report = reports.get(node, (0, {}))
+        if not re.fullmatch(r'ct-\d+', node) or now - seen <= 180:
+            continue
+        name = guests.get(node[3:])
+        host = str(report.get('host', '')).split('.')[0]
+        if name is None or (name and host and name.lower() != host.lower()):
+            gone.add(node)
+    return gone
 
 
 '''

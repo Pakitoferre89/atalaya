@@ -263,7 +263,7 @@ def external():
         exec(atalaya.colector(self.INVENTARIO), space)
         if guests is not None:
             space['guardar_invitados'](guests)
-        reports = {'ct-108': (1000, {}), 'ct-113': (100, {}), 'npm': (100, {})}
+        reports = {'ct-108': (1000, {'host': 'web'}), 'ct-113': (100, {'host': 'prueba'}), 'npm': (100, {})}
         return space['metrics'](reports, 1000)
 
     def test_un_contenedor_borrado_de_proxmox_deja_de_salir(self):
@@ -275,8 +275,15 @@ def external():
 
     def test_un_contenedor_apagado_sigue_saliendo(self):
         with tempfile.TemporaryDirectory() as temp:
-            out = self.colector(temp, [{'id': 'lxc/108'}, {'id': 'lxc/113', 'status': 'stopped'}])
+            out = self.colector(temp, [{'id': 'lxc/108'}, {'id': 'lxc/113', 'name': 'Prueba', 'status': 'stopped'}])
         self.assertIn('ficha ct-113', out)
+
+    def test_un_numero_reutilizado_por_otro_contenedor_no_resucita_al_borrado(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = self.colector(temp, [{'id': 'lxc/108', 'name': 'web'},
+                                       {'id': 'lxc/113', 'name': 'sandbox-102'}])
+        self.assertFalse([line for line in out if 'ct-113' in line], out)
+        self.assertIn('ficha ct-108', out)
 
     def test_sin_respuesta_de_proxmox_no_se_oculta_nada(self):
         for guests in (None, [], [{'id': 'node/pve'}]):
