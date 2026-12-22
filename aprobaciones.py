@@ -772,24 +772,32 @@ class Service:
         self.save()
 
     @staticmethod
-    def kev_entry(cve, entry, note):
-        """Un CVE: dónde está, cómo se arregla, qué es (resumen de CISA) y dónde consultarlo."""
+    def kev_advice(found):
+        """En una línea, si hay que hacer algo con lo que se está avisando."""
+        hows = {how for entry in found.values() for how in entry['how']}
+        if len(hows) > 1:
+            return 'mira el arreglo de cada uno.'
+        how = hows.pop()
+        if how.startswith('sin corrección'):
+            none = 'ninguno tiene' if len(found) > 1 else 'no tiene'
+            return f'nada todavía, {none} corrección. Te aviso cuando salga.'
+        if how.startswith('entra'):
+            return 'nada, entra solo con los parches de las 04:00.'
+        if how.startswith('usa'):
+            return 'usa el botón de parches.'
+        return 'espera la tarjeta con botón de la imagen nueva.'
+
+    @staticmethod
+    def kev_entry(cve, entry):
+        """Un CVE: dónde está, cómo se arregla y dónde consultarlo."""
         text = (f"<b>{html.escape(str(cve))}</b>\n{html.escape(str(entry['package']))}\n\n"
-                f"📍 <b>Dónde:</b> {html.escape(', '.join(entry['where']))}\n"
+                f"📍 <b>Dónde ({len(entry['where'])}):</b> {html.escape(', '.join(entry['where']))}\n"
                 f"🔧 <b>Arreglo:</b> {html.escape('; '.join(entry['how']))}")
-        if note and (note.get('name') or note.get('summary')):
-            summary = ' '.join(note.get('summary', '').split())
-            if len(summary) > 160:
-                summary = summary[:160].rsplit(' ', 1)[0] + '…'
-            about = '<i>' + html.escape(note.get('name', '')) + '</i>'
-            if summary:
-                about += ' — ' + html.escape(summary)
-            text += f'\n<blockquote>{about}</blockquote>'
         if re.fullmatch(r'CVE-\d{4}-\d{4,7}', str(cve)):
             text += (f'\n<a href="https://osv.dev/vulnerability/{cve}">OSV</a> · '
                      f'<a href="https://nvd.nist.gov/vuln/detail/{cve}">NVD</a> · '
                      '<a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog'
-                     f'?search_api_fulltext={cve}">CISA</a>')
+                     f'?search_api_fulltext={cve}">CISA</a> de {cve}')
         return text
 
     def evidence(self, web, project, spec):
@@ -938,17 +946,13 @@ class Service:
                 if how not in entry['how']:
                     entry['how'].append(how)
         if found:
-            try:
-                notes = intel.kev_notes(set(found))
-            except (AttributeError,) + errors:
-                notes = {}
-            out = [self.kev_entry(cve, entry, notes.get(cve)) for cve, entry in found.items()]
-            more = f'\n… y {len(out) - 6} más.' if len(out) > 6 else ''
-            self.say('🟠 <b>Vulnerabilidad conocida en tus equipos</b>\n\n'
-                     + '\n\n─────\n\n'.join(out[:6]) + more
-                     + '\n\n<i>Figura en el catálogo KEV de CISA: otros atacantes ya la han usado en '
-                     'el mundo. No significa que te estén atacando ni que estés expuesto; conviene '
-                     'arreglarla pronto.</i>')
+            out = [self.kev_entry(cve, entry) for cve, entry in found.items()]
+            more = f'\n\n… y {len(out) - 6} más.' if len(out) > 6 else ''
+            count = '1 fallo que ya se explota' if len(out) == 1 else f'{len(out)} fallos que ya se explotan'
+            self.say(f'🟠 <b>{count}</b>\n'
+                     f'<b>Qué hacer:</b> {self.kev_advice(found)}\n'
+                     '<i>Otros atacantes ya los usan (catálogo KEV de CISA); no significa que te estén '
+                     'atacando.</i>\n\n' + '\n\n'.join(out[:6]) + more)
             self.state['kev2'] = sorted(told)
             self.save()
 

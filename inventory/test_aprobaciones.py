@@ -699,60 +699,58 @@ class Exploited(Base):
         text = self.bot.texts()[0]
         self.assertNotIn('🚨', text)
         self.assertNotIn('Se están explotando', text)
-        self.assertIn('No significa que te estén atacando', text)
+        self.assertIn('no significa que te estén atacando', text)
 
-    def test_the_notice_has_room_to_breathe(self):
-        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'),
-                 ('tar', 'CVE-2', '—', 'alta', 'Paquetes del CT'))
-        self.kev = {'CVE-1', 'CVE-2'}
+    def told(self, *rows, ct=102):
+        self.put(ct, *rows)
+        self.kev = {row[1] for row in rows}
         self.service.new_exploited(NOW)
-        text = self.bot.texts()[0]
-        for part in ('\n\n<b>CVE-1</b>\nlibxml2\n\n📍 <b>Dónde:</b> ', '\n🔧 <b>Arreglo:</b> ',
-                     '\n\n─────\n\n<b>CVE-2</b>', '<blockquote>'):
-            self.assertIn(part, text)
-        self.assertLess(text.index('CVE-2'), text.index('No significa que te estén atacando'))
-        self.assertTrue(text.endswith('</i>'))
+        return self.bot.texts()[0]
 
-    def test_each_cve_has_a_summary_and_links_to_its_sources(self):
-        self.put(102, ('libxml2', 'CVE-2026-1234', '2.1', 'alta', 'Paquetes del CT'))
-        self.kev = {'CVE-2026-1234'}
-        self.service.new_exploited(NOW)
-        text = self.bot.texts()[0]
-        self.assertIn('Foo Out-of-bounds Read Vulnerability', text)
-        self.assertIn('Foo contains an out-of-bounds read.', text)
-        for link in ('https://osv.dev/vulnerability/CVE-2026-1234',
-                     'https://nvd.nist.gov/vuln/detail/CVE-2026-1234',
-                     'known-exploited-vulnerabilities-catalog'):
-            self.assertIn(link, text)
+    def test_the_title_counts_them_and_says_what_to_do_first(self):
+        lines = self.told(('libxml2', 'CVE-1', '—', 'alta', 'Paquetes del CT'),
+                          ('tar', 'CVE-2', '—', 'alta', 'Paquetes del CT')).split('\n')
+        self.assertEqual(lines[0], '🟠 <b>2 fallos que ya se explotan</b>')
+        self.assertIn('Qué hacer:</b> nada todavía, ninguno tiene corrección', lines[1])
+        self.assertIn('KEV', lines[2])
 
-    def test_a_long_summary_is_cut(self):
-        class Long(self.Intel):
-            def kev_notes(self, cves):
-                return {c: dict(name='N', summary='palabra ' * 100) for c in cves}
-        self.node.intelligence = lambda: (Long(self.kev), self.age)
-        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
-        self.service.new_exploited(NOW)
-        self.assertLess(len(self.bot.texts()[0]), 900)
-        self.assertIn('…', self.bot.texts()[0])
+    def test_one_without_a_fix_is_said_in_singular(self):
+        text = self.told(('libxml2', 'CVE-1', '—', 'alta', 'Paquetes del CT'))
+        self.assertIn('1 fallo que ya se explota</b>', text)
+        self.assertIn('nada todavía, no tiene corrección', text)
 
-    def test_without_notes_the_notice_still_goes_out(self):
-        class Plain:
-            def kev(self):
-                return {'CVE-1'}
-        self.node.intelligence = lambda: (Plain(), 5)
-        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
-        self.service.new_exploited(NOW)
-        self.assertIn('CVE-1', self.bot.texts()[0])
+    def test_what_to_do_when_the_container_is_patched_by_hand(self):
+        self.assertIn('usa el botón de parches.\n',
+                      self.told(('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT')))
 
-    def test_text_from_the_list_cannot_break_the_message(self):
-        class Evil(self.Intel):
-            def kev_notes(self, cves):
-                return {c: dict(name='<b>x', summary='a & <i>b') for c in cves}
-        self.node.intelligence = lambda: (Evil(self.kev), self.age)
-        self.put(102, ('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
-        self.service.new_exploited(NOW)
-        self.assertIn('&lt;b&gt;x', self.bot.texts()[0])
-        self.assertNotIn('<i>b', self.bot.texts()[0])
+    def test_what_to_do_when_the_night_patches_fix_it(self):
+        with mock.patch.object(self.service.central, 'NEVER_PATCH', set()):
+            self.assertIn('entra solo con los parches de las 04:00',
+                          self.told(('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT')))
+
+    def test_what_to_do_when_each_one_is_different(self):
+        self.assertIn('mira el arreglo de cada uno',
+                      self.told(('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'),
+                                ('tar', 'CVE-2', '—', 'alta', 'Paquetes del CT')))
+
+    def test_the_card_can_draw_everything_and_keeps_title_and_links(self):
+        text = self.told(('libxml2', 'CVE-2026-1111', '—', 'alta', 'Paquetes del CT'),
+                         ('tar', 'CVE-2026-2222', '—', 'alta', 'Paquetes del CT'))
+        self.assertNotIn('─', text)                     # la fuente de la imagen no lo dibuja
+        self.assertIn('\n\n<b>CVE-2026-2222</b>', text)
+        self.assertIn('Dónde (1):</b> ', text)
+        self.assertEqual(app.picture_of(text)['title'], '2 fallos que ya se explotan')
+        caption = app.short_caption(text)
+        for cve in ('CVE-2026-1111', 'CVE-2026-2222'):
+            row = next(line for line in caption.split('\n') if f'osv.dev/vulnerability/{cve}' in line)
+            self.assertTrue(row.endswith(f'de {cve}'), row)
+            self.assertIn(f'nvd.nist.gov/vuln/detail/{cve}', row)
+            self.assertIn('known-exploited-vulnerabilities-catalog', row)
+
+    def test_the_english_summary_stays_behind_the_link(self):
+        text = self.told(('libxml2', 'CVE-1', '2.1', 'alta', 'Paquetes del CT'))
+        self.assertNotIn('Out-of-bounds', text)
+        self.assertNotIn('<blockquote>', text)
 
     def test_a_container_says_when_the_fix_will_reach_you(self):
         self.put(102, ('libxslt', 'CVE-1', '1.2', 'alta', 'tienda-db-1'))

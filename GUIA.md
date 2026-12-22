@@ -248,10 +248,10 @@ Encima de eso, el panel **06** tiene una fila **Qué importa primero**:
 
 - **Explotados activamente:** CVE de tus equipos que están en el catálogo
   [KEV de CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog). Si entra uno, llega un
-  aviso a Telegram con dónde está y cómo se arreglará (parches nocturnos, tarjeta con botón o «sin
-  corrección todavía»), con el nombre y un resumen del CVE (tal como los publica CISA) y enlaces a
-  OSV, NVD y al catálogo de CISA para consultar la fuente. El aviso recuerda que KEV significa «usado en ataques en el mundo», no que
-  te estén atacando a ti.
+  aviso a Telegram que empieza por **qué hacer** (nada todavía, parches nocturnos, botón o imagen
+  nueva) y sigue, por cada CVE, con dónde está, cómo se arregla y sus enlaces a OSV, NVD y al
+  catálogo de CISA, donde está la descripción. El aviso recuerda que KEV significa «usado en ataques
+  en el mundo», no que te estén atacando a ti.
 - **Probables:** CVE con EPSS (la estimación de [FIRST](https://www.first.org/epss)) de 10 % o más.
 - **Otra fuente sí tiene arreglo:** críticos y altos que Trivy da sin corrección y para los que
   [OSV.dev](https://osv.dev) conoce una versión corregida. Es una pista para mirar: la versión puede
