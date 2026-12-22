@@ -54,8 +54,8 @@ KEEP_HOURS = 48
 LISTING = (
     "R=; for d in /opt /usr/local /srv /app; do [ -d $d ] && R=\"$R $d\"; done; [ -z \"$R\" ] || {"
     " find $R -xdev -type f \\( -path '*/node_modules/*/package.json' -o -path '*.dist-info/METADATA'"
-    " -o -path '*.egg-info/PKG-INFO' -o -name '*.jar' \\) -size -100M 2>/dev/null;"
-    " find $R -xdev -type f -perm -u+x -size +100k -size -300M ! -name '*.so*' 2>/dev/null |"
+    " -o -path '*.egg-info/PKG-INFO' -o -name '*.jar' \\) ! -path '*/agh-backup/*' -size -100M 2>/dev/null;"
+    " find $R -xdev -type f -perm -u+x -size +100k -size -300M ! -name '*.so*' ! -path '*/agh-backup/*' 2>/dev/null |"
     " while IFS= read -r f; do if [ \"$(head -c4 \"$f\" | tail -c3)\" = ELF ];"
     " then printf '%s\\n' \"$f\"; fi; done; }")
 

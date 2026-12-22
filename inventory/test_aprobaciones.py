@@ -1415,6 +1415,12 @@ class NewImages(DeployBase):
         self.assertEqual(len(self.told()), len(app.DEPLOY))     # una vez por proyecto
         self.assertNotIn('tienda-app', self.told()[0])
 
+    def test_an_ignored_image_is_offered_again_after_a_week(self):
+        self.world()
+        self.service.new_images(NOW)
+        self.service.new_images(NOW + app.REMIND)
+        self.assertEqual(len(self.told()), 2 * len(app.DEPLOY))
+
     def test_nothing_is_said_when_it_is_the_one_in_use(self):
         self.world(remote='sha256:vieja')
         self.service.new_images(NOW)
@@ -1964,6 +1970,98 @@ class RehearsalImages(DeployBase):
         self.assertEqual(orders.count('docker compose up -d'), 2)
         self.assertNotIn('rollback', self.node.kinds())
         self.assertTrue(self.state['keep'])
+        self.assertIn('🟠', self.bot.results())
+
+
+class Rebuild(DeployBase):
+    """Una imagen propia vieja con fallos ya corregidos: se ofrece reconstruirla."""
+
+    def setUp(self):
+        super().setUp()
+        self.box = FakeBox()
+        self.service.box = self.box
+        self.created = '2001-01-01T00:00:00.1Z'
+        self.digests = '[]'
+        self.node.files[102] = app.json.dumps([dict(
+            fuente='Trivy / tienda-app-1', cve='CVE-9', paquete='zlib', version='1',
+            corregida='2', prioridad='alta')])
+        plain = self.node.run
+
+        def run(ct, *args, **options):
+            command = args[-1]
+            if '{{.Name}}' in command:
+                return '/tienda-app-1 tienda-app\n'
+            if 'RepoDigests' in command:
+                return self.digests
+            if '{{.Created}}' in command:
+                return self.created + '\n'
+            return plain(ct, *args, **options)
+        self.node.run = run
+
+    def offered(self):
+        self.service.new_rebuilds(NOW)
+        return ['a:' + ident for ident, o in self.state.get('offers', {}).items()
+                if o['kind'] == 'reconstruir' and o['target'] == 'tienda']
+
+    def test_an_old_image_with_fixable_findings_is_offered_once_a_week(self):
+        self.assertEqual(len(self.offered()), 1)
+        said = len(self.bot.calls)
+        self.service.new_rebuilds(NOW + 6 * 3600)
+        self.assertEqual(len(self.bot.calls), said)
+        self.assertIn('Reconstruir', str(self.bot.calls))
+        self.assertIn('Probado en un clon', self.bot.texts()[0])
+
+    def test_a_fresh_image_is_left_alone(self):
+        self.created = app.dt.datetime.fromtimestamp(NOW).strftime('%Y-%m-%dT00:00:00Z')
+        self.assertEqual(self.offered(), [])
+
+    def test_a_third_party_image_is_not_rebuilt(self):
+        self.digests = '["mysql@sha256:x"]'
+        self.assertEqual(self.offered(), [])
+
+    def test_without_a_fix_there_is_nothing_to_offer(self):
+        self.node.files[102] = self.node.files[102].replace('"corregida": "2"', '"corregida": "\\u2014"')
+        self.assertEqual(self.offered(), [])
+
+    def test_pending_code_goes_first(self):
+        self.node.remote = 'bbb2222'
+        self.assertEqual(self.offered(), [])
+
+    def test_a_failed_trial_only_informs(self):
+        self.box.result = dict(ok=False, tested=True, notes=['no compila'], minutes=3)
+        self.assertEqual(self.offered(), [])
+        self.assertIn('no compila', self.bot.texts()[-1])
+
+    def test_the_trial_builds_from_scratch(self):
+        self.offered()
+        _, plan = self.box.asked[0]
+        self.assertIn('--no-cache', plan['online'][0])
+
+    def test_confirmed_it_takes_a_snapshot_and_builds_without_touching_the_code(self):
+        data = self.offered()[0]
+        self.node.log.clear()
+        self.accept(data)
+        orders = ' ; '.join(self.node.orders())
+        self.assertEqual(self.node.kinds()[0], 'snapshot')
+        self.assertIn('build --pull --no-cache', orders)
+        self.assertIn('docker compose up -d', orders)
+        self.assertNotIn('merge --ff-only', orders)
+        self.assertIn('🟢', self.bot.results())
+
+    def test_if_it_does_not_start_the_old_image_comes_back(self):
+        data = self.offered()[0]
+        self.node.log.clear()
+        orig = self.node.run
+
+        def run(ct, *args, **options):
+            if 'docker compose build' in args[-1]:
+                self.node.head, self.node.state_of_app = 'bbb2222', 'restarting '
+            if 'docker tag' in args[-1]:
+                self.node.state_of_app = 'running healthy'
+            return orig(ct, *args, **options)
+        self.node.run = run
+        self.accept(data)
+        self.assertIn('docker tag sha256:vieja', ' ; '.join(self.node.orders()))
         self.assertIn('🟠', self.bot.results())
 
 

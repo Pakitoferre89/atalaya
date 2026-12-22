@@ -439,7 +439,14 @@ lo parece o no se puede saber. Es una opinión: el fallo sigue contando. Si el p
 abandonado y conocemos su sucesor, propone el cambio y te dice qué probar.
 
 Las imágenes de terceros (bases de datos y demás) no se actualizan solas: llega un aviso cuando
-hay una nueva.
+hay una nueva, y se repite cada semana mientras sigas con la anterior.
+
+Las imágenes que se construyen en el propio CT envejecen si el código no cambia. Cuando tienen
+más de una semana y el análisis les ve fallos críticos o altos con corrección, llega una tarjeta
+**Reconstruir** (como mucho una por semana y proyecto): se construyen sin caché, con la misma red
+de seguridad que un despliegue y sin tocar el código. No quita lo que venga dentro de la propia
+imagen base mientras su autor no la publique corregida. Los programas instalados a mano tampoco
+tienen arreglo automático: dependen de que el fabricante saque versión.
 
 Las que están fijadas a una versión exacta (por ejemplo `ghcr.io/ejemplo/gateway:10.50.1f`) no
 tienen «una nueva» con la misma etiqueta. Para esas, cuando no hay otra propuesta, el agente mira

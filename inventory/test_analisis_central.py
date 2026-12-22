@@ -565,6 +565,11 @@ class Cleanup(unittest.TestCase):
         self.assertIn('/var/tmp/analisis.abc', err.getvalue())
 
 
+class Listing_backups(unittest.TestCase):
+    def test_the_backup_adguard_keeps_of_itself_is_not_scanned(self):
+        self.assertEqual(central.LISTING.count("! -path '*/agh-backup/*'"), 2)
+
+
 class TrivyCache(unittest.TestCase):
     def test_scans_use_the_database_whose_age_is_reported(self):
         ran = []

@@ -869,7 +869,7 @@ class Service:
     def new_images(self, now):
         """Imágenes de terceros (bases de datos y demás) con versión nueva. Solo avisa."""
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
-        told = self.state.setdefault('images', {})
+        self.state.pop('images', None)      # antes se avisaba una sola vez
         for name, spec in DEPLOY.items():
             try:
                 running = self.git(spec, "docker inspect --format '{{.Config.Image}}' "
@@ -892,7 +892,7 @@ class Service:
                 except errors + (IndexError, TypeError):
                     continue
                 key = f'{name}|{image}'
-                if digest not in digests and told.get(key) != digest:
+                if self.due('imagen-' + key, None if digest in digests else digest, now):
                     card = (f'🔵 <b>{html.escape(short(name))}: imagen nueva</b>\n'
                             f'<code>{html.escape(image)}</code>\nNo se actualiza sola. Antes de '
                             'hacerlo, copia la base de datos.')
@@ -906,8 +906,78 @@ class Service:
                                    'Actualizar la imagen')
                     else:
                         self.say(card)
-                    told[key] = digest
+                    self.mark('imagen-' + key, digest, now)
         self.save()
+
+    def new_rebuilds(self, now):
+        """Imágenes propias viejas con fallos ya corregidos: se ofrece construirlas de nuevo."""
+        errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
+        cts = dict(self.node.eligible())
+        for name, spec in DEPLOY.items():
+            if spec['ct'] not in cts:
+                continue
+            try:
+                count = self.stale(spec, now)
+            except errors + (IndexError, TypeError) as exc:
+                print(f'reconstruir {name}: {type(exc).__name__}', file=sys.stderr, flush=True)
+                continue
+            if count is None or not self.due('reconstruir-' + name, 'si' if count else None, now):
+                continue
+            card = (f'🔵 <b>{html.escape(short(name))}: reconstruir</b>\n\n'
+                    f'Su imagen tiene {count} fallos críticos o altos con corrección publicada. '
+                    'Reconstruirla trae la base y el sistema al día; los que vengan dentro de la '
+                    'propia base pueden seguir.')
+            trial = self.rehearse_rebuild(name, spec, now)
+            if trial is WAIT:
+                continue
+            if self.failed(trial):
+                self.say(self.refusal(card, trial))
+            else:
+                self.offer('reconstruir', name, card + self.tested(trial), now, 'Reconstruir')
+            self.mark('reconstruir-' + name, 'si', now)
+        self.save()
+
+    def stale(self, spec, now):
+        """Fallos con corrección en las imágenes propias de más de una semana.
+
+        None si ahora no toca mirarlo: hay código sin desplegar, que ya reconstruye."""
+        have, published = self.heads(spec)
+        if have != published:
+            return None
+        running = self.git(spec, "docker inspect --format '{{.Name}} {{.Config.Image}}' "
+                                 f"$(docker compose ps -q {spec['service']})")
+        old = set()
+        limit = dt.datetime.fromtimestamp(now - REMIND).strftime('%Y-%m-%d')
+        for line in running.split('\n'):
+            container, _, image = line.strip().lstrip('/').partition(' ')
+            if not re.fullmatch(r'[\w./:-]+', image):
+                continue
+            digests = self.git(spec, "docker image inspect --format "
+                                     f"'{{{{json .RepoDigests}}}}' '{image}'")
+            if json.loads(digests):     # de terceros: la lleva new_images
+                continue
+            made = self.git(spec, f"docker image inspect --format '{{{{.Created}}}}' '{image}'")
+            if made.strip()[:10] < limit:
+                old.add(container)
+        text = self.node.read(spec['ct'], self.central.FINDINGS)
+        return sum(1 for row in (json.loads(text) if text else [])
+                   if str(row.get('fuente', '')).removeprefix('Trivy / ') in old
+                   and row.get('corregida', '—') != '—'
+                   and row.get('prioridad') in ('critica', 'alta'))
+
+    @staticmethod
+    def rebuild_command(spec, now):
+        day = dt.datetime.fromtimestamp(now).strftime('%Y-%m-%d')
+        return f"docker compose build --pull --no-cache --build-arg PARCHES={day} {spec['service']}"
+
+    def rehearse_rebuild(self, name, spec, now):
+        def check(clone):
+            return self.started(dict(spec, ct=clone))
+
+        raised, _ = self.resources(spec['ct'], name)
+        return self.rehearse(spec['ct'], dict(
+            resources=raised, online=[self.inside(spec, self.rebuild_command(spec, now))],
+            start=[self.inside(spec, 'docker compose up -d')], check=check))
 
     def projects(self, now):
         """Ofrece integrar lo que propone el agente o desplegar lo ya integrado."""
@@ -1031,6 +1101,7 @@ class Service:
         name = offer['target']
         spec, errors = DEPLOY[name], (RuntimeError, OSError, subprocess.TimeoutExpired)
         ct, service, pins = spec['ct'], spec['service'], []
+        rebuild = offer.get('kind') == 'reconstruir'
 
         def result(dot, text, state):
             self.say(f'{dot} <b>{name}</b>\n{html.escape(text)}')
@@ -1040,9 +1111,10 @@ class Service:
             url = f"https://github.com/{spec['repo']}/pull/{offer['pull']}" \
                 if offer.get('pull') else ''
             try:
-                self.push([dict(tipo='propuesta', repo=name, estado=state, url=url,
-                                motivo='' if state == 'desplegado' else text, hora=int(now))],
-                          int(now) * 10 ** 9 + 2000)
+                if not rebuild:     # reconstruir no es una propuesta del agente
+                    self.push([dict(tipo='propuesta', repo=name, estado=state, url=url,
+                                    motivo='' if state == 'desplegado' else text, hora=int(now))],
+                              int(now) * 10 ** 9 + 2000)
             except errors as exc:       # el aviso ya salió; el panel es secundario
                 print(f'panel: {exc}', file=sys.stderr, flush=True)
             if state == 'desplegado':   # las tablas del panel, sin esperar a la ronda
@@ -1068,7 +1140,7 @@ class Service:
                     self.hub('PUT', path + '/merge', {'sha': offer['sha']})
                 pins = pinned(pull.get('body') or '')
             have, published = self.heads(spec)
-            if have == published:
+            if have == published and not rebuild:
                 return result('🟢', 'Ya estaba desplegado. No se ha tocado.', 'desplegado')
             before = self.node.health(ct)
             # Solo se exige lo que ya respondía antes de tocar nada.
@@ -1080,11 +1152,14 @@ class Service:
             up = f'docker compose up -d {every}'
             images = self.images(dict(spec, service=every))
             try:
-                self.git(spec, 'git merge --ff-only @{u}')
-                # «--pull»: la imagen base al día, con sus fallos corregidos.
-                day = dt.datetime.fromtimestamp(now).strftime('%Y-%m-%d')
-                self.git(spec, f'docker compose build --pull --build-arg PARCHES={day} {service}',
-                         timeout=3600)
+                if rebuild:     # el mismo código, sin caché: también se repite el «upgrade»
+                    self.git(spec, self.rebuild_command(spec, now), timeout=3600)
+                else:
+                    self.git(spec, 'git merge --ff-only @{u}')
+                    # «--pull»: la imagen base al día, con sus fallos corregidos.
+                    day = dt.datetime.fromtimestamp(now).strftime('%Y-%m-%d')
+                    self.git(spec, f'docker compose build --pull --build-arg PARCHES={day} '
+                                   f'{service}', timeout=3600)
                 if pins:
                     self.git(spec, 'docker compose pull ' + ' '.join(pins), timeout=3600)
             except errors as exc:
@@ -1196,6 +1271,11 @@ class Service:
             text = APPS.get(offer['target'], {}).get('warning', '')
         elif offer['kind'] == 'arreglo':
             text = 'Crea una rama y un PR en GitHub. No integra ni despliega nada.'
+        elif offer['kind'] == 'reconstruir':
+            text = ('Se hace un snapshot, se reconstruye con Docker y el servicio se reinicia. El '
+                    'código no cambia.')
+            if DEPLOY.get(offer['target'], {}).get('market'):
+                text += ' Comprueba que el mercado esté cerrado.'
         elif offer['kind'] == 'imagen':
             text = ('Se hace un snapshot, se baja la imagen nueva y el servicio se reinicia. '
                     'Antes, copia la base de datos: si hay que deshacer, no se restaura.')
@@ -1208,7 +1288,7 @@ class Service:
     def execute(self, offer, now):
         try:
             cts = dict(self.node.eligible())
-            if offer['kind'] == 'desplegar' and offer['target'] in DEPLOY \
+            if offer['kind'] in ('desplegar', 'reconstruir') and offer['target'] in DEPLOY \
                     and DEPLOY[offer['target']]['ct'] in cts:
                 self.deploy(offer, now)
             elif offer['kind'] == 'parches' and offer['target'] in cts:
@@ -1603,6 +1683,7 @@ def serve():
             if now - state.get('scanned', 0) >= SCAN_EVERY:
                 service.scan(now)
                 service.new_images(now)
+                service.new_rebuilds(now)
                 service.new_fixes(now)
                 service.new_exploited(now)
             service.diagnose(now)
