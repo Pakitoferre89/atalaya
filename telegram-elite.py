@@ -32,7 +32,7 @@ UNITS = Path('/etc/systemd/system')
 DRAWER = FOLDER / 'tarjetas.py'
 LIB = Path('/var/lib/infra/avisos/lib')      # Pillow, fuentes y dibujante, dentro del collector
 PILLOW = '11.2.1'
-MODE = 'auto'     # texto | grafico | auto (imagen solo en lo crítico y en el resumen)
+MODE = 'grafico'  # grafico | auto (imagen solo en lo crítico y en el resumen) | texto
 INSIDE_CONFIG = Path('/etc/infra/telegram.json')
 STATE = Path('/var/lib/infra/avisos/state.json')
 PROMETHEUS = 'http://prometheus:9090/api/v1/'
@@ -315,8 +315,8 @@ def card(items, now, resolved=False):
     if len(items) > 1:
         lines = [(tone, i['title'], i['detail'] or i['state']) for i in items[:5]]
     else:
-        detail = ('Ruta: ' if worst['web'] and worst['detail'] else '') + (worst['detail'] or worst['title'])
-        lines = [(tone, 'Resuelto' if resolved else worst['state'], detail)]
+        detail = ('Ruta: ' if worst['web'] and worst['detail'] else '') + worst['detail']
+        lines = [(tone, 'Vuelve a funcionar' if resolved else worst['state'], detail)]
     if advice:
         lines.append((None, 'Siguiente paso', ' '.join(advice)))
     art = dict(tone=tone, title=f'{level.capitalize()} · {title}', subtitle=worst['subject'],
@@ -668,7 +668,7 @@ def node(action):
     source = Path(__file__).read_text(encoding='utf-8')
     if action in ('instalar', 'actualizar'):
         drawer = Path(__file__).with_name('tarjetas.py').read_text(encoding='utf-8')
-        mode = cfg.get('telegram_modo', 'auto')
+        mode = cfg.get('telegram_modo', 'grafico')
         if mode not in ('texto', 'grafico', 'auto'):
             raise SystemExit('telegram_modo debe ser texto, grafico o auto.')
         if not cfg['monitoring_ip']:

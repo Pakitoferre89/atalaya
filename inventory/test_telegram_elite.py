@@ -6,9 +6,11 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.parse
+import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(root))
 spec = importlib.util.spec_from_file_location('avisos', root / 'telegram-elite.py')
 avisos = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(avisos)
@@ -390,6 +392,14 @@ class Graphic(Base):
         self.assertIn('academia.ejemplo.es', art['title'] + art['subtitle'])
         self.assertIn('NPM', json.dumps(art, ensure_ascii=False))
 
+    def test_the_picture_does_not_repeat_its_own_heading(self):
+        for message in avisos.examples(NOW):
+            art = message['art']
+            for _, title, detail in art['rows']:
+                for text in (title, detail):
+                    if text:
+                        self.assertNotIn(text, art['title'])
+
     def test_the_caption_is_brief_and_keeps_what_you_copy(self):
         text = ('🔴 <b>CRÍTICO · Secretos respondidos</b>\nm.es\n\n<blockquote><b>Estado:</b> '
                 'Respuesta 200 a 203.0.113.7\n<b>Ruta:</b> /.env\n<b>Desde:</b> 22:14</blockquote>'
@@ -399,6 +409,11 @@ class Graphic(Base):
             self.assertIn(part, caption)
         self.assertNotIn('Desde', caption)
         self.assertEqual(caption.count('<b>'), caption.count('</b>'))
+
+    def test_by_default_every_card_is_drawn(self):
+        import ajustes
+        self.assertEqual(ajustes.DEFAULTS['telegram_modo'], 'grafico')
+        self.assertEqual(avisos.MODE, 'grafico')
 
     def test_text_mode_never_draws(self):
         post, calls = self.post()

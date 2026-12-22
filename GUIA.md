@@ -146,9 +146,9 @@ El número que sale tras `"id":` es tu ID. Si no sale nada, envía otro mensaje 
 
 Marca **Avisos por Telegram** y pega el token y el ID cuando los pida.
 
-**Texto o imagen.** En `/etc/atalaya/config.json`, `"telegram_modo"` admite `"auto"` (por defecto:
-lo crítico y el resumen diario llegan como tarjeta gráfica y el resto en texto), `"grafico"` (todo
-con imagen) o `"texto"`. Se aplica con la opción de actualizar. La imagen lleva un pie breve con lo
+**Texto o imagen.** En `/etc/atalaya/config.json`, `"telegram_modo"` admite `"grafico"` (por defecto:
+todos los avisos y el resumen llegan como tarjeta gráfica), `"auto"` (imagen solo en lo crítico y en
+el resumen) o `"texto"`. Se aplica con la opción de actualizar. La imagen lleva un pie breve con lo
 que se suele copiar (web, IP, ruta) y los mismos botones; si no se puede dibujar o subir, el aviso
 sale en texto. Al instalar se añaden `fonts-inter` (Debian) en el CT de Monitoring y Pillow en la
 carpeta de datos del `collector`; su imagen de Docker no cambia.

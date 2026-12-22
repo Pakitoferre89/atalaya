@@ -48,7 +48,7 @@ Se abre un menú. Después se vuelve a él con `atalaya`.
 | | Pieza | Qué te da |
 |---|---|---|
 | 📊 | **Paneles** (siempre) | resumen, equipos, Proxmox, tráfico web, seguridad, Cloudflare y agentes en Grafana |
-| 🔔 | **Telegram** | avisos de caídas, picos y bloqueos, y un resumen diario; lo grave y el resumen llegan como tarjeta gráfica |
+| 🔔 | **Telegram** | avisos de caídas, picos y bloqueos, y un resumen diario; llegan como tarjeta gráfica |
 | 🛡️ | **CVE y parches** | analiza cada contenedor e imagen con Trivy, destaca lo que se explota de verdad (CISA KEV, EPSS) y parchea de madrugada |
 | 🚀 | **Botones** | actualiza aplicaciones y despliega tus proyectos, con snapshot y marcha atrás |
 | 🤖 | **Agentes** | revisan tus dependencias, arreglan el código si hace falta y abren la propuesta |
