@@ -486,7 +486,8 @@ falle al usarla.
 
 Antes de desplegar, reconstruir o cambiar una imagen de un proyecto con PostgreSQL, MySQL o
 MariaDB, se vuelca la base al nodo (`/var/lib/aprobaciones/copias`, comprimida, solo para root, las
-tres últimas). Si el volcado falla, no se toca nada. Después, en el clon de pruebas y en el CT real,
+tres últimas). La tarjeta lo dice tras mirarlo: qué base hay y si se guarda copia. Una base
+SQLite se detecta y se nombra, pero **no se copia**. Si el volcado falla, no se toca nada. Después, en el clon de pruebas y en el CT real,
 se mira que cada base conteste y no tenga menos tablas que antes. La base no se restaura sola: el
 volcado está para hacerlo a mano.
 

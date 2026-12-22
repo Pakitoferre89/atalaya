@@ -636,6 +636,38 @@ class Service:
                 found.append((container, first))
         return found
 
+    def sqlite_files(self, spec):
+        """Nombres de las bases SQLite en los volúmenes del proyecto (se mira la cabecera)."""
+        listed = self.git(spec, "docker inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' "
+                                '$(docker compose ps -q) | sort -u | while read -r d; do '
+                                '[ -n "$d" ] && find "$d" -maxdepth 3 -type f -not -path '
+                                "'*/node_modules/*' \\( -name '*.db' -o -name '*.sqlite' "
+                                "-o -name '*.sqlite3' \\) 2>/dev/null; done | while read -r f; do "
+                                'head -c 15 "$f" | grep -q "SQLite format 3" && echo "$f"; done; true')
+        return sorted({line.strip().rsplit('/', 1)[-1] for line in listed.split('\n')
+                       if line.strip().startswith('/') and ' ' not in line.strip()
+                       and re.search(r'\.(db|sqlite3?)$', line.strip())})
+
+    def database_note(self, spec):
+        """Para la tarjeta: qué bases de datos hay y de cuáles se guarda copia."""
+        unknown = 'No he podido comprobar si hay base de datos; si la hay, antes se guarda una copia.'
+        if not spec:
+            return unknown
+        try:
+            found, files = self.databases(spec), self.sqlite_files(spec)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            return unknown
+        notes = []
+        if found:
+            engines = {'postgres': 'PostgreSQL', 'mysqld': 'MySQL', 'mariadbd': 'MariaDB'}
+            listed = ', '.join(f'{engines[server]} en {container}' for container, server in found)
+            notes.append(f'Tiene base de datos ({listed}): antes se guarda una copia en el nodo.')
+        if files:
+            notes.append(f'Tiene base de datos SQLite ({", ".join(files[:3])}): de esa no se guarda '
+                         'copia.')
+        return ' '.join(notes) or ('Sin base de datos PostgreSQL, MySQL, MariaDB ni SQLite: no se '
+                                   'hace copia.')
+
     def backup(self, name, spec, now):
         """Vuelca cada base del proyecto al nodo. Lanza si alguna no se deja."""
         stamp = dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M%S')
@@ -984,8 +1016,8 @@ class Service:
                 key = f'{name}|{image}'
                 if self.due('imagen-' + key, None if digest in digests else digest, now):
                     card = (f'🔵 <b>{html.escape(short(name))}: imagen nueva</b>\n'
-                            f'<code>{html.escape(image)}</code>\nNo se actualiza sola. Si hay base de '
-                            'datos, antes se guarda una copia.')
+                            f'<code>{html.escape(image)}</code>\nNo se actualiza sola.\n'
+                            f'{html.escape(self.database_note(spec))}')
                     trial = self.rehearse_image(name, spec)
                     if trial is WAIT:
                         continue
@@ -1375,13 +1407,16 @@ class Service:
             if DEPLOY.get(offer['target'], {}).get('market'):
                 text += ' Comprueba que el mercado esté cerrado.'
         elif offer['kind'] == 'imagen':
-            text = ('Se hace un snapshot, se baja la imagen nueva y el servicio se reinicia. '
-                    'Antes se guarda una copia de la base en el nodo; si hay que deshacer, la base no '
-                    'se restaura sola.')
+            text = 'Se hace un snapshot, se baja la imagen nueva y el servicio se reinicia.'
         else:
             text = 'Se hace un snapshot antes y puede reiniciar el equipo.'
             if market(offer['target']):
                 text += ' Comprueba que el mercado esté cerrado.'
+        if offer['kind'] in ('desplegar', 'reconstruir', 'imagen'):
+            note = self.database_note(DEPLOY.get(offer['target'].split('|')[0]))
+            if note.startswith('Tiene base de datos ('):
+                note += ' Si hay que deshacer, la base no se restaura sola.'
+            text += '\n' + html.escape(note)
         return text
 
     def execute(self, offer, now):

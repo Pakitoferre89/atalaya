@@ -1519,6 +1519,52 @@ class NewImages(DeployBase):
         self.service.new_images(NOW)
         self.assertEqual(self.service.said, [])
 
+    def cmd(self, answer):
+        """Lo que contesta «docker inspect» sobre qué ejecuta cada contenedor."""
+        plain = self.node.run
+
+        def run(ct, *args, **options):
+            if '.Config.Cmd' in args[-1]:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            return plain(ct, *args, **options)
+        self.node.run = run
+
+    def test_the_card_says_there_is_a_database(self):
+        self.world()
+        self.cmd('/tienda-db-1 ["postgres"]\n/tienda-app-1 ["node","server.js"]\n')
+        self.service.new_images(NOW)
+        self.assertIn('Tiene base de datos (PostgreSQL en tienda-db-1): antes se guarda una copia',
+                      self.told()[0])
+        self.assertNotIn('Si hay base', self.told()[0])
+
+    def test_the_card_says_there_is_no_database_server(self):
+        self.world()
+        self.cmd('/tienda-app-1 ["node","server.js"]\n')
+        self.service.new_images(NOW)
+        self.assertIn('Sin base de datos PostgreSQL, MySQL, MariaDB ni SQLite: no se hace copia',
+                      self.told()[0])
+
+    def test_a_sqlite_file_is_said_and_that_it_is_not_copied(self):
+        self.world()
+        self.cmd('/tienda-app-1 ["node","server.js"]\n')
+        plain = self.node.run
+        self.node.run = lambda ct, *a, **k: (
+            '/var/lib/docker/volumes/tienda_datos/_data/tienda.db\n' if 'SQLite format' in a[-1]
+            else plain(ct, *a, **k))
+        self.service.new_images(NOW)
+        text = self.told()[0]
+        self.assertIn('Tiene base de datos SQLite (tienda.db): de esa no se guarda copia', text)
+        self.assertNotIn('Sin base de datos', text)
+        self.assertNotIn('/var/lib', text)
+
+    def test_the_card_admits_when_it_could_not_look(self):
+        self.world()
+        self.cmd(RuntimeError('pct caído'))
+        self.service.new_images(NOW)
+        self.assertIn('No he podido comprobar si hay base de datos', self.told()[0])
+
 
 class Cycle(DeployBase):
     """El panel sabe en qué punto está cada propuesta, la toques tú o el bot."""
@@ -2025,9 +2071,22 @@ class RehearsalImages(DeployBase):
         self.node.log.clear()
         self.accept(data)
 
+    def confirm_text(self, listed):
+        data = self.mine()
+        plain = self.node.run
+        self.node.run = lambda ct, *a, **k: listed if '.Config.Cmd' in a[-1] else plain(ct, *a, **k)
+        self.press(data)
+        return self.bot.texts()[-1]
+
     def test_the_warning_asks_for_a_copy_of_the_database(self):
-        self.press(self.mine())
-        self.assertIn('copia', self.bot.texts()[-1].lower())
+        text = self.confirm_text('/tienda-db-1 ["mysqld"]\n')
+        self.assertIn('Tiene base de datos (MySQL en tienda-db-1)', text)
+        self.assertIn('la base no se restaura sola', text)
+
+    def test_the_warning_does_not_talk_of_a_copy_without_a_database(self):
+        text = self.confirm_text('/tienda-app-1 ["node"]\n')
+        self.assertIn('Sin base de datos', text)
+        self.assertNotIn('no se restaura sola', text)
 
     def test_confirmed_it_takes_a_snapshot_pulls_and_starts_the_new_image(self):
         self.press_it()
