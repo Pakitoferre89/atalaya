@@ -5,6 +5,7 @@ import datetime
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -12,6 +13,8 @@ from pathlib import Path
 
 os.environ['ATALAYA_CONFIG'] = str(Path(__file__).with_name('config-pruebas.json'))
 root = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(root), str(root / 'inventory')]
+from simulador import sitio
 
 
 def load(name, path):
@@ -45,13 +48,22 @@ class Node:
         self.files = {}
         self.outputs = {}         # trozo de la orden -> lo que contesta
         self.inputs = []          # (ct, orden, entrada) de lo que se pasa por la entrada
-        self.conf = 'arch: amd64\ncores: 1\nmemory: 1024\nswap: 512\n'
+        self.conf = ('arch: amd64\ncores: 1\nmemory: 1024\nswap: 512\n'
+                     'rootfs: local-lvm:vm-1-disk-0,size=8G\n')
         self.host_free_mb, self.host_cores = 32768, 8
 
     def eligible(self):
         return self.cts
 
+    def monitoring(self):
+        return []
+
+    def remove(self, ct, name):
+        self.log.append(('borrar snapshot', ct, name))
+
     def host(self, *args):
+        if sitio(args) is not None:
+            return sitio(args)
         if args[0] == 'nproc':
             if self.host_cores is None:
                 raise RuntimeError('sin nproc')
@@ -112,7 +124,7 @@ class Node:
         if args[0] == 'listsnapshot':
             return self.listing
         if args[0] == 'config':
-            return self.conf
+            return self.conf + ('' if 'rootfs' in self.conf else 'rootfs: local-lvm:vm-1-disk-0,size=8G\n')
         self.log.append(('pct', *args))
         return ''
 
@@ -139,7 +151,7 @@ class Telegram:
 
     def __call__(self, method, body):
         self.calls.append((method, body))
-        return {'message_id': len(self.calls)}
+        return [] if method == 'getUpdates' else {'message_id': len(self.calls)}
 
     def texts(self):
         return [body.get('text', '') for method, body in self.calls
@@ -250,6 +262,11 @@ class Base(unittest.TestCase):
               'omniroute': '3.8.55'}
 
     def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        data = mock.patch.dict(os.environ, ATALAYA_DATOS=folder.name)
+        data.start()
+        self.addCleanup(data.stop)
         self.node, self.bot, self.state = Node(), Telegram(), {}
         self.published = dict(self.latest)
         self.done = []
@@ -257,7 +274,7 @@ class Base(unittest.TestCase):
         self.addCleanup(lambda: (setattr(central, 'patch', patched),
                                  setattr(central, 'analyze', analyzed)))
 
-        def patch(node, ct):
+        def patch(node, ct, **order):
             self.done.append(('parche', ct))
             node.status[ct] = {'estado': 'Actualizado', 'paquetes': 2}
             return True
@@ -928,7 +945,7 @@ class Scan(Base):
         self.service.scan(NOW)
         base = central.patch
 
-        def patch(node, ct):
+        def patch(node, ct, **order):
             base(node, ct)
             node.status[ct] = {'estado': 'Actualizado', 'detalle': ['openssl 1 → 2']}
             return True
@@ -995,7 +1012,7 @@ class Scan(Base):
 
     def test_a_failed_patch_is_not_offered_again_right_away(self):
         self.node.packages = {100: ['openssl']}
-        central.patch = lambda node, ct: None
+        central.patch = lambda node, ct, **order: None
         self.service.scan(NOW)
         self.accept(self.bot.buttons()[0])
         sent = len(self.bot.calls)
@@ -1050,7 +1067,8 @@ class Updating(Base):
     def test_if_it_cannot_go_back_the_snapshot_stays(self):
         self.node.fail, self.node.broken_rollback = 'AdGuardHome --update', True
         self.accept(self.offer_adguard())
-        self.assertIn('REVISAR A MANO', self.bot.results())
+        self.assertIn('REVISAR A MANO', self.bot.texts()[-2])       # la última es la tarjeta de origen
+        self.assertEqual(self.bot.buttons()[0].split('.')[0], 'r:100')
         deleted = lambda: [r for r in self.node.log if r[:2] == ('pct', 'delsnapshot')]
         self.assertEqual(deleted(), [])
         self.node.listing = self.node.log[0][2]
@@ -1815,7 +1833,7 @@ class FakeBox:
         self.result = dict(ok=ok, tested=tested, notes=list(notes), minutes=7)
         self.asked, self.clone, self.problems = [], clone, None
 
-    def probe(self, ct, plan):
+    def probe(self, ct, plan, note=None):
         self.asked.append((ct, plan))
         if plan.get('check') and self.result['ok']:
             self.problems = plan['check'](self.clone)
@@ -2266,7 +2284,10 @@ class Database(DeployBase):
         self.node.run = run
         self.service.refresh('tienda', NOW)
         self.assertIn('docker tag', ' ; '.join(self.node.orders()))
-        self.assertIn('tabla', self.bot.results())
+        # La imagen de antes no devuelve los datos: hay que mirarlo a mano, con el snapshot guardado.
+        self.assertIn('tabla', self.bot.texts()[-1])
+        self.assertIn('102', self.service.policy.blocks())
+        self.assertEqual(len(self.state['keep']), 1)
 
     def test_the_trial_checks_the_tables_of_the_copy(self):
         spec = app.DEPLOY['tienda']
@@ -2446,9 +2467,14 @@ class Automatic(DeployBase):
                 return 'mysql:8\n'
             return plain(ct, *args, **options)
         self.node.run = run
-        switch = mock.patch.dict(app.CFG, sandbox=dict(activo=True, automatico=True))
-        switch.start()
-        self.addCleanup(switch.stop)
+        for switch in (mock.patch.dict(app.CFG, sandbox=dict(activo=True, automatico=True)),
+                       mock.patch.dict(central.CFG, no_parchear=[])):
+            switch.start()
+            self.addCleanup(switch.stop)
+
+    def test_an_excluded_ct_only_gets_the_button(self):
+        with mock.patch.dict(central.CFG, no_parchear=[102]):
+            self.assertNotIn('at', self.schedule()[1])
 
     def mine(self):
         return next((i, o) for i, o in self.state['offers'].items()
@@ -2519,11 +2545,11 @@ class Automatic(DeployBase):
 
     def test_a_machine_left_to_check_by_hand_gets_nothing_automatic(self):
         ident, offer = self.schedule()
-        self.state['revisar'] = [102]
+        self.service.policy.block(102, 'no quedó bien')
         self.service.run_due(offer['at'] + 60)
         self.assertFalse(self.applied())
         self.assertNotIn('at', self.state['offers'][ident])
-        self.assertIn('revisar a mano', self.bot.texts()[-1])
+        self.assertIn('revisar a mano', '\n'.join(self.bot.texts()))
 
     def test_switching_it_off_stops_what_was_scheduled(self):
         ident, offer = self.schedule()

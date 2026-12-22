@@ -1,10 +1,12 @@
 """Pruebas de sandbox.py con un nodo simulado: nada toca un Proxmox de verdad."""
 import importlib.util
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(root))
 
 
 def load(name, path):
@@ -118,7 +120,7 @@ class Cycle(unittest.TestCase):
         clone = next(row for row in self.node.log if row[:2] == ('pct', 'clone'))
         self.assertIn('--full', clone)
         self.assertEqual(clone[clone.index('--hostname') + 1], 'sandbox-103')
-        self.assertEqual(clone[clone.index('--description') + 1], box.MARK)
+        self.assertRegex(clone[clone.index('--description') + 1], box.MARK + r' [0-9a-f]{16}$')
         snapshot = next(row for row in self.node.log if row[0] == 'snapshot')
         self.assertEqual(clone[clone.index('--snapname') + 1], snapshot[2])
         self.assertLess(self.node.log.index(snapshot), self.node.log.index(clone))

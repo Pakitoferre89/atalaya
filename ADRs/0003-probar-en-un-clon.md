@@ -1,7 +1,7 @@
 # ADR 0003 · Probar en un clon antes de tocar el CT real
 
 - **Estado:** aceptada e implementada; desactivada por defecto hasta ensayarla en cada nodo
-- **Fecha:** 2026-12-21
+- **Fecha:** 2026-12-21; puesta al día el 2026-12-22
 
 ## Contexto
 
@@ -37,11 +37,20 @@ snapshot y marcha atrás, y probarlas todas cada noche costaría más de lo que 
    DHCP; al acabar, se cierra y solo entonces se arranca lo probado.
 5. Se compara la salud antes y después (servicios caídos, contenedores, puertos) y se hace la
    comprobación propia de cada cambio: versión nueva, contenedor sano, página y sus ficheros.
-6. El clon se destruye siempre, también si falla algo. Al arrancar el servicio se borra el que
-   hubiera quedado de un corte, y solo si lleva nombre **y** marca.
+6. El clon se destruye siempre, también si falla algo. Antes de pararlo o borrarlo se comprueba que
+   su nombre es `sandbox-<CT>` y que lleva la marca con el código único de esa prueba: si el número
+   lo hubiera cogido otro CT mientras tanto, no se toca y se avisa. Lo que quede de un corte se
+   borra al arrancar el servicio, con la misma comprobación.
 
-**Siempre con tu botón.** Un ajuste (`sandbox.automatico`) queda reservado para pasar a automático
-cuando haya historial de pruebas fiables; hoy no hace nada.
+**Después de la prueba.** Lo decide `sandbox.automatico`:
+
+- **Apagado (por defecto):** la tarjeta llega con botón y nada se aplica sin pulsarlo.
+- **Encendido:** las aplicaciones, las imágenes de terceros y las reconstrucciones que pasan la
+  prueba quedan programadas para las 04:30, y la tarjeta trae «No aplicar» y «Aplicar ahora». Solo
+  se programa si Telegram confirma que el aviso se entregó. Justo antes de aplicarla se leen los
+  botones pulsados; sin conexión con Telegram, se deja para la noche siguiente. Si la versión ya no
+  es la probada, se prueba otra vez.
+- **Las propuestas de código** (saltos de versión mayor, cambio de paquete) esperan siempre el botón.
 
 ## Alternativas descartadas
 

@@ -15,7 +15,8 @@ En los comandos, cambia lo que va entre `< >` por tu valor, sin los signos.
 - [8. GitHub](#8-github-opcional) (opcional)
 - [9. Servidor de IA](#9-servidor-de-ia-opcional) (opcional)
 - [10. Botones de desplegar](#10-botones-de-desplegar-opcional) (opcional)
-- [11. Si algo falla](#11-si-algo-falla)
+- [11. Bloqueos, historial y ajustes](#11-bloqueos-historial-y-ajustes)
+- [12. Si algo falla](#12-si-algo-falla)
 
 **No necesitas Cloudflare ni OPNsense.** Si no los usas, sáltate los apartados 5 y 6, no marques
 **Detalle de Cloudflare** y omite con **o** los pasos 08 y 09 de la consola (y el 05 si no tienes
@@ -232,9 +233,18 @@ paquete, la versión de la que se parte y a la que se llega y, si el análisis l
 arregla (hasta tres por paquete). Al terminar, el resultado repite qué se instaló. En el panel 06,
 «Qué se ha actualizado» y «Parches automáticos» llevan fecha y hora.
 
-**Antes de dejarlo solo**, marca en el menú (**Contenedores que no se parchean**) los que no deben
-tocarse nunca: bases de datos, gestores de claves, todo lo crítico. Los horarios se cambian en
-**Horarios**.
+**Antes de dejarlo solo**, marca en el menú (**Contenedores que no se cambian solos**) los que no
+deben tocarse sin ti: bases de datos, gestores de claves, todo lo crítico. Vale para todo lo
+automático: parches, aplicaciones, imágenes y reconstrucciones. Con un botón sí se actualizan. Los
+horarios se cambian en **Horarios**.
+
+Cada equipo se comprueba antes y después: servicios caídos, puertos y contenedores. Los contenedores
+se miran dos veces, con un minuto de diferencia: uno que se reinicia en bucle o está `unhealthy`
+cuenta como caído, y entonces se vuelve atrás. Un parche que falló no se repite hasta que salga otra versión.
+
+**El contenedor de Monitoring** no entra en la noche: sus parches llegan con un botón, con el mismo
+snapshot y la misma marcha atrás. Si prefieres que entre, el último de todos:
+`"parchear_monitoring": true`.
 
 Con los botones de Telegram instalados, también avisa el día que sale la corrección de un fallo
 crítico que no la tenía.
@@ -538,7 +548,9 @@ base, snapshot y marcha atrás que con botón.
 - El código nuevo de tus proyectos (propuestas de GitHub) siempre espera tu botón.
 - Si a las 04:30 hay una versión distinta de la probada, no se aplica: se prueba de nuevo.
 - Solo entre las 04:30 y las 07:00. Si no se puede, avisa y queda para la noche siguiente.
-- Un equipo que quedó en «REVISAR A MANO» no recibe nada automático.
+- Un equipo [bloqueado para revisar](#cuando-un-equipo-queda-bloqueado) o excluido no recibe nada.
+- Solo se programa lo que Telegram confirma que te ha llegado. Justo antes de aplicarlo se miran tus
+  botones; si no hay conexión con Telegram, se deja para la noche siguiente.
 - «No aplicar» vale para esa versión: no vuelve a programarse sola.
 
 Lo que la comprobación no ve (una pantalla que falle al usarla, por ejemplo) entraría sin que lo
@@ -553,7 +565,8 @@ tarjeta, y el botón sigue siendo tuyo. Si la prueba falla, no hay botón y se e
 CT de verdad no se ha tocado.
 
 - Cada prueba crea su clon y lo borra al acabar, salga como salga. Al arrancar el servicio se
-  borra el que hubiera quedado de un corte, y solo los que llevan su nombre y su marca.
+  borra el que hubiera quedado de un corte, y solo los que llevan su nombre y su marca. Si no puede
+  demostrar que un clon es suyo, no lo toca y avisa.
 - El clon **no tiene red** mientras corre lo que se prueba: lleva los secretos del CT original y no
   debe hablar con nadie. Solo se le abre la red para descargar, con todo parado y con una
   dirección propia por DHCP, nunca la del CT real.
@@ -566,7 +579,7 @@ CT de verdad no se ha tocado.
 Ensayo antes de activarlo, sin cambiar nada:
 
 ```bash
-python3 /root/sandbox.py probar 100
+python3 /opt/atalaya/sandbox.py probar 100
 ```
 
 ### Que el nodo no se resienta
@@ -597,7 +610,86 @@ python3 /opt/agente/agente.py unidades
 python3 /opt/agente/propuesta.py unidades
 ```
 
-## 11. Si algo falla
+## 11. Bloqueos, historial y ajustes
+
+### Cuando un equipo queda bloqueado
+
+Si un cambio sale mal y la marcha atrás tampoco lo deja bien, llega una tarjeta 🔴 y ese equipo queda
+**bloqueado**. No recibe nada más, ni de noche ni con botón, aunque reinicies el nodo o actualices
+Atalaya. Se conservan sus snapshots y sus bases de datos se siguen copiando.
+
+1. Mira qué pasó: la tarjeta dice el motivo y el snapshot que queda.
+2. Arréglalo en el equipo, o vuelve al snapshot desde Proxmox.
+3. Pulsa **Ya lo he revisado** y confirma. Sin Telegram, desde el nodo:
+
+   ```bash
+   python3 /opt/atalaya/aprobaciones.py desbloquear 105
+   ```
+
+Si llega «Todos los equipos», el registro de bloqueos no se podía leer. Se guarda una copia y no se
+cambia nada en ninguno hasta que lo confirmes; `desbloquear todo` hace lo mismo.
+
+### Si se corta a medias
+
+Cada cambio se apunta antes de empezar. Si se va la luz o se reinicia el servicio, al volver:
+
+| Cómo se quedó | Qué pasa |
+|---|---|
+| No se había cambiado nada | se limpia y se intentará otra vez |
+| Parches o una aplicación, hace menos de una hora | vuelve al snapshot, lo comprueba y te avisa |
+| Un despliegue o una imagen, o hace más de una hora | se bloquea y te avisa: volver solo perdería lo que se guardó desde entonces |
+
+Los avisos que Telegram no acepta en ese momento se guardan y se mandan cuando vuelva.
+
+### Ver qué se ha hecho
+
+```bash
+python3 /opt/atalaya/aprobaciones.py historial
+```
+
+Con un número detrás, solo ese equipo. Cada línea dice cuándo, qué, quién lo lanzó, cuánto tardó, cómo
+acabó y, si hubo que recuperar, cómo. También sale lo que no se permitió y por qué. No contiene
+claves, correos ni direcciones IP.
+
+### El almacenamiento del nodo
+
+Un thin pool lleno puede dañar todos los equipos a la vez. Al **85 %** de datos o de metadatos llega
+una tarjeta. Al **92 %** no se hacen snapshots, clones ni cambios en los equipos que lo usan; borrar
+snapshots sí. Si no se puede leer, tampoco se cambia nada.
+
+### Todos los ajustes
+
+Están en `/etc/atalaya/config.json`. Lo que falte usa el valor por defecto; tras cambiarlo:
+
+```bash
+systemctl restart aprobaciones
+```
+
+Hazlo sin ninguna tarjeta en «En marcha…». `python3 /opt/atalaya/aprobaciones.py ocupado` dice si hay
+algo a medias.
+
+| Ajuste | Por defecto | Qué hace |
+|---|---|---|
+| `monitoring_ct`, `monitoring_ip` | `110`, vacío | contenedor y dirección de Monitoring; los pone el instalador |
+| `agentes_ct`, `agentes_nombre` | `0`, `agentes` | contenedor de los agentes |
+| `piezas` | vacío | lo que marcaste al instalar |
+| `apps` | vacío | aplicaciones que se actualizan y su contenedor: `{"adguard": 100}` |
+| `despliegues` | vacío | tus proyectos con docker compose; se añaden desde el menú |
+| `webs` | vacío | dominio y proyecto que hay detrás, si no se encuentra solo |
+| `no_parchear` | vacío | contenedores que no se cambian solos; con botón sí |
+| `parchear_monitoring` | `false` | los parches de Monitoring entran también de noche |
+| `sandbox` | apagado | `activo`: probar en un clon; `automatico`: aplicar a las 04:30 lo que pase la prueba |
+| `carga` | `{"maxima": 5.0}` | carga del nodo a partir de la cual lo pesado espera |
+| `recursos_actualizar` | 4 núcleos, 6 GB, 2 GB | máquina prestada mientras algo se actualiza o se construye |
+| `apps_recursos` | Vaultwarden | lo mismo, para una aplicación concreta |
+| `copias_segundo_disco` | vacío | carpeta de otro disco donde repetir las copias |
+| `telegram_modo` | `grafico` | `grafico`, `auto` (tarjeta solo en lo crítico) o `texto` |
+| `ips_propias` | vacío | tus IP públicas: sus accesos fallidos no avisan |
+| `ia_diagnostico` | `true` | la IA investiga los errores 5xx |
+| `ia_arreglo_automatico` | `true` | y abre el PR sin preguntar si la causa está en el código |
+| `acortar` | vacío | trozos que sobran en los nombres de los paneles |
+
+## 12. Si algo falla
 
 | Qué ves | Qué hacer |
 |---|---|
@@ -607,5 +699,7 @@ python3 /opt/agente/propuesta.py unidades
 | No llegan avisos | `atalaya` → **Ver el estado**; comprueba que enviaste `/start` al bot |
 | El análisis de CVE falla | comprueba Trivy: `pct exec <CT de Monitoring> -- trivy --version` |
 | Una pieza no se instaló | `atalaya` → **Añadir piezas** |
+| «En marcha: CT …» al actualizar Atalaya | hay un cambio a medias: espera a que acabe y repite |
+| Un equipo no se actualiza | mira si está bloqueado: `python3 /opt/atalaya/aprobaciones.py historial <CT>` |
 
 Al pedir ayuda, **no pegues tokens, claves ni cabeceras de autorización**, ni capturas donde salgan.

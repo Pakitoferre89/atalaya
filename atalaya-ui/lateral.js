@@ -14,7 +14,8 @@ function render(D, h) {
     <section class="card grow"><header>${h.icon('alert')}<span>Qué atender</span>${todo.length ? `<em class="count">${todo.length}</em>` : ''}</header>
       ${todo.length ? `<ul class="list">${todo.slice(0, 2).map(t => `<li class="${t.v === 2 ? 'bad' : 'warn'}"><i></i><div><b>${h.esc(t.l.que)}</b><span>${h.esc(t.l.donde)}${t.l.detalle ? ' · ' + h.esc(t.l.detalle) : ''}</span></div></li>`).join('')}</ul>
         ${todo.length > 2 ? `<a class="more" href="/d/infra-inicio?dtab=Detalle">y ${todo.length - 2} más</a>` : ''}`
-      : `<div class="calm">${h.icon('check')}<b>Nada que atender</b><span>Sin avisos operativos.</span></div>`}</section>
+      : (cpu.vs || []).length ? `<div class="calm">${h.icon('check')}<b>Nada que atender</b><span>Sin avisos operativos.</span></div>`
+      : h.empty('Sin datos', 'El colector no contesta.')}</section>
     <section class="card agents"><header>${h.icon('spark')}<span>Agentes IA</span></header>
       ${events.length ? `<ul class="list">${events.map(e => { const x = h.event(e); return `<li class="${x.tone}"><i></i><div><b>${h.esc(x.title)}</b><span>${h.esc(x.text)} · ${h.ago(Date.now() / 1000 - e.hora)}</span></div></li>`; }).join('')}</ul>`
       : '<p class="muted">Sin actividad registrada.</p>'}</section>

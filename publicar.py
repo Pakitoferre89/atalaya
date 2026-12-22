@@ -9,9 +9,10 @@ import sys
 from pathlib import Path
 
 INCLUDE = ('LICENSE', 'README.md', 'GUIA.md', '.gitignore', '.gitattributes', 'instalar.sh', 'atalaya.py', 'ajustes.py', 'publicar.py',
-           'agente.py', 'propuesta.py', 'aprobaciones.py', 'sandbox.py', 'inteligencia.py', 'telegram-elite.py', 'cloudflare-ip.py',
+           'agente.py', 'propuesta.py', 'aprobaciones.py', 'politicas.py', 'historial.py', 'recuperacion.py',
+           'sandbox.py', 'inteligencia.py', 'telegram-elite.py', 'cloudflare-ip.py',
            'grafana-*.py', 'monitoring-71.py', 'inventory/analisis-central.py', 'upgrade/collector.py',
-           'inventory/config-pruebas.json', 'inventory/test_*.py', 'v7/root/**/*', 'ADRs/*.md', 'docs/*.svg', 'docs/*.png',
+           'inventory/config-pruebas.json', 'inventory/test_*.py', 'inventory/simulador.py', 'v7/root/**/*', 'ADRs/*.md', 'docs/*.svg', 'docs/*.png',
            'tarjetas.py', 'atalaya-ui/*')
 NEVER = {'v7/root/etc/machine-id'}
 OWNER = 'Pa' 'kitoferre89'          # la única mención: desde dónde se descarga

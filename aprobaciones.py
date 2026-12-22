@@ -3,6 +3,7 @@
 
 En el nodo Proxmox, junto a analisis-central.py:
     python3 /root/aprobaciones.py instalar | github | estado | revertir
+    python3 /root/aprobaciones.py historial [CT] | desbloquear CT | ocupado
 
 Puede ser el mismo bot de los avisos (es el único que escucha pulsaciones) o uno propio.
 """
@@ -21,20 +22,24 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ajustes
+import historial
+import politicas
+import recuperacion
+from historial import redact
+from politicas import WINDOW, next_window
 
 CONFIG = Path('/root/.aprobaciones.json')
 STATE = Path('/var/lib/aprobaciones/estado.json')
 UNIT = Path('/etc/systemd/system/aprobaciones.service')
 VALID = 24 * 3600          # un botón caduca
 PLANNED = 7 * 86400        # lo programado aguanta si alguna noche no se puede aplicar
-AT = (4, 30)               # hora a la que se aplica lo que pasó la prueba
-WINDOW = 150 * 60          # hasta las 07:00; después, a la noche siguiente
 REMIND = 7 * 86400         # lo ignorado se vuelve a ofrecer
 SCAN_EVERY = 6 * 3600
 KEEP = 48 * 3600           # vida del snapshot de una actualización
@@ -89,24 +94,6 @@ SUSPECTS = '/var/lib/infra/avisos/state.json'     # estado de telegram-elite, en
 DIAGNOSES_PER_DAY = 6
 FIXABLE = re.compile(r'^\s*arreglo en c[oó]digo:\s*s[ií]\s*\.?\s*$', re.I | re.M)
 RISKY = ('Saltos de versión mayor', 'Cambio de paquete')    # propuestas que se prueban antes
-
-def redact(text):
-    """Lo que sale hacia la IA: sin IP, correos, claves ni cadenas que parezcan un token."""
-    def token(match):
-        found = match.group(0)
-        return '[token]' if re.search(r'\d', found) and re.search(r'[A-Za-z]', found) else found
-
-    text = re.sub(r'eyJ[\w-]+\.[\w-]+\.[\w-]+', '[token]', text)
-    text = re.sub(r'(?i)bearer\s+\S+', 'Bearer [oculto]', text)
-    text = re.sub(r'(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|authorization|key)'
-                  r'(["\']?\s*[:=]\s*["\']?)[^\s"\',;&]+', r'\1\2[oculto]', text)
-    text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', '[correo]', text)
-    text = re.sub(r'(?<![\w:.])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![\w:])',
-                  lambda m: '[ip]' if '::' in m[0] or m[0].count(':') >= 5 else m[0], text)
-    text = re.sub(r'\b\d{1,3}(?:\.\d{1,3}){3}\b', '[ip]', text)
-    text = re.sub(r'[A-Za-z0-9_+=-]{24,}', token, text)
-    return text[:6000]
-
 
 def market(ct):
     """¿Ese CT lleva algo que solo se toca con el mercado cerrado?"""
@@ -314,29 +301,29 @@ def github(name):
 
 
 @contextlib.contextmanager
-def shared_lock():
+def shared_lock(wait=True):
     """El mismo cerrojo que el análisis y los parches de las 04:00: nunca a la vez."""
     import fcntl  # solo existe en Linux
     with open('/run/analisis-cve.lock', 'w') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
+
+
+def now_or_never():
+    """El cerrojo sin esperar: lanza BlockingIOError si alguien está trabajando."""
+    return shared_lock(wait=False)
 
 
 def automatic():
     return bool((CFG.get('sandbox') or {}).get('automatico'))
 
 
-def next_window(now):
-    """Las próximas 04:30, hora del nodo."""
-    day = dt.datetime.fromtimestamp(now)
-    at = day.replace(hour=AT[0], minute=AT[1], second=0, microsecond=0)
-    if at <= day:
-        at += dt.timedelta(days=1)
-    return at.timestamp()
-
-
 def keyboard(*buttons):
     return {'inline_keyboard': [[{'text': text, 'callback_data': data} for text, data in buttons]]}
+
+
+class Untouched(RuntimeError):
+    """Se ha parado antes de cambiar nada."""
 
 
 STALE_HOURS = 72      # una base de Trivy con más horas sin actualizarse se avisa
@@ -344,8 +331,11 @@ WAIT = dict(wait=True)       # el nodo está cargado: la prueba se aplaza
 
 
 class Service:
+    order = dict(who='boton')         # quién ha pedido lo que se está haciendo
+
     def __init__(self, central, node, post, user, state, latest=github, lock=shared_lock,
-                 sleep=time.sleep, save=lambda: None, hub=None, token='', box=None, quiet=None):
+                 sleep=time.sleep, save=lambda: None, hub=None, token='', box=None, quiet=None,
+                 trylock=None, clock=time.time):
         self.central, self.node, self.post, self.user = central, node, post, user
         self.state, self.latest, self.lock, self.sleep, self.save = state, latest, lock, sleep, save
         self.hub, self.token, self.box = hub, token, box
@@ -353,6 +343,27 @@ class Service:
         self.quiet = quiet or (lambda: ajustes.calm(CFG['carga']['maxima'], 0))
         self.said = []
         self.pushed = 0
+        self.policy, self.outbox = central.rules(node), historial.Outbox()
+        self.trylock, self.clock = trylock or (now_or_never if lock is shared_lock else lock), clock
+        self.relayed, self.swept = 0, False
+
+    def machines(self):
+        """Los CT con agente y, al final, el de Monitoring."""
+        return self.node.eligible() + self.node.monitoring()
+
+    def permit(self, ct, kind, reason='', **data):
+        return self.policy.permit(ct, kind, reason=reason, **self.facts(), **data)
+
+    def facts(self):
+        """Quién lo pide y, si estaba programado, la hora de ahora: puede haber esperado mucho."""
+        order = dict(self.order)
+        if 'base' in order:
+            order['now'] = order.pop('base') + self.clock()
+        return order
+
+    def locked(self, ct):
+        found = self.policy.blocks()
+        return politicas.ALL in found or str(ct) in found
 
     # --- Telegram ---------------------------------------------------------
 
@@ -365,13 +376,62 @@ class Service:
         sent = self.post('sendMessage', body)
         return sent.get('message_id') if isinstance(sent, dict) else None
 
-    def edit(self, message, text, markup=None):
+    def notify(self, text, markup=None):
+        """Un resultado: se guarda antes de enviarlo y, si Telegram no contesta, se repite."""
+        self.said.append(text)
+        self.outbox.put(text, **({'botones': markup} if markup else {}))
+        self.deliver()
+
+    def deliver(self, now=None):
+        """Lo que falta por contar: los avisos guardados y los equipos bloqueados."""
+        try:
+            self.outbox.flush(self.send_saved)
+            for ct, lock in self.policy.stored().items():
+                if not lock.get('avisado'):
+                    self.lock_card(ct, lock)
+                    self.policy.told(ct)
+        except OSError as exc:
+            print(f'Avisos pendientes: {type(exc).__name__}', file=sys.stderr, flush=True)
+
+    def send_saved(self, item):
+        body = dict(chat_id=self.user, text=item['texto'], parse_mode='HTML')
+        if item.get('botones'):
+            body['reply_markup'] = item['botones']
+        method = 'sendMessage'
+        if item.get('mensaje'):
+            method, body['message_id'] = 'editMessageText', item['mensaje']
+        else:
+            body['disable_web_page_preview'] = True
+        try:
+            self.post(method, body)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
+            if method == 'sendMessage':         # no le gusta el formato: sale en texto liso
+                body.pop('parse_mode')
+                self.post(method, dict(body, text=html.unescape(re.sub(r'<[^>]+>', '', item['texto']))))
+
+    def lock_card(self, ct, lock):
+        name = recuperacion.machine_name(self.node, ct) if str(ct).isdigit() else ''
+        title = f'{html.escape(name)} (CT {ct})' if name else f'CT {ct}'
+        kept = f"\nSnapshot guardado: {lock['snapshot']}." if lock.get('snapshot') else ''
+        if ct == politicas.ALL:
+            title = 'Todos los equipos'
+        self.say(f"🔴 <b>{title}: bloqueado hasta que lo revises</b>\n"
+                 f"{html.escape(str(lock.get('motivo', '')))}{kept}\n\nAtalaya no le aplicará nada, ni sola ni "
+                 'con botón. Cuando esté bien, pulsa el botón.',
+                 keyboard(('Ya lo he revisado', f"r:{ct}.{lock.get('desde', 0)}")))
+
+    def edit(self, message, text, markup=None, sure=False):
         body = dict(chat_id=self.user, message_id=message, text=text, parse_mode='HTML')
         if markup:
             body['reply_markup'] = markup
         # La tarjeta es solo informativa: si Telegram la rechaza, la orden sigue.
-        with contextlib.suppress(OSError):
+        try:
             self.post('editMessageText', body)
+        except OSError as exc:
+            if sure and getattr(exc, 'code', None) != 400:
+                self.outbox.put(text, mensaje=message)
 
     def offer(self, kind, target, text, now, button='Actualizar', link='', **extra):
         ident = secrets.token_urlsafe(9)
@@ -392,7 +452,10 @@ class Service:
         for ident in [i for i, o in offers.items() if (o['kind'], o['target']) == (kind, target)]:
             del offers[ident]
         passed = bool(trial) and trial['tested'] and trial['ok']
-        if not (automatic() and passed) or self.state.get('vetoed', {}).get(key) == pin:
+        no = self.policy.decide(self.offer_ct(dict(kind=kind, target=target)), kind, 'programada',
+                                now=now, trial=passed)
+        if not automatic() or not passed or no and no.code == 'excluido' \
+                or self.state.get('vetoed', {}).get(key) == pin:
             return self.offer(kind, target, card + self.tested(trial), now, button)
         at = next_window(now)
         when = dt.datetime.fromtimestamp(at).strftime('%d/%m a las %H:%M')
@@ -400,11 +463,12 @@ class Service:
                 + f'\n\n⏰ <b>Se aplicará sola el {when}.</b> No tienes que hacer nada; pulsa '
                   '«No aplicar» para frenarla.')
         ident = secrets.token_urlsafe(9)
-        offers[ident] = offer = dict(kind=kind, target=target, text=text, made=now, confirm=False,
-                                     at=at, pin=pin)
-        self.save()
-        offer['message'] = self.say(text, keyboard(('Aplicar ahora', 'a:' + ident),
-                                                   ('No aplicar', 'x:' + ident)))
+        # Se programa después de entregar el aviso: si no llega, nadie podría frenarla.
+        message = self.say(text, keyboard(('Aplicar ahora', 'a:' + ident), ('No aplicar', 'x:' + ident)))
+        if not message:
+            raise OSError('Telegram no ha confirmado el aviso')
+        offers[ident] = dict(kind=kind, target=target, text=text, made=now, confirm=False, at=at,
+                             pin=pin, message=message)
         self.save()
 
     def offer_ct(self, offer):
@@ -426,13 +490,13 @@ class Service:
             return None
         return False
 
-    def by_hand(self, ct):
-        """Un equipo que alguna actualización dejó para revisar no recibe más solo."""
-        try:
-            status = (self.node.patch_status(ct) or {}).get('estado', '')
-        except (RuntimeError, ValueError, OSError):
-            status = ''
-        return ct in self.state.get('revisar', []) or status.startswith('REVISAR')
+    LASTING = ('bloqueado', 'excluido', 'prueba')       # esperar unas horas no lo arregla
+
+    def drain(self, now):
+        """Atiende las pulsaciones que estuvieran esperando y dice si había alguna.
+
+        Falla si no hay conexión con Telegram."""
+        return bool(self.poll(now, wait=0))
 
     def run_due(self, now):
         """Aplica una de las programadas a las que les ha llegado la hora (una por vuelta,
@@ -449,51 +513,103 @@ class Service:
                 continue
             title = html.escape(short(str(offer['target']).split('|')[0]))
             if now - offer['at'] > WINDOW:
-                self.postpone(offer, title, now, 'El bot no estaba disponible a su hora.')
-            elif self.by_hand(self.offer_ct(offer)):
+                self.postpone(offer, title, now, offer.pop('waits', 'El bot no estaba disponible a su hora.'))
+                continue
+            if not offer.get('message'):        # de antes de exigir el aviso entregado
+                self.forget(ident, offer)
+                continue
+            offer['waits'] = 'No había conexión con Telegram.'
+            if self.drain(now):                 # quizá habías pulsado «No aplicar»: se empieza de nuevo
+                return
+            no = self.policy.decide(self.offer_ct(offer), offer['kind'], 'programada', now=now,
+                                    at=offer['at'])
+            if no and no.code in self.LASTING:
                 del offer['at']
-                self.say(f'🟠 <b>{title}: no se aplica sola</b>\nSu equipo quedó para revisar a mano.')
+                self.save()
+                why = 'Su equipo quedó para revisar a mano.' if no.code == 'bloqueado' else no.text
+                self.notify(f'🟠 <b>{title}: no se aplica sola</b>\n{html.escape(why)}')
+                continue
+            if no:                              # se vuelve a mirar en la próxima vuelta
+                offer['waits'] = no.text
+                self.save()
+                continue
+            changed = self.changed(offer)
+            if changed is None:
+                offer['waits'] = 'No he podido comprobar que sea la que probé.'
+                self.save()
+            elif changed:
+                self.forget(ident, offer)
+                self.notify(f'🔵 <b>{title}: ha salido otra versión</b>\nNo aplico la que probé; '
+                            'la pruebo de nuevo antes.')
             else:
-                changed = self.changed(offer)
-                if changed is None:
-                    self.postpone(offer, title, now, 'No he podido comprobar que sea la que probé.')
-                elif changed:
-                    del offers[ident]
-                    name = 'app-' if offer['kind'] == 'app' else 'imagen-'
-                    self.state.get('seen', {}).pop(name + offer['target'], None)
-                    self.state['scanned'] = 0
-                    self.say(f'🔵 <b>{title}: ha salido otra versión</b>\nNo aplico la que probé; '
-                             'la pruebo de nuevo antes.')
-                else:
-                    del offers[ident]       # de un solo uso, antes de ejecutar
-                    self.save()
-                    self.run_offer(offer, offer.get('message'), now)
-                    return
-            self.save()
+                offer.pop('waits', None)
+                del offers[ident]               # de un solo uso, antes de ejecutar
+                self.save()
+                self.run_offer(offer, offer['message'], now, ident)
+                return
+
+    SEEN = dict(app='app-', imagen='imagen-', reconstruir='reconstruir-', parches='parches-',
+                desplegar='codigo-')
+
+    def forget(self, ident, offer):
+        """Como si no se hubiera ofrecido: se vuelve a probar y a avisar."""
+        self.state.get('offers', {}).pop(ident, None)
+        self.state.get('seen', {}).pop(self.SEEN.get(offer['kind'], '') + str(offer['target']), None)
+        self.state['scanned'] = 0
+        self.save()
 
     def postpone(self, offer, title, now, why):
         offer['at'] = next_window(now)
+        self.save()
         when = dt.datetime.fromtimestamp(offer['at']).strftime('%d/%m a las %H:%M')
-        self.say(f'🟡 <b>{title}: no se ha aplicado esta noche</b>\n{why} Lo intento el {when}.')
+        self.notify(f'🟡 <b>{title}: no se ha aplicado esta noche</b>\n{html.escape(why)} '
+                    f'Lo intento el {when}.')
 
-    def run_offer(self, offer, where, now):
-        ct = self.offer_ct(offer)
+    def run_offer(self, offer, where, now, scheduled=None):
+        """Con «scheduled» (su identificador) nadie ha pulsado: le había llegado la hora."""
         self.state.get('vetoed', {}).pop(f"{offer['kind']}:{offer['target']}", None)
+        self.state['running'] = dict(message=where, offer=offer)       # si se corta, se sabrá
+        self.save()
         if where:
             self.edit(where, offer['text'] + '\n\n⏳ En marcha…')
         self.said = []
-        self.execute(offer, now)
-        # El primer mensaje es el resultado; la tarjeta deja de decir «En marcha».
-        good = bool(self.said) and self.said[0].startswith('🟢')
-        marked = [c for c in self.state.get('revisar', []) if c != ct]
-        if any('REVISAR A MANO' in text for text in self.said):
-            marked.append(ct)
-        if good or ct in marked:
-            self.state['revisar'] = marked
-            self.save()
-        if where:
+        self.order = dict(who='programada', at=offer['at'], base=now - self.clock()) if scheduled \
+            else dict(who='boton')
+        try:
+            self.execute(offer, now)
+        except politicas.Refused as no:         # ha dejado de poderse mientras esperaba su turno
+            self.state.setdefault('offers', {})[scheduled] = dict(offer, waits=no.text)
+            self.said = []
+        finally:
+            self.order = dict(who='boton')
+        self.state.pop('running', None)
+        self.save()
+        if where and scheduled in self.state.get('offers', {}):
+            self.edit(where, offer['text'], keyboard(('Aplicar ahora', 'a:' + scheduled),
+                                                     ('No aplicar', 'x:' + scheduled)), sure=True)
+        elif where:     # el primer mensaje es el resultado; la tarjeta deja de decir «En marcha»
+            good = bool(self.said) and self.said[0].startswith('🟢')
             end = '✅ Terminado.' if good else '⚠️ Terminado con problemas: mira el resultado.'
-            self.edit(where, offer['text'] + '\n\n' + end)
+            self.edit(where, offer['text'] + '\n\n' + end, sure=True)
+
+    def recover(self, now):
+        """Lo que un corte dejó a medias, si nadie está trabajando ahora mismo en el nodo."""
+        card = self.state.pop('running', None)
+        if card:
+            offer = card['offer']
+            if 'pin' in offer:          # la misma no se repite sola: se ofrece con botón
+                self.state.setdefault('vetoed', {})[f"{offer['kind']}:{offer['target']}"] = offer['pin']
+            self.forget('', offer)
+            if card.get('message'):
+                self.edit(card['message'], offer['text'] + '\n\n⚠️ Se cortó a medias: mira el aviso.',
+                          sure=True)
+        if self.swept and not self.policy.journal.open():
+            return
+        with contextlib.suppress(BlockingIOError), self.trylock():
+            recuperacion.recover(self.node, self.policy, self.sleep, now)
+            if self.box and not self.swept:
+                self.box.sweep()        # un clon que quedó de un corte no se queda para siempre
+            self.swept = True
 
     def due(self, key, value, now):
         """Cada cosa se avisa una vez; vuelve si cambia o pasa una semana.
@@ -547,13 +663,15 @@ class Service:
         for ident in [i for i, o in offers.items()
                       if now - o['made'] > (PLANNED if 'at' in o else VALID)]:
             del offers[ident]
-        cts = dict(self.node.eligible())
+        self.new_storage(now)
+        cts = {ct: name for ct, name in self.machines() if not self.locked(ct)}
         for ct, machine in cts.items():
             try:
                 with self.lock():
                     details = self.pending(ct)
                     packages = [name for name, _, _ in details]
-                    self.expire(ct, now)
+                    with politicas.grant(ct):
+                        self.expire(ct, now)
             except errors as exc:
                 print(f'CT {ct}: {exc}', file=sys.stderr, flush=True)
                 continue
@@ -597,11 +715,38 @@ class Service:
         self.state['scanned'] = now
         self.save()
 
+    def new_storage(self, now):
+        """Un almacén lleno puede dañar todos los CT a la vez: se avisa con tiempo."""
+        try:
+            rows = self.policy.usage('--content', 'rootdir', strict=False)
+            root = self.node.host('df', '-P', '/').splitlines()[-1].split()[4]
+            rows.append(('/', 'disco del nodo', float(root.rstrip('%'))))
+        except politicas.ERRORS as exc:
+            if self.due('almacen-ilegible', 'si', now):
+                self.say('🟠 <b>No puedo leer el almacenamiento del nodo</b>\nMientras siga así no se '
+                         f'cambia nada por si estuviera lleno.\n{html.escape(str(exc)[-150:])}')
+                self.mark('almacen-ilegible', 'si', now)
+            return
+        self.due('almacen-ilegible', None, now)
+        for name in dict.fromkeys(row[0] for row in rows):
+            _, what, used = max((row for row in rows if row[0] == name), key=lambda row: row[2])
+            level = 'lleno' if used >= politicas.STOP else 'poco' if used >= politicas.WARN else None
+            if not self.due('almacen-' + name, level, now):
+                continue
+            effect = ('No se hacen snapshots, pruebas ni cambios hasta que baje.' if level == 'lleno' else
+                      f'Al {politicas.STOP} % dejo de hacer snapshots, pruebas y cambios.')
+            self.say(f"{'🔴' if level == 'lleno' else '🟠'} <b>Almacén {html.escape(name)} al {used:.0f} %</b>\n"
+                     f'Se está llenando ({what}). {effect}\nLibera sitio: snapshots viejos, imágenes de '
+                     'Docker sin usar o CT que ya no necesites.')
+            self.mark('almacen-' + name, level, now)
+
     def expire(self, ct, now):
         limit = dt.datetime.fromtimestamp(now - KEEP).strftime('%Y%m%d%H%M')
         for name, made in re.findall(r'(antes_app_(\d{12}))', self.node.pct('listsnapshot', str(ct))):
             if made < limit and name not in self.state.get('keep', []):
                 self.node.pct('delsnapshot', str(ct), name)
+        for name in re.findall(r'\bsandbox_\d{9,}\b', self.node.pct('listsnapshot', str(ct))):
+            self.node.pct('delsnapshot', str(ct), name)     # con el cerrojo cogido no hay prueba en marcha
 
     # --- Resumen de cierre ---------------------------------------------------
 
@@ -703,7 +848,15 @@ class Service:
         if not self.quiet():
             return WAIT
         with self.lock():
-            return self.box.probe(ct, plan)
+            try:
+                with self.policy.permit(ct, 'prueba', 'prueba', 'antes de tocar el de verdad') as op:
+                    trial = self.box.probe(ct, plan, op.step)
+                    self.swept = not trial.get('left')      # lo que no se pudo borrar, se reintenta
+                    op.finish('sin probar' if not trial['tested'] else 'probado' if trial['ok']
+                              else 'no la supera', '; '.join(trial['notes']))
+                    return trial
+            except politicas.Refused:       # bloqueado o sin sitio: ya se ha avisado de eso
+                return WAIT
 
     @staticmethod
     def failed(trial):
@@ -1107,6 +1260,8 @@ class Service:
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
         self.state.pop('images', None)      # antes se avisaba una sola vez
         for name, spec in DEPLOY.items():
+            if self.locked(spec['ct']):
+                continue
             try:
                 running = self.git(spec, "docker inspect --format '{{.Config.Image}}' "
                                          '$(docker compose ps -q)').split()
@@ -1148,7 +1303,7 @@ class Service:
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
         cts = dict(self.node.eligible())
         for name, spec in DEPLOY.items():
-            if spec['ct'] not in cts:
+            if spec['ct'] not in cts or self.locked(spec['ct']):
                 continue
             try:
                 count = self.stale(spec, now)
@@ -1240,6 +1395,8 @@ class Service:
         self.note('codigo:' + name, len(changes), now,
                   dict(tipo='codigo', repo=name, sin_desplegar=len(changes),
                        url=f"https://github.com/{spec['repo']}/commits"))   # fija: una serie
+        if self.locked(spec['ct']):
+            return
         if waiting:
             pull = waiting[0]
             sha = pull['head']['sha']
@@ -1331,67 +1488,117 @@ class Service:
                 pass
         return [f'{target} no responde']
 
-    def deploy(self, offer, now):
-        name = offer['target']
-        spec, errors = DEPLOY[name], (RuntimeError, OSError, subprocess.TimeoutExpired)
-        ct, service, pins = spec['ct'], spec['service'], []
-        rebuild = offer.get('kind') == 'reconstruir'
+    # --- Cambiar un CT --------------------------------------------------------
 
-        def result(dot, text, state):
-            self.say(f'{dot} <b>{name}</b>\n{html.escape(text)}')
-            self.record(name, dot == '🟢', text, now)
-            if state == 'desplegado':
-                self.review_again(now)
-            url = f"https://github.com/{spec['repo']}/pull/{offer['pull']}" \
-                if offer.get('pull') else ''
-            try:
-                if not rebuild:     # reconstruir no es una propuesta del agente
-                    self.push([dict(tipo='propuesta', repo=name, estado=state, url=url,
-                                    motivo='' if state == 'desplegado' else text, hora=int(now))],
-                              int(now) * 10 ** 9 + 2000)
-            except errors as exc:       # el aviso ya salió; el panel es secundario
-                print(f'panel: {exc}', file=sys.stderr, flush=True)
-            if state == 'desplegado':   # las tablas del panel, sin esperar a la ronda
-                try:
-                    self.project(name, spec, now)
-                except errors + (ValueError, KeyError) as exc:
-                    print(f'panel: {exc}', file=sys.stderr, flush=True)
+    def change(self, ct, kind, reason, work):
+        """Lo común a todo cambio: cerrojo, permiso y cierre.
 
-        with self.lock(), self.boost(ct, name):
-            if self.node.free_mb(ct) < spec['space']:
-                return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
-                                    f'CT {ct}. No se ha tocado.', 'fallo')
-            if self.git(spec, 'git status --porcelain --untracked-files=no').strip():
-                return result('🟠', f"Hay cambios hechos a mano en {spec['folder']}. No se ha "
-                                    'tocado.', 'fallo')
+        «work» hace el cambio y devuelve (color, texto, datos para el historial). Con 🔴 el CT
+        queda bloqueado, y su tarjeta la manda deliver()."""
+        with self.lock(), self.permit(ct, kind, reason) as op:
             try:
-                copies = self.central.backup(self.node, spec['ct'])
-                tables = self.tables(spec) if copies else {}
-            except errors as exc:
-                return result('🟠', 'No se ha podido copiar la base de datos; no se ha tocado. '
-                                    f'{str(exc)[-200:]}', 'fallo')
-            saved = self.copy_line(copies, now)
-            if offer.get('pull'):
-                path = f"/repos/{spec['repo']}/pulls/{offer['pull']}"
-                pull = self.hub('GET', path)
-                if not pull.get('merged'):
-                    if pull['state'] != 'open' or pull['head']['sha'] != offer['sha']:
-                        return result('🟠', 'La propuesta ha cambiado desde el aviso. No se ha '
-                                            'integrado nada.', 'fallo')
-                    self.hub('PUT', path + '/merge', {'sha': offer['sha']})
-                pins = pinned(pull.get('body') or '')
-            have, published = self.heads(spec)
-            if have == published and not rebuild:
-                return result('🟢', 'Ya estaba desplegado. No se ha tocado.', 'desplegado')
-            before = self.node.health(ct)
-            # Solo se exige lo que ya respondía antes de tocar nada.
-            web = bool(spec.get('url')) and not self.pages(spec)
-            snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
+                dot, text, data = work(op)
+            except Untouched as exc:
+                dot, text, data = '🟠', f'{exc} No se ha tocado.', {}
+            if dot == '🔴':
+                self.policy.review(op, text, **data)
+            else:
+                op.finish('sin cambios' if not op.changed else 'hecho' if dot == '🟢' else 'deshecho',
+                          text, **data)
+        return dot, text
+
+    def tell(self, dot, head, text, name, now):
+        """Cuenta el resultado de un cambio y lo apunta para el resumen de cierre."""
+        self.record(name, dot == '🟢', text, now)
+        if dot == '🔴':
+            self.said.append('🔴')      # la tarjeta del bloqueo ya lo explica
+            self.deliver()
+        else:
+            self.notify(f'{dot} <b>{head}</b>\n{html.escape(text)}')
+
+    def copied(self, spec, projects=True):
+        """Copia de las bases y cuántas tablas tienen; sin copia no se sigue."""
+        if self.node.free_mb(spec['ct']) < spec['space']:
+            raise Untouched(f"Sin espacio: hacen falta {spec['space']} MB libres en el CT {spec['ct']}.")
+        try:
+            copies = self.central.backup(self.node, spec['ct'])
+            return copies, self.tables(spec) if copies and projects else {}
+        except politicas.ERRORS as exc:
+            raise Untouched(f'No se ha podido copiar la base de datos ({str(exc)[-200:]}).') from exc
+
+    def secured(self, op, ct, now, copies):
+        """Apunta cómo está el CT y le hace un snapshot. A partir de aquí ya se puede cambiar."""
+        before = self.node.health(ct)
+        snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
+        op.step('snapshot', snapshot=snapshot, copias=[Path(copy).name for copy in copies])
+        try:
             self.node.snapshot(ct, snapshot)
-            build = f'docker compose build {service}'
-            every = ' '.join([service] + pins)      # el servicio y las imágenes fijadas que cambian
-            up = f'docker compose up -d {every}'
-            images = self.images(dict(spec, service=every))
+        except politicas.ERRORS as exc:
+            self.central.tidy(self.node.remove, ct, snapshot)       # por si quedó a medio hacer
+            raise Untouched(f'No se ha podido hacer el snapshot ({str(exc)[-200:]}).') from exc
+        op.step('cambio', antes=recuperacion.packed(before))
+        return before, snapshot
+
+    def settled(self, ct, before, extra=None):
+        return recuperacion.settled(self.node, ct, before, self.sleep, extra)
+
+    def kept(self, snapshot, **data):
+        """Tras volver atrás, el snapshot se guarda: la base de datos no ha retrocedido."""
+        self.state.setdefault('keep', []).append(snapshot)
+        return dict(snapshot=snapshot, **data)
+
+    def deploy(self, offer, now):
+        name, rebuild = offer['target'], offer.get('kind') == 'reconstruir'
+        spec = DEPLOY[name]
+        reason = ('reconstruir la imagen con sus arreglos' if rebuild else
+                  f"propuesta {offer['pull']}" if offer.get('pull') else 'código nuevo')
+        dot, text = self.change(spec['ct'], offer.get('kind') or 'desplegar', f'{name}: {reason}',
+                                lambda op: self.deploying(op, spec, offer, rebuild, now))
+        self.tell(dot, name, text, name, now)
+        good = dot == '🟢'
+        if good:
+            self.review_again(now)
+        url = f"https://github.com/{spec['repo']}/pull/{offer['pull']}" if offer.get('pull') else ''
+        try:                    # el aviso ya salió; el panel es secundario
+            if not rebuild:     # reconstruir no es una propuesta del agente
+                self.push([dict(tipo='propuesta', repo=name, estado='desplegado' if good else 'fallo',
+                                url=url, motivo='' if good else text, hora=int(now))],
+                          int(now) * 10 ** 9 + 2000)
+            if good:            # las tablas del panel, sin esperar a la ronda
+                self.project(name, spec, now)
+        except politicas.ERRORS as exc:
+            print(f'panel: {exc}', file=sys.stderr, flush=True)
+
+    def deploying(self, op, spec, offer, rebuild, now):
+        errors = (RuntimeError, OSError, subprocess.TimeoutExpired)
+        ct, name, service, pins = spec['ct'], offer['target'], spec['service'], []
+        if self.git(spec, 'git status --porcelain --untracked-files=no').strip():
+            raise Untouched(f"Hay cambios hechos a mano en {spec['folder']}.")
+        copies, tables = self.copied(spec)
+        saved = self.copy_line(copies, now)
+        if offer.get('pull'):
+            path = f"/repos/{spec['repo']}/pulls/{offer['pull']}"
+            pull = self.hub('GET', path)
+            if not pull.get('merged'):
+                if pull['state'] != 'open' or pull['head']['sha'] != offer['sha']:
+                    raise Untouched('La propuesta ha cambiado desde el aviso.')
+                self.hub('PUT', path + '/merge', {'sha': offer['sha']})
+            pins = pinned(pull.get('body') or '')
+        have, published = self.heads(spec)
+        if have == published and not rebuild:
+            return '🟢', 'Ya estaba desplegado. No se ha tocado.', {}
+        # Solo se exige lo que ya respondía antes de tocar nada.
+        web = bool(spec.get('url')) and not self.pages(spec)
+        before, snapshot = self.secured(op, ct, now, copies)
+        every = ' '.join([service] + pins)      # el servicio y las imágenes fijadas que cambian
+        whole, up = dict(spec, service=every), f'docker compose up -d {every}'
+
+        def working():
+            return self.started(whole) or self.lost(spec, tables) or (self.pages(spec, 3) if web else []) \
+                or self.settled(ct, before)
+
+        with self.boost(ct, name, op):
+            images = self.images(whole)
             try:
                 if rebuild:     # el mismo código, sin caché: también se repite el «upgrade»
                     self.git(spec, self.rebuild_command(spec, now), timeout=3600)
@@ -1405,40 +1612,35 @@ class Service:
                     self.git(spec, 'docker compose pull ' + ' '.join(pins), timeout=3600)
             except errors as exc:
                 self.git(spec, f'git reset --hard {have}')
-                return result('🟠', f'No compila; {name} sigue como estaba. '
-                                    f'{str(exc)[-200:]}', 'fallo')
+                return '🟠', f'No compila; {name} sigue como estaba. {str(exc)[-200:]}', {}
             try:
                 self.git(spec, up, timeout=900)
-                reasons = self.started(dict(spec, service=every)) \
-                    or self.lost(spec, tables) \
-                    or (self.pages(spec, 3) if web else []) \
-                    or self.central.worse(before, self.node.health(ct))
+                reasons = working()
             except errors as exc:
                 reasons = [str(exc)[-200:]]
             if not reasons:
                 unchecked = ' La dirección de comprobación ya no respondía antes: no se ha ' \
                             'comprobado la web.' if spec.get('url') and not web else ''
-                return result('🟢', f'Desplegado y en marcha.{unchecked}{saved}{self.undo_line(now)}',
-                              'desplegado')
+                return '🟢', f'Desplegado y en marcha.{unchecked}{saved}{self.undo_line(now)}', {}
             # Se vuelve al código anterior; restaurar el CT perdería lo guardado desde entonces.
-            self.state.setdefault('keep', []).append(snapshot)
+            op.step('vuelta atrás')
             try:
                 self.git(spec, f'git reset --hard {have}')
                 if images:      # las de antes, tal cual: reconstruir usaría la base nueva
                     for image, tag in images:
                         self.git(spec, f'docker tag {image} {tag}')
                 else:
-                    self.git(spec, build, timeout=3600)
+                    self.git(spec, f'docker compose build {service}', timeout=3600)
                 self.git(spec, up, timeout=900)
-                missing = self.started(dict(spec, service=every)) \
-                    or (self.pages(spec, 3) if web else [])
+                missing = working()
             except errors as exc:
                 missing = [str(exc)[-200:]]
             if missing:
-                return result('🔴', f"REVISAR A MANO: {'; '.join(missing)}. Snapshot guardado: "
-                                    f'{snapshot}.{saved}', 'fallo')
-            return result('🟠', f"Ha vuelto la versión anterior: {'; '.join(reasons)}. Snapshot "
-                                f'guardado: {snapshot}.{saved}', 'fallo')
+                return '🔴', f"REVISAR A MANO: {'; '.join(missing)}.{saved}", \
+                    self.kept(snapshot, recuperacion='no ha funcionado')
+            return '🟠', f"Ha vuelto la versión anterior: {'; '.join(reasons)}. Snapshot " \
+                         f'guardado: {snapshot}.{saved}', \
+                self.kept(snapshot, recuperacion='versión anterior, comprobada')
 
     def forward(self, ct, now, name, key):
         """Envía un fichero de sucesos si es nuevo. Devuelve lo enviado."""
@@ -1457,8 +1659,8 @@ class Service:
 
     # --- Pulsaciones --------------------------------------------------------
 
-    def poll(self, now):
-        updates = self.post('getUpdates', {'offset': self.state.get('offset', 0), 'timeout': 50,
+    def poll(self, now, wait=50):
+        updates = self.post('getUpdates', {'offset': self.state.get('offset', 0), 'timeout': wait,
                                            'allowed_updates': ['callback_query']})
         for update in updates:
             # Se guarda antes de actuar: un reinicio no repite la orden.
@@ -1466,6 +1668,7 @@ class Service:
             self.save()
             if 'callback_query' in update:
                 self.pressed(update['callback_query'], now)
+        return len(updates)
 
     def pressed(self, query, now):
         message = query.get('message', {})
@@ -1479,6 +1682,11 @@ class Service:
         action, _, ident = query.get('data', '').partition(':')
         offer = self.state.get('offers', {}).get(ident)
         where = message.get('message_id')
+        if action == 'n':               # «Todavía no»: vuelve la tarjeta del bloqueo
+            return self.edit(where, '🔴 <b>Sigue bloqueado</b>\nCuando lo hayas revisado, pulsa el botón.',
+                             keyboard(('Ya lo he revisado', 'r:' + ident)))
+        if action in ('r', 'R'):
+            return self.reviewed(ident, where, sure=action == 'R')
         if not offer or now - offer['made'] > (PLANNED if 'at' in offer else VALID):
             self.edit(where, 'Este botón ya no vale. Si sigue pendiente, se volverá a avisar.')
             return
@@ -1498,6 +1706,29 @@ class Service:
             del self.state['offers'][ident]     # de un solo uso, antes de ejecutar
             self.save()
             self.run_offer(offer, where, now)
+
+    def reviewed(self, ident, where, sure):
+        """«Ya lo he revisado»: el equipo vuelve a recibir cambios."""
+        ct, _, since = ident.partition('.')
+        lock = self.policy.blocks().get(ct)
+        if not lock or str(lock.get('desde', 0)) != since:
+            return self.edit(where, 'Este botón ya no vale: ese bloqueo ya no está.')
+        reason = html.escape(str(lock.get('motivo', '')))
+        if not sure:
+            return self.edit(where, f'⚠️ <b>¿Seguro que está bien?</b>\n{reason}\n\nAl confirmar, vuelve a '
+                                    'recibir parches y versiones, también de noche.',
+                             keyboard(('Confirmar', 'R:' + ident), ('Todavía no', 'n:' + ident)))
+        self.unlock(ct)
+        self.edit(where, f'✅ <b>Revisado</b>\n{reason}\n\nAtalaya vuelve a ocuparse de este equipo.')
+
+    def unlock(self, ct, who='boton'):
+        lock = self.policy.unblock(ct, who)
+        keep = self.state.get('keep', [])
+        if lock and lock.get('snapshot') in keep:       # ya caduca como los demás
+            keep.remove(lock['snapshot'])
+        self.state['scanned'] = 0
+        self.save()
+        return lock
 
     def warning(self, offer):
         if offer['kind'] == 'desplegar':
@@ -1531,7 +1762,7 @@ class Service:
 
     def execute(self, offer, now):
         try:
-            cts = dict(self.node.eligible())
+            cts = dict(self.machines())
             if offer['kind'] in ('desplegar', 'reconstruir') and offer['target'] in DEPLOY \
                     and DEPLOY[offer['target']]['ct'] in cts:
                 self.deploy(offer, now)
@@ -1547,13 +1778,17 @@ class Service:
                 self.refresh(offer['target'].partition('|')[0], now,
                              offer['target'].partition('|')[2])
             else:
-                self.say('No se ha hecho nada: ese equipo no está disponible.')
-        except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
-            self.say('🔴 <b>Ha fallado</b>\n' + html.escape(str(exc)[-300:])
-                     + '\nRevisa el equipo.')
+                self.notify('No se ha hecho nada: ese equipo no está disponible.')
+        except politicas.Refused as no:
+            if self.order['who'] == 'programada':
+                raise                   # se intentará más tarde
+            self.notify(f'🟠 <b>No se ha tocado</b>\n{html.escape(no.text)}')
+        except politicas.ERRORS as exc:
+            self.notify('🔴 <b>Ha fallado</b>\n' + html.escape(str(exc)[-300:])
+                        + '\nRevisa el equipo.')
 
     def remedy(self, project, diagnosis):
-        self.say(*self.remedy_result(project, diagnosis))
+        self.notify(*self.remedy_result(project, diagnosis))
 
     def remedy_result(self, project, diagnosis):
         """El agente prepara el arreglo y abre un PR: no se integra ni se despliega nada."""
@@ -1583,18 +1818,21 @@ class Service:
 
     def patch(self, ct, machine):
         with self.lock():
-            done = self.central.patch(self.node, ct)
-            state = (self.node.patch_status(ct) or {}).get('estado', '')
-            if not done:
-                state = 'No había nada que instalar, o esos mismos parches ya fallaron antes.'
-            dot = '🟢' if state.startswith('Actualizado') else '🔴'
-            listed = '\n'.join((self.node.patch_status(ct) or {}).get('detalle', [])[:12]) \
-                if dot == '🟢' else ''
-            self.say(f'{dot} <b>Parches · {html.escape(machine)}</b>\n{html.escape(state)}'
-                     + (f'\n<blockquote>{html.escape(listed)}</blockquote>' if listed else ''))
+            done = self.central.patch(self.node, ct, policy=self.policy, **self.facts())
+            status = self.node.patch_status(ct) or {}
+            state = status.get('estado', '') if done else \
+                'No había nada que instalar, o esos mismos parches ya fallaron antes.'
+            dot = '🟢' if state.startswith('Actualizado') else '🔴' if state.startswith('REVISAR') else '🟠'
+            listed = '\n'.join(status.get('detalle', [])[:12]) if dot == '🟢' else ''
             self.record(f'Parches · {machine}', dot == '🟢', state, time.time())
-            if done:     # después de avisar: si el análisis falla, el resultado ya llegó
-                self.central.analyze(self.node, ct)
+            if dot == '🔴':
+                self.said.append(dot)
+                self.deliver()
+            else:
+                self.notify(f'{dot} <b>Parches · {html.escape(machine)}</b>\n{html.escape(state)}'
+                            + (f'\n<blockquote>{html.escape(listed)}</blockquote>' if listed else ''))
+            if done and ct != self.central.MONITOR:     # Monitoring no lleva agente que lo cuente
+                self.central.analyze(self.node, ct)     # después de avisar, por si falla
 
     def active(self, spec):
         stopped = []
@@ -1606,28 +1844,24 @@ class Service:
 
     def refresh(self, name, now, image=''):
         """Baja la imagen nueva de un servicio de terceros. Si no arranca, vuelve la anterior."""
-        spec, errors = DEPLOY[name], (RuntimeError, OSError, subprocess.TimeoutExpired)
-        ct = spec['ct']
+        spec = DEPLOY[name]
+        dot, text = self.change(spec['ct'], 'imagen', f'{name}: imagen nueva {image}'.strip(),
+                                lambda op: self.refreshing(op, spec, name, now, image))
+        done = ' actualizada' if dot == '🟢' else ''
+        self.tell(dot, f'{html.escape(short(name))}: imagen{done}', text, f'{name} · imagen', now)
 
-        def result(dot, text):
-            done = ' actualizada' if dot == '🟢' else ''
-            self.say(f'{dot} <b>{html.escape(short(name))}: imagen{done}</b>\n{html.escape(text)}')
-            self.record(f'{name} · imagen', dot == '🟢', text, now)
+    def refreshing(self, op, spec, name, now, image):
+        errors, ct = (RuntimeError, OSError, subprocess.TimeoutExpired), spec['ct']
+        copies, tables = self.copied(spec)
+        saved = self.copy_line(copies, now)
+        web = bool(spec.get('url')) and not self.pages(spec)
+        before, snapshot = self.secured(op, ct, now, copies)
 
-        with self.lock(), self.boost(ct, name):
-            if self.node.free_mb(ct) < spec['space']:
-                return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
-                                    f'CT {ct}. No se ha tocado.')
-            try:
-                copies = self.central.backup(self.node, spec['ct'])
-                tables = self.tables(spec) if copies else {}
-            except errors as exc:
-                return result('🟠', 'No se ha podido copiar la base de datos; no se ha tocado. '
-                                    f'{str(exc)[-200:]}')
-            saved = self.copy_line(copies, now)
-            before = self.node.health(ct)
-            snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
-            self.node.snapshot(ct, snapshot)
+        def working():
+            return self.started(spec) or self.lost(spec, tables) or (self.pages(spec, 3) if web else []) \
+                or self.settled(ct, before)
+
+        with self.boost(ct, name, op):
             command = ("docker inspect --format '{{.Image}} {{.Config.Image}}' "
                        '$(docker compose ps -q)')
             old = sorted({tuple(line.split()) for line in self.git(spec, command).split('\n')
@@ -1635,26 +1869,26 @@ class Service:
             try:
                 self.git(spec, 'docker compose pull', timeout=3600)
                 self.git(spec, 'docker compose up -d', timeout=900)
-                reasons = self.started(spec) or self.lost(spec, tables) \
-                    or self.central.worse(before, self.node.health(ct))
+                reasons = working()
             except errors as exc:
                 reasons = [str(exc)[-200:]]
             if not reasons:
                 what = f'{image}, en marcha y comprobada.' if image else 'En marcha y comprobada.'
-                return result('🟢', f'{what}{saved}{self.undo_line(now)}')
-            self.state.setdefault('keep', []).append(snapshot)
+                return '🟢', f'{what}{saved}{self.undo_line(now)}', {}
+            op.step('vuelta atrás')
             try:                # las de antes, tal cual; la base de datos no retrocede
-                for image, tag in old:
-                    self.git(spec, f'docker tag {image} {tag}')
+                for previous, tag in old:
+                    self.git(spec, f'docker tag {previous} {tag}')
                 self.git(spec, 'docker compose up -d', timeout=900)
-                missing = self.started(spec)
+                missing = working()
             except errors as exc:
                 missing = [str(exc)[-200:]]
             if missing:
-                return result('🔴', f"REVISAR A MANO: {'; '.join(missing)}. Snapshot guardado: "
-                                    f'{snapshot}.{saved}')
-            return result('🟠', f"Ha vuelto la imagen anterior: {'; '.join(reasons)}. Snapshot "
-                                f'guardado: {snapshot}.{saved}')
+                return '🔴', f"REVISAR A MANO: {'; '.join(missing)}.{saved}", \
+                    self.kept(snapshot, recuperacion='no ha funcionado')
+            return '🟠', f"Ha vuelto la imagen anterior: {'; '.join(reasons)}. Snapshot " \
+                         f'guardado: {snapshot}.{saved}', \
+                self.kept(snapshot, recuperacion='imagen anterior, comprobada')
 
     def within_node(self, wanted, now):
         """Lo pedido, sin pasarse de lo que el nodo tiene: ni más núcleos, ni la RAM que no sobra."""
@@ -1676,26 +1910,26 @@ class Service:
         return wanted
 
     @contextlib.contextmanager
-    def boost(self, ct, name):
+    def boost(self, ct, name, op):
         """Más máquina mientras dura el cambio; después, lo que había, pase lo que pase."""
-        errors = (RuntimeError, subprocess.TimeoutExpired)
         back = []
         try:
             raised, back = self.resources(ct, name)
+            if back:
+                op.step('recursos', recursos=back)      # si se corta, se sabe con qué se deja
             if raised:
                 self.node.pct('set', str(ct), *raised)
-        except errors as exc:
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
             print(f'recursos del CT {ct}: {exc}', file=sys.stderr, flush=True)
-            back = []
         try:
             yield
         finally:
             if back:
                 try:
-                    self.node.pct('set', str(ct), *back)
-                except errors:
-                    self.say(f'🟠 <b>CT {ct}</b>\nNo se han podido devolver los recursos: '
-                             f'{" ".join(back)}. Ponlos a mano.')
+                    recuperacion.give_back(self.node, ct, back, self.sleep)
+                except (RuntimeError, subprocess.TimeoutExpired):
+                    self.outbox.put(f'🟠 <b>CT {ct}</b>\nNo se han podido devolver los recursos: '
+                                    f'{" ".join(back)}. Ponlos a mano.')
 
     def resources(self, ct, name):
         """Lo que hay que cambiar para actualizar y con qué se deja como estaba."""
@@ -1720,60 +1954,72 @@ class Service:
         return raised, back
 
     def update(self, name, now):
-        spec, errors = APPS[name], (RuntimeError, subprocess.TimeoutExpired)
-        ct, title = spec['ct'], spec['title']
+        spec = APPS[name]
+        dot, text = self.change(spec['ct'], 'app', f"{spec['title']}: versión nueva",
+                                lambda op: self.updating(op, spec, name, now))
+        self.tell(dot, spec['title'], text, spec['title'], now)
 
-        def result(dot, text):
-            self.say(f'{dot} <b>{title}</b>\n{html.escape(text)}')
-            self.record(title, dot == '🟢', text, now)
-
-        with self.lock():
-            if self.node.free_mb(ct) < spec['space']:
-                return result('🟠', f"Sin espacio: hacen falta {spec['space']} MB libres en el "
-                                    f'CT {ct}. No se ha tocado.')
-            try:
-                copies = self.central.backup(self.node, ct)
-            except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
-                return result('🟠', 'No se ha podido copiar la base de datos; no se ha tocado. '
-                                    f'{str(exc)[-200:]}')
-            before, old = self.node.health(ct), self.installed(name)
-            snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
-            self.node.snapshot(ct, snapshot)
-            back, stuck = [], ''
-            try:
-                raised, back = self.resources(ct, name)
-                if raised:
-                    self.node.pct('set', str(ct), *raised)
+    def updating(self, op, spec, name, now):
+        errors, ct = (RuntimeError, OSError, subprocess.TimeoutExpired), spec['ct']
+        copies, _ = self.copied(spec, projects=False)
+        old = self.installed(name)
+        before, snapshot = self.secured(op, ct, now, copies)
+        try:
+            with self.boost(ct, name, op):
                 self.node.run(ct, 'sh', '-c', spec['update'], timeout=3 * 3600)
                 self.sleep(60)      # que vuelvan a arrancar
-                reasons = self.central.worse(before, self.node.health(ct)) + self.active(spec)
+                reasons = self.settled(ct, before, lambda: self.active(spec))
                 new = self.installed(name)
                 if not new or not newer(new, old or '0'):
                     reasons.append(f'la versión sigue en {old}')
-            except errors as exc:
-                reasons = [str(exc)[-200:]]
-            finally:
-                if back:
-                    try:
-                        self.node.pct('set', str(ct), *back)
-                    except errors as exc:
-                        stuck = (f' No se han podido devolver los recursos del CT {ct}: '
-                                 f'{" ".join(back)}.')
-            if not reasons:
-                return result('🟢', f'Actualizado de {old} a {new}.{self.copy_line(copies, now)}'
-                                    f'{self.undo_line(now)}' + stuck)
-            try:
-                self.node.rollback(ct, snapshot)
-                self.sleep(60)
-                missing = self.central.worse(before, self.node.health(ct))
-            except errors as exc:
-                missing = [str(exc)[-200:]]
-            if missing:
-                self.state.setdefault('keep', []).append(snapshot)
-                return result('🔴', f"REVISAR A MANO: {'; '.join(missing)}. Se conserva el "
-                                    f'snapshot {snapshot}.' + stuck)
-            self.node.pct('delsnapshot', str(ct), snapshot)
-            return result('🟠', 'Deshecho, todo como antes: ' + '; '.join(reasons) + stuck)
+        except errors as exc:
+            reasons = [str(exc)[-200:]]
+        if not reasons:
+            return '🟢', f'Actualizado de {old} a {new}.{self.copy_line(copies, now)}{self.undo_line(now)}', \
+                dict(versiones=[f'{old} → {new}'])
+        op.step('vuelta atrás')
+        try:
+            self.node.rollback(ct, snapshot)
+            self.sleep(60)
+            missing = self.settled(ct, before)
+        except errors as exc:
+            missing = [str(exc)[-200:]]
+        if missing:
+            return '🔴', f"REVISAR A MANO: {'; '.join(missing)}.", \
+                self.kept(snapshot, recuperacion='no ha funcionado')
+        # El snapshot sobra, pero no se borra ahora: caduca solo, y así un corte no lo deja a medias.
+        return '🟠', 'Deshecho, todo como antes: ' + '; '.join(reasons), \
+            dict(recuperacion='vuelta al snapshot, comprobado')
+
+    # --- El bucle ---------------------------------------------------------------
+
+    def attempt(self, task, now):
+        """Que falle una tarea no deja sin botones ni sin avisos al resto."""
+        try:
+            task(now)
+            return True
+        except Exception as exc:
+            print(f'{task.__name__}:', type(exc).__name__, getattr(exc, 'code', ''), str(exc)[-200:],
+                  file=sys.stderr, flush=True)
+            return False
+
+    def turn(self, now):
+        self.attempt(self.recover, now)
+        self.attempt(self.deliver, now)
+        if now - self.relayed >= RELAY_EVERY:
+            self.relayed = now
+            for task in (self.relay, self.projects, self.closing):
+                self.attempt(task, now)
+        # Sin Telegram no se buscan novedades: probarlas en un clon para no poder contarlas sobra.
+        if now - self.state.get('scanned', 0) >= SCAN_EVERY and self.attempt(self.drain, now):
+            done = [self.attempt(task, now) for task in (
+                self.scan, self.new_images, self.new_rebuilds, self.new_fixes, self.new_exploited,
+                self.new_copy_failures)]
+            self.state['scanned'] = now if all(done) else now - SCAN_EVERY + 3600     # otra vez en una hora
+        self.attempt(self.diagnose, now)
+        self.attempt(self.run_due, self.clock())
+        if not self.attempt(self.poll, self.clock()):
+            self.sleep(20)
 
 
 # --- Tarjetas gráficas ----------------------------------------------------
@@ -1900,11 +2146,24 @@ def bot(token):
 
 
 def write_private(path, data):
-    temporary = path.with_suffix('.tmp')
-    with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w',
-              encoding='utf-8') as out:
-        json.dump(data, out, ensure_ascii=False)
-    temporary.replace(path)
+    historial.write_atomic(path, json.dumps(data, ensure_ascii=False))
+
+
+def read_state(path):
+    """Lo que el bot recordaba. Si el fichero está dañado se aparta y se empieza de cero: lo
+    pendiente se vuelve a ofrecer, y los bloqueos van en otro sitio."""
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+        if isinstance(state, dict):
+            return state
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError):
+        pass
+    path.replace(path.with_name('estado.roto.json'))
+    historial.Outbox().put('🟠 <b>El bot ha perdido su memoria</b>\nSu fichero de estado estaba dañado y se '
+                           'ha apartado. Volverán a llegar los avisos de lo pendiente.')
+    return {}
 
 
 def unit(script):
@@ -2018,7 +2277,7 @@ def serve():
     config = json.loads(CONFIG.read_text(encoding='utf-8'))
     central = load_central()
     STATE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    state = json.loads(STATE.read_text(encoding='utf-8')) if STATE.exists() else {}
+    state = read_state(STATE)
     import sandbox
     node = central.Node()
     post = illustrated(bot(config['token']), render_in_monitoring, state,
@@ -2028,40 +2287,57 @@ def serve():
                       save=lambda: write_private(STATE, state),
                       hub=github_api(config['github']) if config.get('github') else None,
                       token=config.get('github', ''))
-    if service.box:
-        with contextlib.suppress(RuntimeError, OSError, subprocess.TimeoutExpired):
-            service.box.sweep()          # un clon que quedó de un corte no se queda para siempre
-    relayed = 0
     while True:
-        try:
-            now = time.time()
-            if now - relayed >= RELAY_EVERY:
-                relayed = now
-                service.relay(now)
-                service.projects(now)
-                service.closing(now)
-            if now - state.get('scanned', 0) >= SCAN_EVERY:
-                service.scan(now)
-                service.new_images(now)
-                service.new_rebuilds(now)
-                service.new_fixes(now)
-                service.new_exploited(now)
-                service.new_copy_failures(now)
-            service.diagnose(now)
-            service.run_due(time.time())
-            service.poll(time.time())
-        except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
-            print('Ciclo incompleto:', type(exc).__name__, getattr(exc, 'code', ''),
-                  file=sys.stderr, flush=True)
-            time.sleep(20)
+        service.turn(time.time())
+
+
+def rules():
+    central = load_central()
+    return central.rules(central.Node())
+
+
+def history(ct):
+    print('\n'.join(rules().journal.lines(int(ct) if ct else None)) or 'No hay nada apuntado.')
+
+
+def unblock(ct):
+    """Lo mismo que el botón «Ya lo he revisado»."""
+    policy = rules()
+    found = policy.stored()
+    wanted = list(found) if ct == 'todo' else [ct] if ct in found else []
+    if not wanted:
+        raise SystemExit('Bloqueados: ' + (', '.join(found) or 'ninguno')
+                         + '. Uso: aprobaciones.py desbloquear CT | todo')
+    for one in wanted:
+        lock = policy.unblock(one, 'consola')
+        print(f"CT {one}: desbloqueado ({lock.get('motivo', '')})")
+
+
+def busy():
+    """¿Se está cambiando algo ahora? Termina con 3 si es así: no es momento de reiniciar."""
+    try:
+        with now_or_never():
+            print('Libre.')
+    except BlockingIOError:
+        journal = rules().journal
+        pending = journal.open()
+        for op in pending:
+            print(f"En marcha: CT {op.get('ct')} · {op.get('tipo')}")
+        if not journal.path.exists():       # lo lleva una versión anterior, que no apuntaba nada
+            print('El nodo está trabajando.')
+        if pending or not journal.path.exists():
+            raise SystemExit(3) from None
+        print('Solo se está analizando: se puede reiniciar.')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('accion', choices=('instalar', 'github', 'estado', 'revertir',
-                                           'servicio'))
-    action = parser.parse_args().accion
-    {'instalar': install, 'github': add_github, 'estado': report, 'revertir': revert, 'servicio': serve}[action]()
+    actions = {'instalar': install, 'github': add_github, 'estado': report, 'revertir': revert,
+               'servicio': serve, 'historial': history, 'desbloquear': unblock, 'ocupado': busy}
+    parser.add_argument('accion', choices=actions)
+    parser.add_argument('ct', nargs='?', default='')
+    args = parser.parse_args()
+    actions[args.accion](*([args.ct] if args.accion in ('historial', 'desbloquear') else []))
 
 
 if __name__ == '__main__':

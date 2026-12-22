@@ -10,6 +10,8 @@ function render(D, h) {
   const card = (cls, href, icon, title, body) =>
     `<a class="card kpi ${cls}" href="${href}"><header>${h.icon(icon)}<span>${title}</span></header>${body}</a>`;
   const ring = 2 * Math.PI * 42;
+  // Sin datos no es lo mismo que bien: cada nota sale en gris hasta que llega algo.
+  const note = (known, tone, text, none) => `<span class="delta ${known ? tone : 'idle'}">${known ? text : none}</span>`;
 
   return `<div class="at bento">
   <a class="card kpi salud" href="/d/infra-inicio?dtab=Detalle" data-salud="${total ? health : ''}"
@@ -23,19 +25,21 @@ function render(D, h) {
   </a>
   ${card('', '/d/infra-npm', 'pulse', 'Disponibilidad · 24 h',
     `<p><b>${h.num(up, 2)}</b><small>%</small></p>
-     <span class="delta ${up < prev - 0.1 ? 'bad' : up < prev ? 'idle' : 'good'}">${Number.isFinite(prev) ? signed(up - prev, 2) + ' pts frente al día anterior' : 'sin día anterior'}</span>
+     ${note(Number.isFinite(up), up < prev - 0.1 ? 'bad' : up < prev ? 'idle' : 'good',
+    Number.isFinite(prev) ? signed(up - prev, 2) + ' pts frente al día anterior' : 'sin día anterior', 'Sin datos de webs')}
      ${h.spark((h.first(D, 'upr') || {}).vs, '#2fd08a')}`)}
   ${card('', '/d/infra-servicios', 'server', 'Equipos y contenedores',
     `<p><b>${count(hosts)}</b><small>/ ${hosts.length} equipos</small></p>
-     <span class="delta ${dockerOk === docker.length ? 'good' : 'warn'}">${dockerOk} de ${docker.length} contenedores sanos</span>
+     ${note(docker.length, dockerOk === docker.length ? 'good' : 'warn', `${dockerOk} de ${docker.length} contenedores sanos`, 'Sin datos de contenedores')}
      <div class="pips">${hosts.map(s => `<i class="${s.v === 1 ? '' : 'bad'}"></i>`).join('')}</div>`)}
   ${card('', '/d/infra-npm', 'globe', 'Servicios web',
     `<p><b>${count(webs)}</b><small>/ ${webs.length} operativas</small></p>
-     <span class="delta ${count(webs) === webs.length ? 'good' : 'bad'}">${count(webs) === webs.length ? 'Todos los trayectos responden' : 'Hay webs sin respuesta'}</span>
+     ${count(webs) === webs.length ? note(webs.length, 'good', 'Todos los trayectos responden', 'Sin datos de webs') : note(true, 'bad', 'Hay webs sin respuesta')}
      <div class="pips">${webs.map(s => `<i class="${s.v === 1 ? '' : 'bad'}"></i>`).join('')}</div>`)}
   ${card('', '/d/infra-seguridad', 'shield', 'CVE críticos',
     `<p><b>${h.num(cve)}</b></p>
-     <span class="delta ${cve > cve7 ? 'warn' : 'good'}">${Number.isFinite(cve7) ? signed(cve - cve7, 0) + ' en 7 días' : 'sin histórico de 7 días'}</span>
+     ${note(Number.isFinite(cve), cve > cve7 ? 'warn' : 'good',
+    Number.isFinite(cve7) ? signed(cve - cve7, 0) + ' en 7 días' : 'sin histórico de 7 días', 'Sin datos del análisis')}
      ${h.spark((h.first(D, 'cvr') || {}).vs, '#f5a524')}`)}
   ${card('ip', '/d/infra-pve', 'link', 'IP pública y conectividad',
     `<p><b class="addr">${ip ? h.esc(ip.l.ip) : 'Sin configurar'}</b></p>

@@ -1,0 +1,514 @@
+"""Un Proxmox de mentira para las pruebas: CT, snapshots, Docker, reloj y Telegram.
+
+Sustituye a «subprocess» y a «time», así que se ejecuta el código de verdad: lo único fingido es
+lo que contesta cada orden. Cada orden se puede hacer fallar, tardar demasiado o cortar a la mitad.
+"""
+import contextlib
+import copy
+import datetime
+import io
+import json
+import re
+import subprocess
+from unittest import mock
+
+ME = 111
+
+
+def sitio(args, used=20):
+    """Lo que contesta un nodo con sitio de sobra; None si no le preguntan por eso."""
+    if args[:2] == ('pvesm', 'status'):
+        name = args[args.index('--storage') + 1] if '--storage' in args else 'local-lvm'
+        return f'Name Type Status Total Used Available %\n{name} dir active 100 {used} {100 - used} {used}%\n'
+    if args[:3] == ('pvesh', 'get', '/storage'):
+        return '[]'
+    if args[0] == 'df':
+        return 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 100 12 88 12% /\n'
+    return None
+
+
+class Corte(BaseException):
+    """Se ha ido la luz o han matado el proceso: a partir de aquí no se ejecuta nada."""
+
+
+class Falla(Exception):
+    """La orden termina con error."""
+
+
+def contenedor(image, **more):
+    """crash: cada cuántos segundos se cae; slow: cuánto tarda en volver tras un arranque."""
+    return dict(dict(image=image, made=0, crash=0, health='', state='running', slow=0), **more)
+
+
+class Equipo:
+    """Un CT. Lo de «dentro» y su configuración entran en los snapshots, como en Proxmox."""
+
+    def __init__(self, name, key=True, running=True, store='local-lvm', **inside):
+        self.name, self.running, self.lock = name, running, ''
+        self.conf = dict(cores='2', memory='2048', swap='512', hostname=name,
+                         rootfs=f'{store}:vm-disk-0,size=8G',
+                         net0='name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:01,'
+                              'ip=192.168.1.30/24,gw=192.168.1.1,type=veth')
+        self.inside = dict(dict(files={}, pending=[], failed=set(), ports={'22'}, containers={},
+                                version='', servers=[], rows=3, code='aaa111', web=True,
+                                stopped=set()), **inside)
+        if key:
+            self.inside['files']['/etc/infra/key'] = 'x'
+        self.snaps = {}
+
+    def __getitem__(self, name):
+        return self.inside[name]
+
+
+class Casa:
+    """El nodo entero y lo que hay fuera de él: registro de imágenes, GitHub y Telegram."""
+
+    def __init__(self, now):
+        self.now = now
+        self.cts = {}
+        self.storage = {'local-lvm': [100 * 1024 ** 2, 17.0, 1.0], 'data2': [100 * 1024 ** 2, 43.0, 27.0]}
+        self.registry = {}          # etiqueta -> imagen publicada
+        self.bad = {}               # imagen o (paquete, versión) -> qué se rompe
+        self.published = {}         # aplicación -> versión publicada
+        self.orders, self.trap = [], None
+        self.dead = False
+        self.next_id = 0
+        self.broken_rollback = set()
+        self.clone_net = True
+        self.copies = {}            # CT -> hora de la última copia de su base
+        self.touched = []           # (hora, CT, orden) de lo que cambia un CT
+        self.faults = []            # reglas que se han saltado
+        self.gone = []              # CT destruidos
+        # Telegram
+        self.messages, self.updates, self.offset = {}, [], 0
+        self.silent = lambda now: False
+        self.waits = 600            # lo que «tarda» cada consulta larga a Telegram
+
+    # --- reloj ------------------------------------------------------------
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    # --- órdenes ----------------------------------------------------------
+    def order(self, argv, input=None):
+        argv = [str(a) for a in argv]
+        if self.dead:
+            raise Corte
+        self.orders.append(argv)
+        what = self.trap(argv) if self.trap else None
+        if what == 'corte':
+            self.dead = True
+            raise Corte
+        if what == 'falla':
+            raise Falla('fallo provocado')
+        if what == 'tarda':
+            raise subprocess.TimeoutExpired(argv, 60)
+        out = self.do(argv, input)
+        if what == 'corte después':
+            self.dead = True
+            raise Corte
+        if what == 'tarda después':
+            raise subprocess.TimeoutExpired(argv, 60)
+        return out
+
+    def reboot(self):
+        """Vuelve la luz: los CT que estaban en marcha arrancan otra vez."""
+        self.dead = False
+        self.now += 120
+
+    def do(self, argv, input):
+        if argv[0] == 'pct':
+            return self.exec(int(argv[2]), argv[4:], input) if argv[1] == 'exec' else self.pct(argv[1:])
+        return self.host(argv)
+
+    def host(self, argv):
+        line = ' '.join(argv)
+        if argv[0] == 'nproc':
+            return '8\n'
+        if argv[0] == 'awk':
+            return '16000\n'
+        if line.startswith('pvesh get /cluster/nextid'):
+            free = next(n for n in range(100, 999) if n not in self.cts)
+            return f'{self.next_id or free}\n'
+        if line.startswith('pvesh get /storage'):
+            return json.dumps([dict(storage=name, type='lvmthin', thinpool='data', vgname=name)
+                               for name in self.storage])
+        if line.startswith('pvesm status'):
+            only = argv[argv.index('--storage') + 1] if '--storage' in argv else None
+            rows = [f'{name} lvmthin active {total} {int(total * used / 100)} '
+                    f'{int(total * (100 - used) / 100)} {used:.2f}%'
+                    for name, (total, used, _) in self.storage.items() if only in (None, name)]
+            return '\n'.join(['Name Type Status Total Used Available %'] + rows) + '\n'
+        if argv[0] == 'lvs':
+            return ''.join(f'  {name}|data|twi-aotz--|{used:.2f}|{meta:.2f}\n'
+                           for name, (_, used, meta) in self.storage.items())
+        if argv[0] == 'df':
+            return 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 100 12 88 12% /\n'
+        raise AssertionError(f'orden del nodo sin simular: {line}')
+
+    def pct(self, argv):
+        verb = argv[0]
+        if verb == 'list':
+            return 'VMID Status Lock Name\n' + ''.join(
+                f"{ct} {'running' if e.running else 'stopped'} {e.lock} {e.name}\n"
+                for ct, e in sorted(self.cts.items()))
+        ct = int(argv[1])
+        if ct not in self.cts:
+            raise Falla(f"Configuration file 'nodes/pve/lxc/{ct}.conf' does not exist")
+        machine = self.cts[ct]
+        if verb == 'config':
+            return ''.join(f'{k}: {v}\n' for k, v in sorted(machine.conf.items())) \
+                + (f'lock: {machine.lock}\n' if machine.lock else '')
+        if verb == 'status':
+            return f"status: {'running' if machine.running else 'stopped'}\n"
+        if verb == 'listsnapshot':
+            return ''.join(f'`-> {name} 2026-12-22 x\n' for name in machine.snaps) + '`-> current\n'
+        if verb == 'unlock':
+            machine.lock = ''
+            return ''
+        if machine.lock:
+            raise Falla(f'CT is locked ({machine.lock})')
+        self.change(ct, ' '.join(argv))
+        if verb == 'snapshot':
+            if argv[2] in machine.snaps:
+                raise Falla('snapshot name already used')
+            machine.snaps[argv[2]] = copy.deepcopy((machine.inside, machine.conf)) + (self.now,)
+        elif verb == 'delsnapshot':
+            if argv[2] not in machine.snaps:
+                raise Falla('snapshot does not exist')
+            del machine.snaps[argv[2]]
+        elif verb == 'rollback':
+            if ct in self.broken_rollback:
+                raise Falla('rollback failed')
+            if argv[2] not in machine.snaps:
+                raise Falla('snapshot does not exist')
+            if machine.running:
+                raise Falla('CT is running')
+            machine.inside, machine.conf = copy.deepcopy(machine.snaps[argv[2]][:2])
+            self.restart(machine)
+        elif verb in ('stop', 'start', 'reboot'):
+            if verb == 'start' and machine.running or verb == 'stop' and not machine.running:
+                raise Falla(f'CT already {verb}')
+            machine.running = verb != 'stop'
+            self.restart(machine)
+        elif verb == 'set':
+            for key, value in zip(argv[2::2], argv[3::2]):
+                machine.conf[key.lstrip('-')] = value
+        elif verb == 'clone':
+            self.clone(machine, argv)
+        elif verb == 'destroy':
+            if machine.running:
+                raise Falla('CT is running')
+            if not machine.name.startswith('sandbox-'):
+                self.faults.append(f'se ha borrado el CT ajeno {ct}')
+            self.gone.append(ct)
+            del self.cts[ct]
+        else:
+            raise AssertionError(f'pct sin simular: {argv}')
+        return ''
+
+    def clone(self, source, argv):
+        new = int(argv[2])
+        if new in self.cts:
+            raise Falla(f'unable to create CT {new}: CT {new} already exists')
+        name = argv[argv.index('--hostname') + 1]
+        inside, conf = copy.deepcopy(source.snaps[argv[argv.index('--snapname') + 1]][:2])
+        machine = Equipo(name, running=False)
+        machine.inside, machine.conf = inside, dict(conf, hostname=name)
+        # Así lo devuelve Proxmox de verdad: codificado y con un salto de línea al final.
+        machine.conf['description'] = argv[argv.index('--description') + 1] + '%0A'
+        machine.snaps = {}
+        self.cts[new] = machine
+
+    def restart(self, machine):
+        for item in machine['containers'].values():
+            item['made'] = self.now
+        machine['stopped'].clear()
+
+    def change(self, ct, what):
+        self.touched.append((self.now, ct, what))
+
+    # --- dentro de un CT ----------------------------------------------------
+    def exec(self, ct, argv, input):
+        if ct not in self.cts:
+            raise Falla(f'CT {ct} does not exist')
+        machine, line = self.cts[ct], ' '.join(argv)
+        if not machine.running:
+            raise Falla(f'CT {ct} not running')
+        inside, files = machine.inside, machine['files']
+        if 'test -s /etc/infra/key' in line:
+            return 'si\n' if '/etc/infra/key' in files else ''
+        if line.startswith('rm -f'):
+            files.pop(argv[-1], None)
+            return ''
+        if 'if [ -f "$1" ]' in line:
+            return 'si\n' + files[argv[-1]] if argv[-1] in files else 'no\n'
+        if 'cat > "$1.tmp"' in line:
+            files[argv[-1]] = input
+            return ''
+        if argv[0] == 'cat':
+            if argv[1] not in files:
+                raise Falla('No such file')
+            return files[argv[1]]
+        if argv[0] == 'python3' and argv[-1] == '/':            # qué bases de datos hay
+            return json.dumps(dict(servidores=inside['servers'], nativos=[], ficheros=[]))
+        if 'apt-get update' in line:
+            return ''
+        if line == 'apt-get -s upgrade':
+            return ''.join(f'Inst {name} [{old}] ({new} Debian-Security:13/stable-security [amd64])\n'
+                           for name, old, new in inside['pending'])
+        if 'apt-get install' in line:
+            self.guarded(ct, 'antes_parches_', 'parches')
+            wanted = argv[argv.index('Dpkg::Options::=--force-confold') + 1:]
+            for name, old, new in list(inside['pending']):
+                if name in wanted:
+                    inside['pending'].remove((name, old, new))
+                    self.breaks(machine, self.bad.get((name, new)))
+            return ''
+        if argv[0] == 'df':
+            return 'Filesystem 1M-blocks Used Available Capacity Mounted on\n/dev/x 8000M 1M 7000M 1% /\n'
+        if line.startswith('systemctl --failed'):
+            return ''.join(f'{unit} loaded failed failed\n' for unit in sorted(inside['failed']))
+        if 'RestartCount' in line:
+            return self.docker(ct, machine, line)
+        if 'is-active' in line:
+            name = re.search(r'is-active (\S+)', line)[1]
+            return 'inactive\n' if name in machine['stopped'] else 'active\n'
+        if argv[0] == 'ss':
+            return ''.join(f'LISTEN 0 1 0.0.0.0:{p} 0.0.0.0:*\n' for p in sorted(inside['ports']))
+        if "grep -l '\\.so" in line:
+            return ''
+        if 'ip -4 route' in line:
+            return 'default via 192.168.1.1\n' if self.clone_net else ''
+        if 'dhclient' in line or line.startswith('systemctl start'):
+            return ''
+        if 'systemctl stop' in line:
+            machine['stopped'].add(line.rsplit(' ', 1)[-1])
+            return ''
+        if 'AdGuardHome --version' in line:
+            return f"AdGuard Home, version v{inside['version']}\n"
+        if 'AdGuardHome --update' in line:
+            self.guarded(ct, 'antes_app_', 'app')
+            inside['version'] = self.published['adguard']
+            machine['stopped'].discard('AdGuardHome')
+            self.breaks(machine, self.bad.get(('adguard', inside['version'])))
+            return ''
+        if 'streams' in (input or ''):
+            return ''
+        if argv[0] == 'curl':
+            if not inside['web']:
+                raise Falla('curl: (22) 502')
+            return '<html></html>'
+        if 'docker' in line or 'git ' in line:
+            return self.docker(ct, machine, line)
+        raise AssertionError(f'orden del CT sin simular: {line[:200]}')
+
+    def guarded(self, ct, prefix, what):
+        """Antes de cambiar un CT de verdad tiene que haber snapshot y copia de su base."""
+        self.change(ct, what)
+        machine = self.cts[ct]
+        if machine.name.startswith('sandbox-'):
+            return
+        if not any(name.startswith(prefix) for name in machine.snaps):
+            self.faults.append(f'CT {ct}: {what} sin snapshot')
+        if machine['servers'] and self.now - self.copies.get(ct, 0) > 3600:
+            self.faults.append(f'CT {ct}: {what} sin copia de la base')
+
+    def breaks(self, machine, how):
+        if how == 'servicio':
+            machine['failed'].add('roto.service')
+        elif how == 'puerto':
+            machine['ports'].discard('22')
+        elif how == 'web':
+            machine.inside['web'] = False
+        elif how:
+            for item in machine['containers'].values():
+                item.update(self.behaviour(how))
+
+    @staticmethod
+    def behaviour(how):
+        return dict(crash=25 if how == 'bucle' else 0, made=0,
+                    health='unhealthy' if how == 'enfermo' else '',
+                    state='exited' if how == 'muere' else 'running')
+
+    # --- Docker -------------------------------------------------------------
+    def seen(self, name, item):
+        """Lo que diría «docker inspect» ahora: un bucle parece «en marcha» casi siempre."""
+        runs = int((self.now - item['made']) // item['crash']) if item['crash'] else 0
+        started = item['made'] + runs * item['crash']
+        waking = self.now - item['made'] < item['slow']
+        return dict(name=name, state='created' if waking else item['state'], restarts=runs, started=int(started),
+                    health=item['health'], image=item['image'])
+
+    def docker(self, ct, machine, line):
+        items = {n: self.seen(n, c) for n, c in machine['containers'].items()}
+        alive = {n: c for n, c in items.items() if c['state'] == 'running'}
+        if not items and 'compose' not in line:
+            return ''
+        if 'RestartCount' in line:
+            return ''.join(f"/{c['name']} {c['state']} {c['restarts']} {c['started']} {c['health']}\n"
+                           for c in alive.values())
+        if 'docker ps --format' in line:
+            return ''.join(name + '\n' for name in alive)
+        if 'docker stop' in line:
+            for item in machine['containers'].values():
+                item['state'] = 'exited'
+            return ''
+        if '.Config.Cmd' in line:
+            return ''.join(f'/{n} ["{dict(machine["servers"]).get(n, "node")}"]\n' for n in items)
+        if 'docker exec' in line:                          # cuántas tablas hay
+            return f"{machine['rows']}\n"
+        if '.State.Status' in line:
+            return ''.join(f"{c['state']} {c['health']}".strip() + '\n' for c in items.values())
+        if 'imagetools' in line:
+            tag = re.search(r"'([\w./:-]+)'$", line)[1]
+            return json.dumps(dict(digest=self.registry[tag]))
+        if '.RepoDigests' in line:
+            tag = re.search(r"'([\w./:-]+)'$", line)[1]
+            used = [c['image'] for n, c in machine['containers'].items() if self.tag(n) == tag]
+            return json.dumps([f'{tag}@{used[0]}'] if used and tag in self.registry else [])
+        if "'{{.Image}} {{.Config.Image}}'" in line:
+            return ''.join(f'{c["image"]} {self.tag(n)}\n' for n, c in items.items())
+        if "'{{.Name}} {{.Config.Image}}'" in line:
+            return ''.join(f'/{n} {self.tag(n)}\n' for n in items)
+        if '.Created' in line:
+            return '2026-12-20T10:00:00Z\n'
+        if "'{{.Config.Image}}'" in line:
+            return ''.join(self.tag(n) + '\n' for n in items)
+        if 'git status' in line or 'git reset' in line:
+            if 'git reset' in line:
+                machine.inside['code'] = line.rsplit(' ', 1)[-1]
+            return ''
+        if 'git fetch' in line:
+            return f"{machine['code']} {self.registry.get('codigo', machine['code'])}\n"
+        if 'git log' in line:
+            return 'cambio\n'
+        if 'git merge' in line:
+            machine.inside['code'] = self.registry['codigo']
+            return ''
+        if 'compose build' in line or 'compose pull' in line:
+            machine.inside['pulled'] = True
+            return ''
+        if 'docker tag' in line:
+            machine.inside.setdefault('back', {})[line.rsplit(' ', 1)[-1]] = line.split()[-2]
+            machine.inside['pulled'] = False
+            return ''
+        if 'compose up' in line:
+            self.guarded(ct, 'antes_app_', 'imagen')
+            for name, item in machine['containers'].items():
+                tag = self.tag(name)
+                wanted = self.registry.get(tag, item['image']) if machine.inside.get('pulled') \
+                    else machine.inside.get('back', {}).get(tag, item['image'])
+                if wanted != item['image'] or item['state'] != 'running':
+                    how = self.bad.get(wanted)
+                    item.update(self.behaviour(how), image=wanted, made=self.now)
+                    machine.inside['web'] = how != 'web'
+            return ''
+        raise AssertionError(f'docker sin simular: {line[:200]}')
+
+    @staticmethod
+    def tag(name):
+        return {'tienda-db-1': 'mysql:8', 'tienda-app-1': 'tienda-app'}.get(name, name)
+
+    # --- Telegram -----------------------------------------------------------
+    def post(self, method, body, files=None):
+        if self.dead:
+            raise Corte
+        if self.silent(self.now):
+            raise OSError('sin conexión con Telegram')
+        if method == 'getUpdates':
+            self.now += self.waits if body.get('timeout') else 0
+            self.offset = max(self.offset, body.get('offset', 0))
+            return [u for u in self.updates if u['update_id'] >= self.offset]
+        if method == 'sendMessage':
+            ident = len(self.messages) + 1
+            self.messages[ident] = dict(text=body['text'], first=body['text'], at=self.now,
+                                        keys=body.get('reply_markup'))
+            return dict(message_id=ident)
+        if method == 'editMessageText':
+            self.messages[body['message_id']].update(text=body['text'], keys=body.get('reply_markup'))
+        return {}
+
+    def texts(self):
+        return [m['text'] for m in self.messages.values()]
+
+    def press(self, label, containing=''):
+        """El usuario pulsa un botón de la última tarjeta que lo tenga."""
+        for ident, message in reversed(self.messages.items()):
+            for row in (message['keys'] or {}).get('inline_keyboard', []):
+                for button in row:
+                    if button['text'] == label and containing in message['text']:
+                        number = 1 + max([u['update_id'] for u in self.updates], default=0)
+                        self.updates.append(dict(update_id=number, callback_query=dict(
+                            id=str(number), data=button['callback_data'], **{'from': dict(id=ME)},
+                            message=dict(message_id=ident, chat=dict(id=ME)))))
+                        return ident
+        raise AssertionError(f'no hay ningún botón «{label}» en una tarjeta con «{containing}»')
+
+    # --- hacerse pasar por los módulos ----------------------------------------
+    def replace(self, *modules):
+        """Los módulos dados creen que «subprocess» y el reloj son los de verdad."""
+        house = self
+
+        class Moment(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromtimestamp(house.now, tz)
+
+        fake = mock.MagicMock(wraps=datetime)
+        fake.datetime, fake.timedelta = Moment, datetime.timedelta
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch('time.sleep', self.sleep))
+        stack.enter_context(mock.patch('time.time', self.time))
+        stack.enter_context(mock.patch('os.fsync', lambda handle: None))
+        for module in modules:
+            for name, value in (('subprocess', Procesos(self)), ('datetime', fake), ('dt', fake)):
+                if hasattr(module, name):
+                    stack.enter_context(mock.patch.object(module, name, value))
+        return stack
+
+
+class Procesos:
+    """Hace de módulo «subprocess»."""
+    PIPE, TimeoutExpired = subprocess.PIPE, subprocess.TimeoutExpired
+    CalledProcessError = subprocess.CalledProcessError
+
+    def __init__(self, house):
+        self.house = house
+
+    def run(self, argv, input=None, **options):
+        try:
+            out, code, error = self.house.order(argv, input), 0, ''
+        except Falla as exc:
+            out, code, error = '', 1, str(exc)
+        return subprocess.CompletedProcess(argv, code, out, error)
+
+    def check_output(self, argv, **options):
+        try:
+            return self.house.order(argv)
+        except Falla as exc:
+            raise subprocess.CalledProcessError(1, argv, '', str(exc)) from exc
+
+    def Popen(self, argv, **options):
+        house = self.house
+
+        class Volcado:
+            returncode = 0
+
+            def __enter__(self):
+                try:
+                    house.order(argv)
+                    house.copies[int(argv[2])] = house.now
+                    self.stdout = io.BytesIO(b'volcado')
+                except Falla:
+                    self.stdout, self.returncode = io.BytesIO(b''), 1
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def kill(self):
+                pass
+        return Volcado()

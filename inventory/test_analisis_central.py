@@ -18,6 +18,18 @@ spec = importlib.util.spec_from_file_location(
     'central', Path(__file__).with_name('analisis-central.py'))
 central = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(central)
+import politicas
+from simulador import sitio
+
+
+def private(test):
+    """Historial y bloqueos en una carpeta de usar y tirar, y sin esperas."""
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    for patcher in (mock.patch.dict(os.environ, ATALAYA_DATOS=folder.name), mock.patch('time.sleep'),
+                    mock.patch.object(central, 'STATE', folder.name + '/estado.json')):
+        patcher.start()
+        test.addCleanup(patcher.stop)
 
 
 class Gentle(unittest.TestCase):
@@ -482,9 +494,16 @@ class Watch(unittest.TestCase):
         self.assertEqual(central.changed(before, now), [108, 111])
 
     def test_excluded_and_unsuitable_machines_are_not_installed(self):
+        private(self)
         installed = []
 
         class Node:
+            def pct(self, *args):
+                return 'rootfs: local-lvm:vm-1-disk-0,size=8G\n'
+
+            def host(self, *args):
+                return sitio(args)
+
             def unmanaged(self):
                 return [(111, 'nuevo'), (112, 'vetado'), (113, 'raro')]
 
@@ -660,6 +679,15 @@ class PatchNode:
     def databases_listing(self, ct):
         return {}
 
+    def pct(self, *args):
+        return 'rootfs: local-lvm:vm-1-disk-0,size=8G\n'
+
+    def host(self, *args):
+        return sitio(args)
+
+    def remove(self, ct, name):
+        pass
+
     def __init__(self, after=None, snapshot=True, free=2000, install=True, old_libs=False, restored=None):
         good = ({'x.service'}, {'web'}, {'80'})
         self.states, self.old_libs = [good, after or good, restored or good], old_libs
@@ -680,7 +708,9 @@ class PatchNode:
         return self.free
 
     def health(self, ct):
-        return self.states.pop(0)
+        # antes, después y tras deshacer: cada uno se repite mientras se espera
+        done = 2 if 'rollback' in self.calls else int(any('install' in c for c in self.calls))
+        return self.states[done]
 
     def snapshot(self, ct, name):
         if not self.can_snapshot:
@@ -712,6 +742,9 @@ class PatchNode:
 
 
 class Patching(unittest.TestCase):
+    def setUp(self):
+        private(self)
+
     def run_patch(self, node, **kwargs):
         with contextlib.redirect_stdout(io.StringIO()):
             central.patch(node, 100, **kwargs)
@@ -793,8 +826,10 @@ class Patching(unittest.TestCase):
 
     def test_a_snapshot_still_needed_by_hand_is_kept(self):
         node = PatchNode()
-        node.patch_status = lambda ct: {'estado': 'REVISAR A MANO, no se pudo volver'}
-        self.assertEqual(self.run_patch(node).expired, [])
+        central.rules(node).block(100, 'REVISAR A MANO, no se pudo volver')
+        with self.assertRaises(politicas.Refused):
+            self.run_patch(node)
+        self.assertEqual((node.expired, node.calls), ([], []))
 
     def test_only_our_snapshots_older_than_two_days_are_stale(self):
         listing = ('`-> antes_parches_202612150400 x\n `-> antes_parches_202612190400\n'
@@ -812,8 +847,10 @@ class Patching(unittest.TestCase):
 
     def test_trading_passwords_and_reservas_are_never_patched(self):
         self.assertTrue({102, 103, 108} <= central.NEVER_PATCH)
-        chosen = central.patchable([(100, 'a'), (102, 'b'), (103, 'c'), (108, 'd'), (109, 'e')], {109})
-        self.assertEqual(chosen, [(100, 'a')])
+        policy = politicas.Policy(central.CFG, PatchNode(), excluded={109})
+        allowed = [ct for ct in (100, 102, 103, 108, 109) if not policy.decide(ct, 'parches', 'noche')]
+        self.assertEqual(allowed, [100])
+        self.assertIsNone(policy.decide(102, 'parches', 'boton'))      # con tu botón, sí
 
     def test_the_result_reaches_the_panel(self):
         node = FakeNode(docker=False)
@@ -974,6 +1011,7 @@ class Databases(unittest.TestCase):
             self.assertEqual(len(list(Path(other).iterdir())), central.KEEP_COPIES)
 
     def test_without_a_copy_the_patches_do_not_touch_the_ct(self):
+        private(self)
         node = PatchNode()
         with mock.patch.object(central, 'backup', side_effect=RuntimeError('sin copia')), \
                 contextlib.redirect_stdout(io.StringIO()):

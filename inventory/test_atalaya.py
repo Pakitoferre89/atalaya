@@ -158,7 +158,7 @@ class Summary(Base):
         lines = shown[0].splitlines()
         self.assertLessEqual(len(lines), 14)
         self.assertTrue(all(len(line) <= 74 for line in lines), lines)
-        for part in ('205', '10.0.0.5', 'No se parchean solos', 'Proyectos'):
+        for part in ('205', '10.0.0.5', 'No se cambian solos', 'Proyectos'):
             self.assertIn(part, shown[0])
 
 
@@ -308,6 +308,39 @@ class Removing(Base):
         self.assertTrue(any('telegram-elite.py revertir' in l for l in self.host.lines()))
         self.assertEqual(self.config()['piezas'], ['base'])
         self.assertFalse(any('destroy' in l for l in self.host.lines()))
+
+
+class Busy(Base):
+    """Reiniciar el bot a mitad de un cambio dejaría ese equipo a medias."""
+
+    def setUp(self):
+        super().setUp()
+        atalaya.ajustes.save(dict(atalaya.ajustes.DEFAULTS, piezas=['botones']))
+        (self.folder / 'aprobaciones.service').write_text('')
+        patch = mock.patch.object(atalaya, 'UNITS', self.folder)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def restarts(self):
+        return [line for line in self.host.lines() if 'restart aprobaciones' in line]
+
+    def test_updating_waits_until_the_change_ends(self):
+        self.host.fail = ('aprobaciones.py ocupado',)
+        with self.assertRaisesRegex(SystemExit, 'cambiando un equipo'):
+            self.app().update()
+        self.assertEqual(self.restarts(), [])
+        self.assertFalse(any('grafana' in line for line in self.host.lines()))    # ni a medias
+
+    def test_a_setting_is_kept_even_if_the_bot_cannot_restart_now(self):
+        self.host.fail = ('aprobaciones.py ocupado',)
+        with self.assertRaisesRegex(SystemExit, 'guardado'):
+            self.app('usuario/q', '109', '/opt/q', 'q', '1500', '', False).add_project()
+        self.assertIn('q', self.config()['despliegues'])
+        self.assertEqual(self.restarts(), [])
+
+    def test_with_nothing_going_on_it_restarts(self):
+        self.app().update()
+        self.assertEqual(len(self.restarts()), 1)
 
 
 class Settings(Base):

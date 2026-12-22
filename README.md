@@ -85,6 +85,7 @@ flowchart TD
 | 06:00 | análisis de vulnerabilidades de todo |
 | 07:00 | repaso de las dependencias de tus proyectos |
 | 09:00 | resumen del día en Telegram |
+| 04:30 | lo que pasó la prueba en un clon, si lo has activado |
 | cada hora | se analiza lo nuevo o cambiado |
 | cada 6 horas | se buscan parches, versiones nuevas y correcciones que antes no existían |
 
@@ -110,13 +111,20 @@ la [guía](GUIA.md#diagnóstico-de-errores-5xx-opcional).
 
 | ✅ Solo | ✋ Con tu botón | 📣 Solo avisa |
 |---|---|---|
-| parches del sistema, con snapshot | desplegar un proyecto | imágenes de bases de datos con versión nueva (con el clon de pruebas, ya probadas y con botón) |
-| análisis e inventario | actualizar una aplicación | fallos críticos sin corrección, y cuándo sale |
+| parches del sistema, con snapshot | desplegar un proyecto | imágenes de bases de datos con versión nueva (sin clon de pruebas) |
+| análisis e inventario | actualizar una aplicación o una imagen | fallos críticos sin corrección, y cuándo sale |
 | vigilar caídas y picos de tráfico | integrar una propuesta del agente | si un fallo sin arreglo te afecta |
 | diagnosticar errores 5xx y abrir un PR con el arreglo (máx. 2 al día) | integrar ese PR y desplegarlo | |
-| 🧪 probar en un clon sin red lo que más riesgo tiene (opcional) | | |
+| 🧪 probar en un clon sin red lo que más riesgo tiene (opcional) | parches del propio Monitoring | el almacenamiento del nodo se está llenando |
+| 🌙 a las 04:30, aplicaciones e imágenes que pasaron esa prueba (opcional, apagado) | | |
+| deshacer lo que no queda bien o se cortó a medias | desbloquear lo que no se pudo deshacer | |
 
-Puedes dejar contenedores fuera de los parches (**Contenedores que no se parchean**).
+**Si algo no queda bien y no se puede deshacer, ese contenedor se bloquea**: no recibe ningún cambio
+más, ni solo ni con botón, hasta que digas que lo has revisado. Un reinicio no lo desbloquea. Todo lo
+que se hace queda apuntado con su motivo, su duración y su resultado
+([ADR 0006](ADRs/0006-una-sola-politica.md), [ADR 0007](ADRs/0007-historial-y-recuperacion.md)).
+
+Puedes dejar contenedores fuera de todo lo automático (**Contenedores que no se cambian solos**).
 
 ## 🧰 Qué necesitas
 

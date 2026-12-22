@@ -169,7 +169,7 @@ def summary_of(values):
         listed('Aplicaciones', [f'{name} {ct}' for name, ct in values['apps'].items()]),
         listed('Proyectos', [f"{name} (CT {spec['ct']})"
                              for name, spec in values['despliegues'].items()]),
-        listed('No se parchean solos', map(str, values['no_parchear'])),
+        listed('No se cambian solos', map(str, values['no_parchear'])),
         listed('Piezas', values['piezas'])))
 
 
@@ -518,6 +518,7 @@ class Atalaya:
     def update(self):
         """Vuelve a aplicar lo instalado. Lo que ya está en marcha conserva sus claves."""
         pieces = ajustes.load()['piezas']
+        self.not_busy()
         self.sync_monitoring()
         self.script('grafana-elite.py', 'revertir', check=False)
         self.script('grafana-elite.py', 'instalar')
@@ -532,13 +533,24 @@ class Atalaya:
             self.write(UNITS / 'aprobaciones.service',
                        app.unit((HERE / 'aprobaciones.py').as_posix()))
             self.host('systemctl', 'daemon-reload')
+            self.not_busy()             # lo de antes tarda, y ha podido empezar algo
             self.host('systemctl', 'restart', 'aprobaciones.service')
         if 'agentes' in pieces and self.agent_container():
             self.send_agents(self.agent_container(), '/opt/agente')
 
     # --- configuración ------------------------------------------------------
 
+    def not_busy(self):
+        """Reiniciar el bot a mitad de un cambio dejaría ese equipo a medias."""
+        if (UNITS / 'aprobaciones.service').is_file():
+            try:
+                self.script('aprobaciones.py', 'ocupado')
+            except subprocess.CalledProcessError:
+                raise SystemExit('Ahora mismo se está cambiando un equipo y no se reinicia nada. Repítelo '
+                                 'cuando acabe; los ajustes que hayas cambiado ya están guardados.') from None
+
     def reload_services(self):
+        self.not_busy()
         self.host('systemctl', 'try-restart', 'aprobaciones.service')
 
     def add_project(self):
@@ -583,7 +595,7 @@ class Atalaya:
 
     def never_patch(self):
         current = ' '.join(map(str, ajustes.load()['no_parchear']))
-        answer = valid(self.screen.ask('CT que nunca se parchean solos (números)', current),
+        answer = valid(self.screen.ask('CT que no se cambian solos: ni parches ni versiones (números)', current),
                        r'(\d+( +\d+)*)?', 'La lista')
         self.keep(no_parchear=[int(word) for word in answer.split()])
 
@@ -634,7 +646,7 @@ class Atalaya:
                     ('apps', 'Aplicaciones que se actualizan'),
                     ('proyecto', 'Añadir un proyecto que se despliega'),
                     ('sinproyecto', 'Quitar un proyecto'), ('repos', 'Repositorios de los agentes'),
-                    ('horarios', 'Horarios'), ('parches', 'Contenedores que no se parchean'),
+                    ('horarios', 'Horarios'), ('parches', 'Contenedores que no se cambian solos'),
                     ('consola', 'Consola de Monitoring (equipos, Cloudflare, redes)'),
                     ('actualizar', 'Actualizar Atalaya'), ('adoptar', 'Releer lo instalado')])
             if not action:

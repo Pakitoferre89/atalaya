@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -145,6 +146,31 @@ class Tarjetas(unittest.TestCase):
         self.assertIn('203.0.113.7', render('kpi', dict(KPI, ip=[serie(ip='203.0.113.7')])))
 
 
+class SinDatos(unittest.TestCase):
+    """Que no llegue nada no significa que vaya bien: operativo, caído y sin datos son tres cosas."""
+
+    def tone(self, text, out):
+        return re.search(rf'class="delta ([a-z]+)">[^<]*{text}', out)[1]
+
+    def test_without_webs_it_does_not_say_that_all_respond(self):
+        out = render('kpi', dict(KPI, h_web=[]))
+        self.assertNotIn('Todos los trayectos responden', out)
+        self.assertEqual(self.tone('Sin datos de webs', out), 'idle')
+
+    def test_the_other_two_states_stay(self):
+        self.assertEqual(self.tone('Todos los trayectos', render('kpi', dict(KPI, h_web=[serie(1, web='a')]))), 'good')
+        self.assertEqual(self.tone('Hay webs sin respuesta', render('kpi', dict(KPI, h_web=[serie(0, web='a')]))), 'bad')
+
+    def test_no_card_is_green_without_data(self):
+        out = render('kpi', {})
+        self.assertNotIn('delta good', out)
+        self.assertNotIn('NaN', out)
+
+    def test_nothing_to_attend_needs_the_collector_to_answer(self):
+        self.assertNotIn('Nada que atender', render('lateral', {}))
+        self.assertIn('Nada que atender', render('lateral', dict(cpur=[serie(3)])))
+
+
 class Resto(unittest.TestCase):
     def test_disponibilidad_marca_los_tramos_caidos(self):
         datos = {'hist': [serie(web='a', values=[1, 1, 0, 1], ts=[0, 60000, 120000, 180000])],
@@ -170,7 +196,7 @@ class Resto(unittest.TestCase):
         self.assertIn('y 2 más', out)
 
     def test_lateral_sin_nada_que_atender(self):
-        self.assertIn('Nada que atender', render('lateral', {'todo': []}))
+        self.assertIn('Nada que atender', render('lateral', {'todo': [], 'cpur': [serie(3)]}))
 
 
 def viejo():

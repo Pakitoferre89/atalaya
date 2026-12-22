@@ -10,9 +10,13 @@ mientras descarga, con todo lo que corre parado, y siempre con una dirección pr
 """
 import argparse
 import re
+import secrets
 import subprocess
 import sys
 import time
+import urllib.parse
+
+import politicas
 
 MARK = 'atalaya-sandbox'        # va en la descripción del clon; solo se borra lo que la lleva
 PREFIX = 'sandbox-'
@@ -45,6 +49,26 @@ def network(config, up):
     return ','.join(keep + ['ip=dhcp'] + ([] if up else ['link_down=1']))
 
 
+def owned(config, token=''):
+    """¿Es un clon nuestro? Nombre y marca; con «token», además, el de esa prueba concreta.
+
+    Proxmox devuelve la descripción codificada y con un salto de línea al final («%0A»)."""
+    note = re.search(r'^description: *(.*)$', config, re.M)
+    words = urllib.parse.unquote(note[1]).split() if note else []
+    return (bool(re.search(rf'^hostname: *{PREFIX}', config, re.M))
+            and words[:1] == [MARK] and (not token or token in words))
+
+
+class Unproven(RuntimeError):
+    """La prueba no ha podido hacerse: no dice nada, ni bueno ni malo, del cambio."""
+
+
+# Lo que imprime una descarga que falla por la red, no por el cambio que se prueba.
+OFFLINE = re.compile(r'could not resolve|temporary failure|name resolution|network is unreachable|'
+                     r'no route to host|connection (?:refused|reset|timed out)|i/o timeout|'
+                     r'tls handshake timeout|failed to fetch|no such host', re.I)
+
+
 class Sandbox:
     def __init__(self, node, judge, sleep=time.sleep, clock=time.time):
         self.node, self.judge, self.sleep, self.clock = node, judge, sleep, clock
@@ -62,17 +86,24 @@ class Sandbox:
                 config = self.node.pct('config', str(ct))
             except RuntimeError:
                 continue
-            if re.search(rf'^description: *{MARK}\s*$', config, re.M):
-                self.destroy(ct)
+            if owned(config):
+                try:
+                    self.destroy(ct)
+                except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                    continue        # se volverá a intentar en la próxima prueba
                 gone.append(ct)
         return gone
 
-    def destroy(self, clone):
-        try:
-            self.node.pct('stop', str(clone))
-        except RuntimeError:
-            pass                    # ya estaba parado
-        self.node.pct('destroy', str(clone), '--purge')
+    def destroy(self, clone, token=''):
+        """Solo borra lo que la propia configuración del CT dice que es un clon nuestro."""
+        if not owned(self.node.pct('config', str(clone)), token):
+            raise RuntimeError(f'el CT {clone} no es el clon de esta prueba; no se ha tocado')
+        with politicas.grant(clone):
+            try:
+                self.node.pct('stop', str(clone))
+            except RuntimeError:
+                pass                    # ya estaba parado
+            self.node.pct('destroy', str(clone), '--purge')
 
     # --- sitio --------------------------------------------------------------
     def room(self, config):
@@ -91,47 +122,58 @@ class Sandbox:
         return None
 
     # --- la prueba ----------------------------------------------------------
-    def probe(self, ct, plan):
+    def probe(self, ct, plan, note=lambda step, **data: None):
         """Clona, aplica el plan sin red y dice si todo sigue en pie. Siempre borra el clon.
 
         plan: online (órdenes que descargan, con red), start (órdenes ya sin red), services (los
         que se paran antes de abrir la red), resources (pct set del clon), check (comprobación
-        propia: recibe el CT clon y devuelve problemas).
+        propia: recibe el CT clon y devuelve problemas). note: apunta cada paso en el historial.
         """
         began = self.clock()
-        self.sweep()
-        config = self.node.pct('config', str(ct))
-        why = self.room(config)
+        try:
+            self.sweep()
+            config = self.node.pct('config', str(ct))
+            why = self.room(config)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            why = str(exc)[-200:]
         if why:
             return self.report(False, False, [f'No se ha probado: {why}.'], began)
-        snapshot, clone, notes, tested = f'sandbox_{int(began)}', None, [], True
+        snapshot, clone, notes = f'sandbox_{int(began)}', None, []
+        token, tested = secrets.token_hex(8), False     # hasta aplicar el cambio no se prueba nada
         try:
+            note('snapshot', snapshot=snapshot)
             self.node.snapshot(ct, snapshot)
             clone = int(self.node.host('pvesh', 'get', '/cluster/nextid').strip())
+            note('clon', clon=clone)
             self.node.pct('clone', str(ct), str(clone), '--full', '--snapname', snapshot,
-                          '--hostname', f'{PREFIX}{ct}', '--description', MARK)
-            self.node.pct('set', str(clone), '--net0', network(config, up=False))
-            if plan.get('resources'):
-                self.node.pct('set', str(clone), *plan['resources'])
-            self.node.pct('start', str(clone))
-            self.sleep(BOOT)
-            self.node.run(clone, 'rm', '-f', '/etc/infra/key')     # que no se anuncie al monitor
-            before = self.node.health(clone)
-            self.settle(clone, config, plan)
-            self.sleep(plan.get('settle', BOOT))
-            notes += self.judge(before, self.node.health(clone))
-            if plan.get('check'):
-                notes += plan['check'](clone)
+                          '--hostname', f'{PREFIX}{ct}', '--description', f'{MARK} {token}')
+            with politicas.grant(clone):
+                self.node.pct('set', str(clone), '--net0', network(config, up=False))
+                if plan.get('resources'):
+                    self.node.pct('set', str(clone), *plan['resources'])
+                self.node.pct('start', str(clone))
+                self.sleep(BOOT)
+                self.node.run(clone, 'rm', '-f', '/etc/infra/key')     # que no se anuncie al monitor
+                before = self.node.health(clone)
+                tested = True
+                self.settle(clone, config, plan)
+                self.sleep(plan.get('settle', BOOT))
+                notes += self.judge(before, self.node.health(clone))
+                if plan.get('check'):
+                    notes += plan['check'](clone)
             ok = not notes
         except subprocess.TimeoutExpired as exc:   # no dice nada del cambio: queda sin probar
             step = ' '.join(map(str, exc.cmd))[:120]
             ok, tested = False, False
             notes = [f'No se ha probado: una orden tardó más de {round(exc.timeout)} s ({step}).']
-        except (RuntimeError, OSError) as exc:
-            ok, notes = False, [str(exc)[-300:]]
+        except (RuntimeError, OSError, ValueError, KeyError, IndexError) as exc:
+            if isinstance(exc, Unproven) or OFFLINE.search(str(exc)):
+                tested = False
+            ok, notes = False, [('' if tested else 'No se ha probado: ') + str(exc)[-300:]]
         finally:
-            left = self.cleanup(ct, snapshot, clone)
-        return self.report(ok, tested, notes + left, began)
+            left = self.cleanup(ct, snapshot, clone, token)
+        # «left»: hay algo que borrar todavía; el bot lo reintenta en cada vuelta
+        return dict(self.report(ok, tested, notes + left, began), left=bool(left))
 
     def settle(self, clone, config, plan):
         quiet = ['docker stop $(docker ps -q) 2>/dev/null || true']
@@ -158,18 +200,18 @@ class Sandbox:
             if self.node.run(clone, 'sh', '-c', 'ip -4 route show default').strip():
                 return
             self.sleep(5)
-        raise RuntimeError('el clon no consigue red para descargar')
+        raise Unproven('el clon no consigue red para descargar')
 
-    def cleanup(self, ct, snapshot, clone):
-        left = []
+    def cleanup(self, ct, snapshot, clone, token):
+        left, errors = [], (RuntimeError, OSError, subprocess.TimeoutExpired)
         if clone is not None:
             try:
-                self.destroy(clone)
-            except RuntimeError as exc:
+                self.destroy(clone, token)
+            except errors as exc:
                 left.append(f'No se ha podido borrar el clon {clone}: {str(exc)[-100:]}')
         try:
             self.node.pct('delsnapshot', str(ct), snapshot)
-        except RuntimeError as exc:
+        except errors as exc:
             left.append(f'No se ha podido borrar el snapshot {snapshot}: {str(exc)[-100:]}')
         return left
 
@@ -196,8 +238,10 @@ def main():
     import fcntl
     with open('/run/analisis-cve.lock', 'w') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
-        box = Sandbox(central.Node(), central.worse)
-        result = box.probe(args.ct, dict(online=[], start=[]))
+        node = central.Node()
+        with central.rules(node).permit(args.ct, 'prueba', 'consola', 'prueba a mano') as op:
+            result = Sandbox(node, central.worse).probe(args.ct, dict(online=[], start=[]), op.step)
+            op.finish('probado' if result['ok'] else 'sin pasar', '; '.join(result['notes']))
     print('Probado' if result['tested'] else 'Sin probar', '·', 'bien' if result['ok'] else 'MAL',
           '·', f"{result['minutes']} min")
     for note in result['notes']:

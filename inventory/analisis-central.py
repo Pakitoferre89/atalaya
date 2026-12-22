@@ -25,6 +25,10 @@ from pathlib import Path
 for folder in Path(__file__).resolve().parents[:2]:    # suelto en /root o dentro del repositorio
     sys.path.append(str(folder))
 import ajustes
+import historial
+import politicas
+import recuperacion
+from recuperacion import settled, worse
 try:
     import inteligencia
 except ImportError:        # instalación antigua sin el módulo: se analiza igual
@@ -51,6 +55,12 @@ PATCHES = 'Parches'
 # Lo que nunca se toca solo sale de la configuración; parches-excluir.txt añade más.
 NEVER_PATCH = set(CFG['no_parchear'])
 MIN_FREE_MB = 500
+WATCH = 60          # segundos entre las dos miradas a los contenedores
+# Sin Docker, o con él parado a propósito, no imprime nada; si está en marcha y no contesta, falla.
+CONTAINERS = ('command -v docker >/dev/null || exit 0; systemctl is-active -q docker || exit 0; '
+              'ids=$(docker ps -q) || exit 1; [ -z "$ids" ] || docker inspect --format '
+              "'{{.Name}} {{.State.Status}} {{.RestartCount}} {{.State.StartedAt}} "
+              "{{if .State.Health}}{{.State.Health.Status}}{{end}}' $ids 2>/dev/null; exit 0")
 KEEP_HOURS = 48
 # Solo listas de dependencias y ejecutables ELF: nunca datos ni configuración.
 LISTING = (
@@ -266,13 +276,6 @@ def stamp():
     return datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
 
 
-def worse(before, after):
-    reasons = [f'falla {unit}' for unit in sorted(after[0] - before[0])]
-    reasons += [f'no arranca {name}' for name in sorted(before[1] - after[1])]
-    reasons += [f'nadie escucha en el puerto {port}' for port in sorted(before[2] - after[2])]
-    return reasons
-
-
 # --- Copias de las bases de datos --------------------------------------------
 # Todo lo que sea una base en un CT se copia al nodo cada noche y antes de tocarlo.
 
@@ -472,8 +475,10 @@ def backup_all(node, cts):
     return failed
 
 
-def patchable(cts, skip):
-    return [(ct, name) for ct, name in cts if ct not in NEVER_PATCH and ct not in skip]
+def rules(node):
+    """La política común: la misma para los parches de las 04:00 y para el bot."""
+    return politicas.Policy(CFG, node, excluded(read_local('parches-excluir.txt')),
+                            old=os.path.dirname(STATE))
 
 
 def stale(listing, now):
@@ -482,10 +487,15 @@ def stale(listing, now):
     return [name for name, made in re.findall(r'(antes_parches_(\d{12}))', listing) if made < limit_date]
 
 
-def patch(node, ct, simulate=False):
-    """Parches de seguridad con snapshot previo y marcha atrás si algo deja de funcionar."""
-    if not simulate and not (node.patch_status(ct) or {}).get('estado', '').startswith('REVISAR'):
-        node.expire(ct)
+def patch(node, ct, simulate=False, who='noche', policy=None, **when):
+    """Parches de seguridad con snapshot previo y marcha atrás si algo deja de funcionar.
+
+    Lanza politicas.Refused si la política no deja tocar ese CT."""
+    policy = policy or rules(node)
+    if not simulate:
+        policy.require(ct, 'parches', who, **when)
+        with politicas.grant(ct):
+            node.expire(ct)
     node.refresh(ct)
     details = security_details(node.simulation(ct))
     packages = [name for name, _, _ in details]
@@ -496,29 +506,46 @@ def patch(node, ct, simulate=False):
         print(f'    CT {ct}: instalaría {len(packages)}: {", ".join(packages)}')
         return
 
-    previous = node.patch_status(ct) or {}
-    if previous.get('fallidos') == packages:
+    # Con la versión: si publican una corregida, se vuelve a intentar.
+    wanted = [f'{name} {new}' for name, _, new in details]
+    if (node.patch_status(ct) or {}).get('fallidos') == wanted:
         print(f'    CT {ct}: los mismos parches ya fallaron; se esperan versiones nuevas')
         return
+    count = '1 parche' if len(packages) == 1 else f'{len(packages)} parches'
+    with policy.permit(ct, 'parches', who, f'{count} de seguridad', **when, pedidos=wanted,
+                       versiones=[f'{n} {old} → {new}' for n, old, new in details][:20]) as op:
+        apply_patches(node, ct, op, policy, details, wanted)
+    return True
 
-    def record(state, count=0, failed=None):
+
+def apply_patches(node, ct, op, policy, details, wanted):
+    packages = [name for name, _, _ in details]
+
+    def record(state, result, count=0, failed=None, **data):
+        """El resultado queda en el disco; la actuación se cierra lo último."""
         print(f'    CT {ct}: {state}', flush=True)
+        if result == 'revisar':
+            policy.block(ct, state, data.get('snapshot'), op.id)
         node.save_patch(ct, dict(fecha=stamp(), estado=state, paquetes=count, fallidos=failed,
                                  detalle=[f'{n} {old} → {new}' for n, old, new in details][:20]))
-        return True
+        op.finish(result, state, **data)
 
     if node.free_mb(ct) < MIN_FREE_MB:
-        return record('Sin espacio libre: no se ha tocado')
+        return record('Sin espacio libre: no se ha tocado', 'sin cambios')
     try:
-        backup(node, ct)
-    except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
-        return record(f'Sin copia de la base, no se ha tocado: {str(exc)[-200:]}')
+        copies = backup(node, ct)
+    except politicas.ERRORS as exc:
+        return record(f'Sin copia de la base, no se ha tocado: {str(exc)[-200:]}', 'sin cambios')
+    op.step('copia', copias=[Path(copy).name for copy in copies])
     before = node.health(ct)
     name = 'antes_parches_' + datetime.datetime.now().strftime('%Y%m%d%H%M')
+    op.step('snapshot', snapshot=name)
     try:
         node.snapshot(ct, name)
-    except (RuntimeError, subprocess.TimeoutExpired) as exc:
-        return record(f'Sin snapshot, no se ha tocado: {exc}')
+    except politicas.ERRORS as exc:
+        tidy(node.remove, ct, name)          # por si quedó a medio hacer
+        return record(f'Sin snapshot, no se ha tocado: {exc}', 'sin cambios')
+    op.step('cambio', antes=recuperacion.packed(before))
     restarted = False
     try:
         node.upgrade(ct, packages)
@@ -526,24 +553,68 @@ def patch(node, ct, simulate=False):
         restarted = node.needs_restart(ct)
         if restarted:
             node.restart(ct)
-        reasons = worse(before, node.health(ct))
-    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        reasons = settled(node, ct, before)
+    except politicas.ERRORS as exc:
         reasons = [str(exc)]
-    if reasons:
+    if not reasons:
+        record('Actualizado y reiniciado' if restarted else 'Actualizado', 'hecho', len(packages))
+        return tidy(node.drop_old, ct, name)
+    op.step('vuelta atrás')
+    try:
+        node.rollback(ct, name)
+        missing = settled(node, ct, before)
+        why = f'deshecho pero {"; ".join(missing)} (snapshot {name})' if missing else ''
+    except politicas.ERRORS as exc:
+        why = f'no se pudo volver al snapshot {name}: {exc}'
+    if why:
+        return record(f'REVISAR A MANO, {why}', 'revisar', failed=wanted, snapshot=name,
+                      recuperacion='no ha funcionado')
+    record('Deshecho: ' + '; '.join(reasons), 'deshecho', failed=wanted,
+           recuperacion='vuelta al snapshot, comprobado')
+    tidy(node.drop_old, ct, None)            # ya se volvió a él: no hace falta conservarlo
+
+
+def tidy(task, *args):
+    """Limpieza que puede esperar: si falla, el resultado ya conseguido sigue valiendo."""
+    try:
+        task(*args)
+    except politicas.ERRORS as exc:
+        print(f'    limpieza pendiente: {exc}', file=sys.stderr, flush=True)
+
+
+def night(node, only=None, simulate=False):
+    """Los parches de cada noche: primero lo que un corte dejó a medias, luego las copias y al
+    final los CT uno a uno; Monitoring, si se ha pedido, el último. Devuelve los que fallaron."""
+    policy = rules(node)
+    if not simulate:
+        recuperacion.recover(node, policy)
+        if not only:
+            backup_all(node, running(monitor=True))   # todos, se parcheen o no, y aunque haya carga
+    if not ready('parchear'):
+        print('El nodo está cargado: queda para el siguiente turno.')
+        return []
+    cts = node.eligible() + (node.monitoring() if CFG.get('parchear_monitoring') else [])
+    failed = []
+    for ct, name in [item for item in cts if not only or item[0] in only]:
+        print(f'CT {ct} · {name}…', flush=True)
         try:
-            node.rollback(ct, name)
-            missing = worse(before, node.health(ct))
-            if missing:
-                return record(f'REVISAR A MANO, deshecho pero {"; ".join(missing)} (snapshot {name})',
-                              failed=packages)
-        except (RuntimeError, subprocess.TimeoutExpired) as exc:
-            return record(f'REVISAR A MANO, no se pudo volver al snapshot {name}: {exc}')
-        record('Deshecho: ' + '; '.join(reasons), failed=packages)
-        node.drop_old(ct, None)  # ya se volvió a él: no hace falta conservarlo
-        return True
-    record('Actualizado y reiniciado' if restarted else 'Actualizado', len(packages))
-    node.drop_old(ct, name)
-    return True
+            if simulate and policy.decide(ct, 'parches', 'noche'):
+                raise politicas.Refused(policy.decide(ct, 'parches', 'noche'))
+            done = patch(node, ct, simulate, policy=policy)
+        except politicas.Refused as no:
+            print(f'    CT {ct}: no se toca. {no}', flush=True)
+            continue
+        except politicas.ERRORS as exc:
+            failed.append(ct)
+            print(f'    CT {ct}: ERROR: {exc}', file=sys.stderr, flush=True)
+            continue
+        if done and ct != MONITOR:
+            try:
+                analyze(node, ct)
+            except politicas.ERRORS as exc:
+                failed.append(ct)
+                print(f'    CT {ct}: parcheado, pero sin analizar: {exc}', file=sys.stderr, flush=True)
+    return failed
 
 
 def check_system(data):
@@ -666,7 +737,11 @@ def enrol(node, skip):
             continue
         print(f'CT {ct} · {name}: instalando agente…', flush=True)
         try:
-            node.install(ct)
+            policy = rules(node)
+            policy.require(ct, 'alta', 'noche')
+            with politicas.grant(ct):
+                node.install(ct)
+            policy.journal.note(ct, 'alta', 'noche', 'hecho', 'Agente instalado')
         except (RuntimeError, ValueError, OSError, SystemExit,
                 subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             print(f'    CT {ct} sin agente: {str(exc)[:160]}', flush=True)
@@ -691,8 +766,18 @@ class Node:
                  input=text)
 
     def eligible(self):
-        return [(ct, name) for ct, name in running()
-                if self.run(ct, 'sh', '-c', 'test -s /etc/infra/key && echo si || true').strip()]
+        found = []
+        for ct, name in running():
+            try:
+                if self.run(ct, 'sh', '-c', 'test -s /etc/infra/key && echo si || true').strip():
+                    found.append((ct, name))
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:     # uno colgado no para al resto
+                print(f'CT {ct} no contesta: {exc}', file=sys.stderr, flush=True)
+        return found
+
+    def monitoring(self):
+        """El CT de Monitoring no lleva agente, así que no sale en «eligible»."""
+        return [(ct, name) for ct, name in running(monitor=True) if ct == MONITOR]
 
     def containers(self, ct):
         if not self.run(ct, 'sh', '-c', 'command -v docker || true').strip():
@@ -840,17 +925,35 @@ class Node:
     def free_mb(self, ct):
         return int(self.run(ct, 'df', '-PBM', '/').splitlines()[-1].split()[3].rstrip('M'))
 
+    def working(self, ct):
+        """Contenedor -> (veces reiniciado, desde cuándo), solo los que están bien ahora mismo."""
+        found = {}
+        for line in self.run(ct, 'sh', '-c', CONTAINERS).splitlines():
+            name, state, count, since, *health = line.split()
+            if state == 'running' and (not health or health[0] == 'healthy'):
+                found[name.lstrip('/')] = (count, since)
+        return found
+
     def health(self, ct):
+        """Servicios caídos, contenedores que se sostienen y puertos abiertos.
+
+        Uno que se reinicia en bucle parece en marcha casi siempre: se mira dos veces, y solo
+        cuenta el que sigue siendo el mismo."""
+        docker = self.working(ct)
+        if docker:
+            time.sleep(WATCH)
+            again = self.working(ct)
+            docker = {name for name, seen in docker.items() if again.get(name) == seen}
         failed = self.run(ct, 'systemctl', '--failed', '--plain', '--no-legend')
-        docker = self.run(ct, 'sh', '-c', 'command -v docker >/dev/null &&'
-                          ' docker ps --format "{{.Names}}" || true')
         ports = self.run(ct, 'ss', '-ltnH')
         return ({line.split()[0] for line in failed.splitlines() if line.strip()},
-                set(docker.split()),
+                set(docker),
                 {line.split()[3].rsplit(':', 1)[1] for line in ports.splitlines() if line.strip()
                  and not line.split()[3].startswith(('127.', '[::1]'))})
 
     def pct(self, *args):
+        if args[0] in politicas.CHANGES:
+            politicas.check(args[1])
         done = subprocess.run(['pct', *args], capture_output=True, text=True, timeout=900)
         if done.returncode:
             raise RuntimeError(f'pct {args[0]}: {done.stderr.strip()[-200:]}')
@@ -866,6 +969,7 @@ class Node:
         self.pct('snapshot', str(ct), name)
 
     def upgrade(self, ct, packages):
+        politicas.check(ct)
         self.run(ct, 'env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install', '--only-upgrade',
                  '-y', '-q', '-o', 'Dpkg::Options::=--force-confdef',
                  '-o', 'Dpkg::Options::=--force-confold', *packages, timeout=1800)
@@ -880,11 +984,27 @@ class Node:
         time.sleep(90)  # arranque del CT y de sus contenedores
 
     def rollback(self, ct, name):
-        self.pct('stop', str(ct))
+        try:
+            self.pct('stop', str(ct))
+        except RuntimeError as exc:         # ya estaba parado; si no, lo dirá la vuelta atrás
+            print(f'    CT {ct}: {exc}', file=sys.stderr, flush=True)
         try:
             self.pct('rollback', str(ct), name)
         finally:
+            self.wake(ct)
+
+    def wake(self, ct):
+        """Que un tropiezo al arrancar no deje el CT parado."""
+        try:
             self.pct('start', str(ct))
+        except (RuntimeError, subprocess.TimeoutExpired):
+            time.sleep(15)
+            if 'running' not in self.pct('status', str(ct)):
+                self.pct('start', str(ct))
+
+    def remove(self, ct, name):
+        if name in self.pct('listsnapshot', str(ct)):
+            self.pct('delsnapshot', str(ct), name)
 
     def drop_old(self, ct, keep):
         for name in re.findall(r'antes_parches_\d{12}', self.pct('listsnapshot', str(ct))):
@@ -903,9 +1023,7 @@ class Node:
             return None
 
     def save_patch(self, ct, result):
-        os.makedirs(os.path.dirname(STATE), exist_ok=True)
-        with open(f'{os.path.dirname(STATE)}/parches-{ct}.json', 'w', encoding='utf-8') as out:
-            json.dump(result, out)
+        historial.write_atomic(f'{os.path.dirname(STATE)}/parches-{ct}.json', json.dumps(result))
 
     def history(self, ct):
         try:
@@ -1063,12 +1181,11 @@ def main():
         import fcntl  # solo existe en Linux
         lock = open('/run/analisis-cve.lock', 'w')
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if args.accion == 'parchear' and not args.simular and not args.ct:
-            backup_all(node, running(monitor=True))   # todos, se parcheen o no, y aunque haya carga
-        if not ready(args.accion):
+        if args.accion != 'parchear' and not ready(args.accion):
             print('El nodo está cargado: queda para el siguiente turno.')
             return 0
     if args.accion == 'vigilar':
+        recuperacion.recover(node, rules(node))
         enrol(node, excluded(read_local('analisis-excluir.txt')))
     cts = node.eligible()
     if args.ct:
@@ -1080,16 +1197,7 @@ def main():
         review(node, cts)
         return 0
     if args.accion == 'parchear':
-        failed = []
-        for ct, name in patchable(cts, excluded(read_local('parches-excluir.txt'))):
-            print(f'CT {ct} · {name}…', flush=True)
-            try:
-                if patch(node, ct, args.simular):
-                    analyze(node, ct)
-            except (RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
-                failed.append(ct)
-                print(f'    CT {ct}: ERROR: {exc}', file=sys.stderr, flush=True)
-        return 1 if failed else 0
+        return 1 if night(node, args.ct, args.simular) else 0
     state, present = load_state(), inventory(node, cts)
     if args.accion == 'vigilar':
         fresh = changed(state, present)

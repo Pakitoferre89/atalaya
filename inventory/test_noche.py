@@ -1,0 +1,265 @@
+"""Una noche completa de automatizaciones con fallos provocados, sobre el Proxmox simulado.
+
+Tarde: se buscan novedades y se programan. 04:00: parches. 04:30–07:00: lo programado. Y otra vez
+al día siguiente. Se repite haciendo fallar cada orden, una por una, y cortando el servicio en
+cada una. Pase lo que pase tienen que cumplirse las reglas de «Noche.check».
+
+    python3 inventory/test_noche.py            todo (reparte el barrido entre los procesadores)
+"""
+import concurrent.futures
+import contextlib
+import json
+import os
+import unittest
+from unittest import mock
+
+from test_regresiones import DAY, FOUR, Escenario, central
+from simulador import Corte, Equipo, contenedor
+
+import historial
+import politicas
+
+STEP = int(os.environ.get('ATALAYA_BARRIDO') or 4)      # una de cada cuatro órdenes; con 1, todas (antes de publicar)
+
+
+class Noche(Escenario):
+    def setUp(self):
+        super().setUp()
+        house = self.house
+        house.waits = 1800                      # menos vueltas vacías: el barrido repite esto miles de veces
+        house.cts[112].inside['pending'] = [('openssl', '1', '2')]                       # bien
+        house.cts[113] = Equipo('vpn', pending=[('libssl', '1', '2')], containers={
+            'vpn-1': contenedor('sha256:vpn')})                                          # se deshace
+        house.cts[114] = Equipo('correo', store='data2', pending=[('postfix', '1', '2')])   # ni eso
+        house.cts[110].inside['pending'] = [('curl', '1', '2')]                          # solo con botón
+        house.bad.update({('libssl', '2'): 'bucle', ('postfix', '2'): 'servicio'})
+        house.broken_rollback = {114}
+        house.registry['mysql:8'] = 'sha256:nueva'
+        house.published['adguard'] = '0.108.0'
+        self.mine = {ct: dict(machine.conf) for ct, machine in house.cts.items()}
+
+    def act(self, task, *args):
+        """Una tarea; si se corta la luz, vuelve y el servicio arranca de cero."""
+        try:
+            task(*args)
+        except Corte:
+            self.house.reboot()
+            while True:
+                try:
+                    return self.start()
+                except Corte:
+                    self.house.reboot()
+        except Exception as exc:                # el temporizador falla y se repite mañana
+            print('termina con error:', repr(exc))
+
+    def turns(self, until):
+        while self.house.now < until:
+            self.act(self.turn)
+            self.house.now += 60
+
+    def whole(self, days=2):
+        """La tarde, la noche y la mañana, tantos días como se pidan."""
+        for day in range(days):
+            self.state['scanned'] = 0
+            self.turns(self.house.now + 1800)
+            self.house.now = max(self.house.now, FOUR + day * DAY)
+            self.act(central_night)
+            self.turns(FOUR + day * DAY + 3 * 3600 + 900)
+            self.house.now = FOUR + day * DAY + 12 * 3600
+
+    # --- lo que tiene que cumplirse siempre --------------------------------------
+    def check(self):
+        house, blocks, found = self.house, json.loads(self.read('bloqueos.json') or '{}'), []
+        found += house.faults
+        for ct, conf in self.mine.items():
+            if ct not in house.cts:
+                found.append(f'ya no existe el CT {ct}')
+        if self.changes(150):
+            found.append(f'se ha tocado el CT ajeno: {self.changes(150)}')
+        if self.changes(110):
+            found.append(f'se ha tocado Monitoring sin pedirlo: {self.changes(110)}')
+        for ct, machine in house.cts.items():
+            if ct not in self.mine:
+                found.append(f'queda el clon {ct}')
+                continue
+            if any(name.startswith('sandbox_') for name in machine.snaps):
+                found.append(f'CT {ct}: queda un snapshot de prueba')
+            lock = blocks.get(str(ct))
+            if lock:
+                late = [what for when, who, what in house.touched if who == ct and when > lock['desde']]
+                if late:
+                    found.append(f'CT {ct} bloqueado y cambiado después: {late}')
+                if not any((machine.name in t or f'CT {ct}' in t) and 'bloqueado' in t for t in house.texts()):
+                    found.append(f'CT {ct} bloqueado sin avisar')
+                continue
+            if not machine.running or machine.lock:
+                found.append(f'CT {ct} parado o con candado «{machine.lock}» y sin bloquear')
+            sick = [n for n, c in machine['containers'].items() if c['crash'] or c['state'] != 'running' or c['health']]
+            if machine['failed'] or sick or not machine.inside['web']:
+                found.append(f"CT {ct} mal y sin bloquear: {machine['failed']} {sick}")
+            if {k: machine.conf.get(k) for k in ('cores', 'memory', 'swap')} != \
+                    {k: self.mine[ct].get(k) for k in ('cores', 'memory', 'swap')}:
+                found.append(f"CT {ct}: recursos sin devolver, {machine.conf['cores']} núcleos")
+        for ct, word in ((100, 'AdGuard'), (102, 'mysql:8')):
+            changed = [when for when, who, what in house.touched if who == ct and what in ('app', 'imagen')]
+            told = [m['at'] for m in house.messages.values() if word in m['first'] and 'Se aplicará sola' in m['first']]
+            if changed and not any(at < changed[0] for at in told):
+                found.append(f'CT {ct}: aplicado sin aviso entregado')
+        found += [f"actuación sin cerrar: {op['tipo']} del CT {op['ct']}" for op in historial.Journal().open()]
+        if json.loads(self.read('avisos.json') or '[]'):
+            found.append('quedan avisos sin entregar')
+        return found
+
+    def read(self, name):
+        path = self.folder / 'datos' / name
+        return path.read_text(encoding='utf-8') if path.exists() else ''
+
+    def fine(self):
+        self.assertEqual(self.check(), [])
+
+
+def central_night():
+    central.night(central.Node())
+
+
+class UnaNoche(Noche):
+    def test_a_normal_night(self):
+        self.whole()
+        self.fine()
+        house = self.house
+        self.assertEqual(house.cts[112]['pending'], [])                          # parcheado
+        self.assertEqual(house.cts[100]['version'], '0.108.0')                   # actualizada sola
+        self.assertEqual(house.cts[102]['containers']['tienda-db-1']['image'], 'sha256:nueva')
+        self.assertIn('Deshecho', central.Node().patch_status(113)['estado'])    # vuelve atrás
+        self.assertEqual(list(json.loads(self.read('bloqueos.json'))), ['114'])  # y este, a mano
+        done = {(op['ct'], op['tipo'], op['resultado']) for op in historial.Journal().operations()}
+        self.assertLessEqual({(112, 'parches', 'hecho'), (113, 'parches', 'deshecho'), (114, 'parches', 'revisar'),
+                              (100, 'app', 'hecho'), (102, 'imagen', 'hecho')}, done)
+
+    def test_a_blocked_ct_gets_nothing_ever_even_after_restarting(self):
+        self.whole(1)
+        since = self.house.now
+        self.house.broken_rollback, self.house.bad = set(), {}
+        self.house.cts[114].inside['pending'] = [('postfix', '1', '3'), ('curl', '1', '2')]
+        for day in range(1, 5):
+            self.start()
+            self.state['scanned'] = 0
+            self.turns(self.house.now + 1800)
+            self.house.now = FOUR + day * DAY
+            self.act(central_night)
+            self.turns(FOUR + day * DAY + 4 * 3600)
+            self.house.now = FOUR + day * DAY + 12 * 3600
+        self.assertEqual(self.changes(114, since), [])
+
+    def test_once_reviewed_it_is_looked_after_again(self):
+        self.whole(1)
+        self.house.broken_rollback, self.house.bad = set(), {}
+        self.house.cts[114].inside.update(pending=[('postfix', '1', '3')], failed=set())
+        self.house.press('Ya lo he revisado', 'correo')
+        self.act(self.turn)
+        self.assertIn('114', json.loads(self.read('bloqueos.json')))             # aún falta confirmar
+        self.house.press('Confirmar', 'Seguro')
+        self.act(self.turn)
+        self.house.now = FOUR + DAY
+        self.act(central_night)
+        self.assertEqual(self.house.cts[114]['pending'], [])
+
+    def test_telegram_down_at_any_time(self):
+        for start, end in ((0, FOUR - 7200), (FOUR - 1800, FOUR + 5400), (FOUR + 1500, FOUR + 4 * 3600), (FOUR, FOUR + DAY)):
+            with self.subTest(start=start, end=end):
+                self.setUp()
+                self.house.silent = lambda now: start <= now < end
+                self.whole(3)
+                self.fine()
+
+    def test_without_internet_nothing_is_applied_blindly(self):
+        self.house.clone_net = False
+        self.house.published = {}
+        self.house.silent = lambda now: now < FOUR
+        self.whole()
+        self.fine()
+        self.assertEqual([c for c in self.changes(102) if c == 'imagen'], [])
+
+    def test_the_number_of_the_clone_is_taken_by_another(self):
+        self.house.next_id = 150
+        self.whole()
+        self.fine()
+
+    def test_storage_fills_up_in_the_middle(self):
+        self.house.trap = lambda argv: self.fill() if 'snapshot' in argv and '113' in argv else None
+        self.whole()
+        self.assertEqual(self.check(), [])
+        self.assertTrue(any('Almacén' in text for text in self.house.texts()))
+
+    def fill(self):
+        self.house.storage['local-lvm'][1] = 95.0
+
+    def test_the_disk_of_the_node_is_full_and_nothing_can_be_written(self):
+        real, now = historial.write_atomic, self.house
+
+        def full(path, text):
+            if FOUR + 600 < now.now < FOUR + 7200:
+                raise OSError(28, 'No space left on device')
+            return real(path, text)
+        with mock.patch.object(historial, 'write_atomic', full):
+            self.whole(3)
+        self.fine()
+
+    def test_several_restarts_in_a_row(self):
+        """El servicio se cae una y otra vez: cada 40 órdenes."""
+        count = [0]
+
+        def trap(argv):
+            count[0] += 1
+            return 'corte después' if count[0] % 40 == 0 and count[0] < 1200 else None
+        self.house.trap = trap
+        self.whole(3)
+        self.house.trap = None
+        self.turns(self.house.now + 3600)
+        self.fine()
+
+
+def one(how, at):
+    """La noche entera haciendo fallar solo la orden número «at». Devuelve lo que se incumple."""
+    test = Noche('fine')
+    test.setUp()
+    # El historial, en memoria: el antivirus de Windows tarda más en abrirlo que la noche entera.
+    disk = []
+    for patcher in (
+            mock.patch.object(historial.Journal, '_append', lambda self, event: disk.append(json.dumps(event).encode())),
+            mock.patch.object(historial.Journal, 'raw', lambda self: b'\n'.join(disk))):
+        patcher.start()
+        test.addCleanup(patcher.stop)
+    count, broken = [0], []
+
+    def trap(argv):
+        count[0] += 1
+        if count[0] == at:
+            broken.append(' '.join(argv)[:110])
+            return how
+        return None
+    try:
+        test.house.trap = trap
+        test.whole()
+        return count[0], [f'{how} en la orden {at} ({broken[0] if broken else "?"}): {p}' for p in test.check()]
+    except Exception as exc:
+        return count[0], [f'{how} en la orden {at} ({broken}): {type(exc).__name__}: {exc}']
+    finally:
+        test.doCleanups()
+
+
+class Barrido(unittest.TestCase):
+    """Cada orden de la noche, una por una: falla, tarda demasiado o se corta justo antes o después."""
+
+    def test_every_order_failing_or_being_cut(self):
+        total, _ = one('nada', 0)
+        cases = [(how, at) for how in ('falla', 'tarda', 'corte', 'corte después') for at in range(1, total + 1, STEP)]
+        with concurrent.futures.ProcessPoolExecutor() as pool:
+            results = list(pool.map(one, *zip(*cases), chunksize=8))
+        wrong = [line for _, lines in results for line in lines]
+        print(f'{len(cases)} noches con un fallo; {total} órdenes por noche')
+        self.assertEqual(wrong[:25], [], f'{len(wrong)} incumplimientos')
+
+
+if __name__ == '__main__':
+    unittest.main()

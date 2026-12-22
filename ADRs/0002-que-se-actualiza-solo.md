@@ -1,7 +1,7 @@
 # ADR 0002 · Qué se actualiza solo y qué pide permiso
 
 - **Estado:** aceptada e implementada; las propuestas de imagen faltan por estrenar
-- **Fecha:** 2026-12-20
+- **Fecha:** 2026-12-20; puesta al día el 2026-12-22
 
 ## Contexto
 
@@ -17,14 +17,21 @@ El panel de seguridad mostraba fallos con corrección publicada que nada instala
 
 - Parches de las 04:00: seguridad y revisiones estables de Debian. Nada de repositorios de
   terceros (Docker, Node) ni *backports*. En Ubuntu, solo seguridad.
-- Qué contenedores quedan fuera lo decide cada casa (`no_parchear`).
+- Con `sandbox.automatico`, también las aplicaciones, las imágenes de terceros y las reconstrucciones
+  que han pasado la prueba en un clon ([ADR 0003](0003-probar-en-un-clon.md)). Viene apagado.
+- Qué contenedores quedan fuera lo decide cada casa (`no_parchear`), y vale para todo lo automático:
+  parches, aplicaciones, imágenes y reconstrucciones. Con botón sí se pueden actualizar.
+- El contenedor de Monitoring no entra en la noche salvo que se pida con `parchear_monitoring`: si
+  se estropeara, no habría quien avisara. Sus parches llegan con botón.
 
 **Pide permiso**
 
 - El agente propone una vez que la última fase de cada `Dockerfile` actualice el sistema de su
   base, y `npm` si es Node. El despliegue pasa `PARCHES=<fecha>` para que Docker no reutilice la
   capa. Si la propuesta se cierra sin integrar, no se repite.
-- Desplegar, actualizar aplicaciones y cambiar un paquete por otro.
+- Desplegar código nuevo y cambiar un paquete por otro: siempre.
+- Actualizar aplicaciones e imágenes de terceros, mientras `sandbox.automatico` esté apagado o si no
+  se pudieron probar en un clon.
 - Subir una imagen fijada a una versión exacta a la más nueva de su serie. El agente propone el
   cambio de etiqueta en el `docker-compose.yml`, con las etiquetas publicadas de la propia imagen;
   las series posteriores no se proponen.
@@ -32,7 +39,7 @@ El panel de seguridad mostraba fallos con corrección publicada que nada instala
 **Avisa**
 
 - Cuántos fallos críticos están sin corrección y, cuando sale una, dónde y cómo se aplica.
-- Las imágenes de terceros con versión nueva.
+- Las imágenes de terceros con versión nueva, cuando no hay clon de pruebas.
 
 **Recursos temporales**
 
@@ -47,8 +54,8 @@ El panel de seguridad mostraba fallos con corrección publicada que nada instala
   lo que corre encima.
 - **Que el agente reciba los hallazgos de cada imagen:** más piezas para el mismo resultado, porque
   actualizar la base al construir no depende de qué fallo sea.
-- **Actualizar las bases de datos solas:** requiere copia previa; se ofrecen con botón después
-  de probarlas en un clon ([ADR 0003](0003-probar-en-un-clon.md)).
+- **Actualizar las bases de datos solas sin probarlas:** solo entran de noche si antes pasaron la
+  prueba en un clon, y siempre con copia previa.
 
 ## Consecuencias
 
