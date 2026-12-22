@@ -10,6 +10,8 @@ const PERIODOS = [['now-15m', '15 min'], ['now-1h', '1 h'], ['now-3h', '3 h'], [
 
 // Los detalles que se dibujan al abrirlos (las tablas de cientos de filas).
 const cuerpos = [];
+// Las filas de las listas enormes, sin montar. La página solo lleva las que se están viendo.
+const guardadas = [], ENORME = 150;
 
 // Los filtros de la sección que usa esta subpestaña. Son los del PC y viajan en la dirección.
 function filtros(D, url) {
@@ -76,10 +78,32 @@ function armazon(D, cuerpo, periodo = PERIODO, espera = false, url = '', hora = 
 
 // Una lista larga enseña las primeras; buscar o filtrar mira en todas.
 const PRIMERAS = 5, SIGUIENTES = 25;
+const LETRAS = {amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'"};
+const alPie = texto => texto.replace(/&(amp|lt|gt|quot|#39);/g, (_, k) => LETRAS[k]).toLocaleLowerCase('es');
+// Las filas guardadas que tienen ese estado y ese texto.
+function coinciden(filas, filtro, texto) {
+  if (!filtro && !texto) return filas;
+  filas.claves = filas.claves || filas.map(f => [alPie((f.match(/ data-fila="([^"]*)"/) || ['', ''])[1]), alPie((f.match(/ data-texto="([^"]*)"/) || ['', f.replace(/<[^>]*>/g, ' ')])[1])]);
+  const estado = (filtro || '').toLocaleLowerCase('es');
+  return filas.filter((_, i) => (!estado || filas.claves[i][0] === estado) && (!texto || filas.claves[i][1].includes(texto)));
+}
+const montadas = new WeakMap();                          // qué filas tiene puestas cada lista enorme
 function filtrar(lista, yo) {
   const mio = yo.listas[lista.dataset.lista] || {}, texto = (yo.busca || '').trim().toLocaleLowerCase('es');
-  const filas = [...lista.querySelectorAll('[data-fila]')], primeras = Number(lista.dataset.primeras ?? PRIMERAS), tope = texto ? SIGUIENTES + (mio.tope || 0) : mio.tope || primeras;
+  const todas = guardadas[lista.dataset.guardadas], filas = todas ? [] : [...lista.querySelectorAll('[data-fila]')], primeras = Number(lista.dataset.primeras ?? PRIMERAS), tope = texto ? SIGUIENTES + (mio.tope || 0) : mio.tope || primeras;
   let vistas = 0, posibles = 0;
+  if (todas) {
+    const valen = coinciden(todas, mio.filtro, texto), ahora = valen.slice(0, tope), antes = montadas.get(lista) || [], ul = lista.querySelector('ul');
+    const sigue = antes.length <= ahora.length && antes.every((f, i) => f === ahora[i]);      // «Mostrar más» solo añade
+    if (!sigue || !antes.length) ul.replaceChildren();
+    const nuevas = lista.ownerDocument.createElement('ul');
+    nuevas.innerHTML = enMovil(ahora.slice(sigue ? antes.length : 0).join(''));
+    yo.enganchar(nuevas);
+    ul.append(...nuevas.childNodes);
+    montadas.set(lista, ahora);
+    posibles = valen.length;
+    vistas = ahora.length;
+  }
   for (const fila of filas) {
     const vale = (!mio.filtro || fila.dataset.fila === mio.filtro) && (!texto || (fila.dataset.texto || fila.textContent).toLocaleLowerCase('es').includes(texto));
     posibles += vale;
@@ -125,9 +149,121 @@ function repartir(main) {
   for (const t of tarjetas) columnas[columnas[1].offsetHeight < columnas[0].offsetHeight ? 1 : 0].append(t);
 }
 
+// --- El puente. Al cambiar de sitio, Grafana quita la vista entera, menú incluido, y no pinta la siguiente hasta tener
+// sus datos. Mientras tanto se enseña, fuera de su panel, lo último que se vio de ese sitio o su hueco con el menú puesto.
+const FOTO = 15 * 60e3, FOTOS = 12, PUENTE = 15e3;      // cuánto vale una foto, cuántas se guardan y cuánto aguanta el puente
+
+// Con qué filtros y periodo se está viendo, sin la subpestaña ni lo que pone Grafana.
+const condiciones = search => [...new URLSearchParams(search)].filter(([k]) => /^(var-|from$|to$)/.test(k)).map(p => p.join('=')).sort().join('&');
+
+// A qué sección y subpestaña del móvil lleva un enlace; nada si sale de aquí o si ya se está en ella.
+function destino(href, base) {
+  const va = new URL(href, base), aqui = new URL(base), uid = (va.pathname.match(/^\/d\/(infra-movil[\w-]*)/) || [])[1];
+  if (!uid || va.origin !== aqui.origin) return null;
+  const vista = va.searchParams.get('dtab') || '';
+  if (aqui.pathname.split('/')[2] === uid && (!vista || vista === pestana(VISTA))) return null;
+  return {uid, vista, suelto: ![...va.searchParams.keys()].some(k => !/^(kiosk|dtab)$/.test(k))};
+}
+
+// La foto vale si es reciente y se tomó con los mismos filtros con los que se va a abrir.
+function fotoDe(fotos, va, uid, con, ahora) {
+  const foto = fotos[va.uid + '|' + va.vista];
+  if (!foto || ahora - foto.cuando > FOTO) return null;
+  return (va.uid === uid ? foto.con === con : va.suelto && foto.limpio) ? foto : null;
+}
+
+function tender(raiz, va, win) {
+  const sitio = win.atalayaMovil, doc = win.document, uidDe = s => enlaceMovil('/d/' + s[0]).split(/[/?]/)[2];
+  const lugar = SECCIONES.findIndex(s => uidDe(s) === va.uid), antes = Number(raiz.dataset.lugar);
+  if (lugar < 0) return;
+  const foto = fotoDe(sitio.fotos || {}, va, win.location.pathname.split('/')[2], condiciones(win.location.search), Date.now());
+  const vista = (foto ? foto.nodo : raiz).cloneNode(true), $ = q => vista.querySelector(q), main = $('main'), barra = $('.barra');
+  const marcar = (nodos, cual) => nodos.forEach((n, i) => { n.classList.toggle('on', i === cual); i === cual ? n.setAttribute('aria-current', 'page') : n.removeAttribute('aria-current'); });
+  vista.classList.remove('con-hoja', 'buscando');
+  for (const n of vista.querySelectorAll('.hoja')) n.classList.remove('arriba');
+  main.className = '';
+  let baja = 0;
+  if (foto) baja = foto.yo.y;
+  else {
+    vista.classList.remove('movido', 'bajado');
+    main.innerHTML = '<section class="card hueso"></section><section class="card hueso"></section>';
+    $('.hora').textContent = 'Actualizando…';
+    const [ctl, ...otros] = vista.querySelectorAll('.ctl');
+    otros.forEach(n => n.remove());
+    if (lugar !== antes) {
+      $('h1').textContent = $('.marca b[aria-hidden]').textContent = SECCIONES[lugar][1];
+      ctl.replaceChildren();
+      ctl.classList.add('hueco');
+    } else {
+      const cual = VISTAS.findIndex(v => pestana(v) === va.vista), lista = ctl.querySelector('.sel.vistas span'), seg = [...ctl.querySelectorAll('[data-vista]')];
+      if (lista && VISTAS[cual]) lista.textContent = VISTAS[cual];
+      if (seg.length) marcar(seg, cual);
+    }
+  }
+  vista.dataset.lugar = lugar;
+  marcar([...barra.querySelectorAll('a,button')], Math.min(lugar, FIJAS));
+
+  // La luz del menú y el segmentado se deslizan; el contenido entra desde su lado.
+  const orden = lugar * 100 + (lugar === antes ? Math.max(0, VISTAS.findIndex(v => pestana(v) === va.vista)) : 0);
+  const viejo = sitio.puente ? sitio.puente.orden : sitio.orden;
+  main.classList.add(orden >= viejo ? 'entra' : 'vuelve');
+  const seg = lugar === antes && $('.seg');
+  barra.style.setProperty('--i', Math.min(antes, FIJAS));
+  if (seg) seg.style.setProperty('--i', viejo % 100);
+
+  // Lleva los estilos de su panel: las clases de quienes lo envuelven.
+  const caja = doc.createElement('div'), clases = new Set();
+  for (let n = raiz.parentElement, i = 0; n && i < 3 && n !== doc.body; n = n.parentElement, i++) n.classList.forEach(c => /^css-/.test(c) && clases.add(c));
+  const hueco = raiz.getBoundingClientRect();
+  caja.id = 'atalaya-puente';
+  caja.className = [...clases].join(' ');
+  Object.assign(caja.style, {zIndex: 2}, raiz.classList.contains('pleno') ? {position: 'fixed', inset: '0'}
+    : {position: 'fixed', left: hueco.left + 'px', top: hueco.top + 'px', width: hueco.width + 'px', height: hueco.height + 'px'});
+  caja.append(vista);
+  quitarPuente(win);
+  doc.body.append(caja);
+  const rollo = $('.rollo');
+  rollo.scrollTop = baja;
+  if (foto) rollo.onscroll = () => { foto.yo.y = rollo.scrollTop; asomar(vista, rollo.scrollTop); };
+  barra.getBoundingClientRect();
+  win.requestAnimationFrame(() => { barra.style.setProperty('--i', Math.min(lugar, FIJAS)); if (seg) seg.style.setProperty('--i', orden % 100); });
+
+  // Desde el puente se puede seguir navegando; lo demás espera a la vista de verdad.
+  vista.onclick = ev => {
+    const nodo = ev.target.closest('a,button,.tapa');
+    if (!nodo) return;
+    const mas = nodo.dataset.hoja === 'mas' && !vista.classList.contains('con-hoja');
+    if (nodo.matches('a')) {
+      const sigue = destino(nodo.href, win.location.href);
+      if (nodo.matches('.on')) { ev.preventDefault(); ev.stopPropagation(); }
+      else if (sigue) { tender(vista, sigue, win); return; }
+      else if (!nodo.matches('.escritorio')) return;
+    }
+    vista.classList.toggle('con-hoja', mas);
+    $('#hoja-mas').classList.toggle('arriba', mas);
+  };
+  const quitar = () => quitarPuente(win);
+  sitio.puente = {caja, va, orden, foto: !!foto, quitar, reloj: win.setTimeout(quitar, PUENTE)};
+  win.addEventListener('popstate', quitar, {once: true});
+}
+
+function quitarPuente(win) {
+  const puente = (win.atalayaMovil || {}).puente;
+  if (!puente) return;
+  win.clearTimeout(puente.reloj);
+  win.removeEventListener('popstate', puente.quitar);
+  puente.caja.remove();
+  win.atalayaMovil.puente = null;
+}
+
+// Al bajar, la cabecera toma fondo enseguida y, cuando el título ya no se ve, lo enseña ella.
+const asomar = (raiz, y) => { raiz.classList.toggle('movido', y > 4); raiz.classList.toggle('bajado', y > 46); };
+
 // Pinta sin perder el sitio: cada minuto llegan datos y solo cambia el contenido; el menú no se toca.
 function montar(context, html, win = window) {
   const caja = context.element, sitio = win.atalayaMovil = win.atalayaMovil || {}, doc = win.document;
+  const puente = sitio.puente, uid = win.location.pathname.split('/')[2];
+  const cruzado = !!puente && puente.va.uid === uid && (!puente.va.vista || puente.va.vista === pestana(VISTA));
   const yo = sitio[PAGE + VISTA] = sitio[PAGE + VISTA] || {y: 0, abiertos: {}, listas: {}, busca: ''};
   const activo = doc.activeElement;
   if (activo && caja.contains(activo) && /^(INPUT|SELECT)$/.test(activo.tagName)) return;   // se está escribiendo
@@ -151,7 +287,7 @@ function montar(context, html, win = window) {
 
   // Llegar a una sección: el contenido entra desde su lado y la luz del menú se desliza hasta ella.
   const lugar = Number(raiz.dataset.lugar), orden = lugar * 100 + VISTAS.indexOf(VISTA), barra = raiz.querySelector('.barra'), dedo = raiz.querySelector('.seg');
-  if (!igual && sitio.orden !== undefined && sitio.orden !== orden) {
+  if (!igual && !cruzado && sitio.orden !== undefined && sitio.orden !== orden) {
     main.classList.add(orden > sitio.orden ? 'entra' : 'vuelve');
     const antes = Math.min(Math.floor(sitio.orden / 100), FIJAS), aqui = Math.min(lugar, FIJAS);
     const desliza = (nodo, de, a) => { nodo.style.setProperty('--i', de); nodo.getBoundingClientRect(); win.requestAnimationFrame(() => nodo.style.setProperty('--i', a)); };
@@ -159,6 +295,8 @@ function montar(context, html, win = window) {
     else if (dedo && Math.floor(sitio.orden / 100) === lugar) desliza(dedo, sitio.orden % 100, VISTAS.indexOf(VISTA));
   }
   sitio.orden = orden;
+  const viajar = href => { const va = destino(href, win.location.href); if (va) tender(raiz, va, win); };
+  const verVista = v => { viajar(`${win.location.pathname}?dtab=${encodeURIComponent(pestana(v))}`); ir({dtab: pestana(v)}); };
 
   // Los filtros viajan también a la versión de escritorio.
   const fuera = raiz.querySelector('.escritorio'), base = fuera.dataset.base = fuera.dataset.base || fuera.getAttribute('href');
@@ -179,11 +317,14 @@ function montar(context, html, win = window) {
     d.insertAdjacentHTML('beforeend', enMovil(cuerpos[d.dataset.cuerpo]()));
     quieto(d);
   };
-  for (const d of raiz.querySelectorAll('details[data-k]')) {
-    if (yo.abiertos[d.dataset.k] ?? d.open) { d.open = true; abrir(d); } else d.open = false;
-    d.ontoggle = () => { yo.abiertos[d.dataset.k] = d.open; abrir(d); };
-  }
-  quieto(main);
+  yo.enganchar = nodo => {
+    for (const d of nodo.querySelectorAll('details[data-k]')) {
+      if (yo.abiertos[d.dataset.k] ?? d.open) { d.open = true; abrir(d); } else d.open = false;
+      d.ontoggle = () => { yo.abiertos[d.dataset.k] = d.open; abrir(d); };
+    }
+    quieto(nodo);
+  };
+  yo.enganchar(main);
   // El orden elegido vale para todas las listas de equipos y se recuerda.
   const guardado = () => { try { return win.localStorage.getItem('atalaya-orden'); } catch { return null; } };
   const colocar = (l, clave, suave) => {
@@ -209,7 +350,7 @@ function montar(context, html, win = window) {
   repartir(main);
   mira.observe(raiz);
   if (Math.abs(rollo.scrollTop - yo.y) > 1) rollo.scrollTop = yo.y;
-  const cima = () => raiz.classList.toggle('bajado', rollo.scrollTop > 46);
+  const cima = () => asomar(raiz, rollo.scrollTop);
   cima();
   rollo.onscroll = () => { yo.y = rollo.scrollTop; cima(); };
 
@@ -229,7 +370,7 @@ function montar(context, html, win = window) {
   raiz.onchange = ev => {
     const campo = ev.target;
     if (campo.matches('[data-periodo]')) { campo.blur(); ir({from: campo.value, to: 'now'}); }
-    else if (campo.matches('[data-vistas]')) { campo.blur(); if (campo.value !== VISTA) { main.classList.add('sale'); ir({dtab: pestana(campo.value)}); } }
+    else if (campo.matches('[data-vistas]')) { campo.blur(); if (campo.value !== VISTA) verVista(campo.value); }
     else if (campo.matches('[data-var]')) { campo.blur(); ir({['var-' + campo.dataset.var]: campo.value}); }
     else if (campo.matches('[data-filtro]')) { campo.blur(); campo.closest('label').querySelector('span').textContent = campo.selectedOptions[0].textContent; cambiar(campo, {filtro: campo.value, tope: 0}); }
     else if (campo.matches('[data-orden]')) {
@@ -248,12 +389,12 @@ function montar(context, html, win = window) {
     else if (nodo.matches('summary')) nodo.parentElement.classList.add('recien');
     else if (nodo.matches('.barra a,.hoja a:not(.escritorio)')) {
       if (nodo.matches('.on')) { ev.preventDefault(); ev.stopPropagation(); subir(''); rollo.scrollTo({top: 0, behavior: 'smooth'}); return; }
-      if (nodo.matches('.barra a')) barra.style.setProperty('--i', [...barra.querySelectorAll('a')].indexOf(nodo));
       subir('');
-      main.classList.add('sale');
+      viajar(nodo.href);
     }
+    else if (nodo.matches('a')) viajar(nodo.href);
     else if (nodo.dataset.hoja) subir(sitio.hoja === nodo.dataset.hoja ? '' : nodo.dataset.hoja);
-    else if (nodo.dataset.vista) { if (nodo.dataset.vista !== VISTA) { dedo.style.setProperty('--i', VISTAS.indexOf(nodo.dataset.vista)); main.classList.add('sale'); ir({dtab: pestana(nodo.dataset.vista)}); } }
+    else if (nodo.dataset.vista) { if (nodo.dataset.vista !== VISTA) verVista(nodo.dataset.vista); }
     else if (nodo.dataset.quitar) ir({['var-' + nodo.dataset.quitar]: nodo.dataset.def});
     else if (nodo.dataset.todos !== undefined) {
       const mio = yo.listas[suya(nodo).dataset.lista] || {};
@@ -264,5 +405,18 @@ function montar(context, html, win = window) {
       cambiar(nodo, {tope: (mio.tope || 0) + SIGUIENTES});
     }
   };
+  // Lo que se acaba de pintar es la foto para la próxima vez, y ya no hace falta el puente.
+  if (sitio.llega === 'datos') {
+    const elegido = raiz.querySelector('[data-periodo]'), fotos = sitio.fotos = sitio.fotos || {};
+    const foto = {nodo: raiz, yo, cuando: Date.now(), con: condiciones(win.location.search), limpio: !raiz.querySelector('.ficha-puesta') && (!elegido || elegido.value === PERIODO)};
+    const claves = [uid + '|' + pestana(VISTA), ...(VISTA === VISTAS[0] ? [uid + '|'] : [])];
+    for (const k of claves) { delete fotos[k]; fotos[k] = foto; }
+    for (const k of Object.keys(fotos).slice(0, -FOTOS)) delete fotos[k];
+  }
+  // Con una foto puesta se espera a tenerlo todo; sobre un hueco, vale lo primero que llegue.
+  if (cruzado && sitio.llega !== 'espera' && !(puente.foto && sitio.llega === 'parte')) {
+    quitarPuente(win);
+    if (!puente.foto && !win.matchMedia('(prefers-reduced-motion: reduce)').matches) main.animate([{opacity: 0}, {opacity: 1}], {duration: 220});
+  }
   return () => mira.disconnect();
 }

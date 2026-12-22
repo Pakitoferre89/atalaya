@@ -1036,6 +1036,64 @@ process.stdout.write(por('ram') + '|' + por('estado'));"""
         self.assertEqual(atalaya.movil_seguridad([cifras(4)], take), [cifras(4)])
         self.assertEqual(atalaya.movil_equipos([cifras(0)], take)[0]['cfg']['cards'], [])
 
+    def test_loki_responde_de_una_vez_y_no_dia_a_dia(self):
+        """Grafana trocea por días las consultas de Loki con histórico y las pide en fila: en el teléfono, segundos."""
+        def loki(tipo, expr):
+            panel = grafana_panel('timeseries', expr, [('A', expr)])
+            consulta = panel['spec']['data']['spec']['queries'][0]['spec']['query']
+            consulta['group'] = 'loki'
+            consulta['spec'] = {'expr': expr, 'queryType': tipo} if tipo else {'expr': expr}
+            return panel
+        antes = self.doc(loki('range', 'rango'), loki('instant', 'suelta'), loki('', 'sin-tipo'), grafana_panel('stat', 'P', [('A', 'prom')]))
+        copia = json.dumps(antes)
+        panel = self.panel(antes)
+        nombres = {q['spec']['query']['spec']['expr']: q['spec']['refId'] for q in panel['data']['spec']['queries']}
+        self.assertIn('do-not-chunk', nombres['rango'])
+        self.assertIn('do-not-chunk', nombres['sin-tipo'])
+        self.assertNotIn('do-not-chunk', nombres['suelta'] + nombres['prom'])
+        bloques = re.search(r'^const BLOQUES = (.*);$', panel['vizConfig']['spec']['options']['afterRender'], re.M)[1]
+        self.assertEqual({b['titulo']: b['refs'][0][0] for b in json.loads(bloques)}['rango'], nombres['rango'])
+        self.assertEqual(json.dumps(antes), copia)                  # las del PC siguen con su nombre
+
+    def test_al_cambiar_de_sitio_se_ensena_lo_ultimo_que_se_vio_si_vale(self):
+        code = atalaya.ui('base.js') + "const PAGE = 'infra-pve', VISTA = 'Nodo', VISTAS = ['Panorama', 'Nodo'], PERIODO = '', FIJO = '', FILTROS = [];\n" + atalaya.ui('tactil.js') + atalaya.ui('armazon.js') + """
+const base = 'https://x/d/infra-movil-pve/slug?kiosk=true&dtab=Nodo&from=now-24h&var-a=1', ya = 1e9;
+const va = url => destino(url, base);
+const foto = (mas = {}) => ({cuando: ya - 60e3, limpio: true, con: '', ...mas});
+const vale = (url, f, con = '') => { const d = va(url); return !!fotoDe({[d.uid + '|' + d.vista]: f}, d, 'infra-movil-pve', con, ya); };
+process.stdout.write(JSON.stringify({
+  barra: va('/d/infra-movil-npm?kiosk'), fila: va('/d/infra-movil-npm?kiosk&dtab=Lo-que-pasa&var-web=x'), fuera: va('/d/infra-pve?escritorio=1'), otra: va('https://otra.example/d/infra-movil'),
+  misma: va('/d/infra-movil-pve?kiosk&dtab=Nodo&var-a=2'),
+  reciente: vale('/d/infra-movil-npm?kiosk', foto()), vieja: vale('/d/infra-movil-npm?kiosk', foto({cuando: ya - 16 * 60e3})),
+  filtrada: vale('/d/infra-movil-npm?kiosk', foto({limpio: false})), enlace: vale('/d/infra-movil-npm?kiosk&dtab=X&var-web=x', foto()),
+  sub: vale('/d/infra-movil-pve?kiosk&dtab=Panorama', foto({con: 'var-a=1'}), 'var-a=1'), subotra: vale('/d/infra-movil-pve?kiosk&dtab=Panorama', foto({con: 'var-a=2'}), 'var-a=1'),
+  nunca: vale('/d/infra-movil-npm?kiosk', undefined),
+  con: condiciones('?kiosk=true&dtab=Nodo&refresh=1m&var-b=2&from=now-24h&timezone=browser') === condiciones('?from=now-24h&var-b=2&dtab=Otra')}));"""
+        out = json.loads(subprocess.run(['node', '-'], input=code, capture_output=True, text=True, encoding='utf-8', check=True).stdout)
+        self.assertEqual(out['barra'], {'uid': 'infra-movil-npm', 'vista': '', 'suelto': True})
+        self.assertEqual(out['fila'], {'uid': 'infra-movil-npm', 'vista': 'Lo-que-pasa', 'suelto': False})
+        for clave in ('fuera', 'otra', 'misma'):                    # al PC, a otra web o a donde ya se está: sin puente
+            self.assertIsNone(out[clave], clave)
+        self.assertEqual({k: out[k] for k in ('reciente', 'vieja', 'filtrada', 'enlace', 'sub', 'subotra', 'nunca', 'con')},
+                         {'reciente': True, 'vieja': False, 'filtrada': False, 'enlace': False, 'sub': True, 'subotra': False, 'nunca': False, 'con': True})
+
+    def test_el_titulo_no_se_monta_sobre_el_logo_al_empezar_a_bajar(self):
+        code = "const PAGE = '', VISTA = '', VISTAS = [], PERIODO = '', FIJO = '', FILTROS = [];\n" + ''.join(map(atalaya.ui, ('base.js', 'tactil.js', 'armazon.js'))) + """
+const puestas = y => { const c = []; asomar({classList: {toggle: (k, si) => si && c.push(k)}}, y); return c.join('+'); };
+process.stdout.write([0, 20, 60].map(puestas).join('|'));"""
+        out = subprocess.run(['node', '-'], input=code, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(out.stdout, '|movido|movido+bajado', out.stderr[-300:])
+        self.assertIn('.at.movil.movido .cima::before{opacity:1}', atalaya.ui('movil.css'))
+
+    def test_el_menu_deja_ver_lo_que_hay_detras(self):
+        css = atalaya.ui('movil.css')
+        barra = re.search(r'\.at\.movil \.barra\{([^}]*)\}', css)[1]
+        fondo = [float(a) for a in re.findall(r'rgba\(\d+,\d+,\d+,([.\d]+)\)', barra)]
+        self.assertTrue(fondo and max(fondo) <= .15, fondo)
+        self.assertRegex(barra, r'(?<!-)backdrop-filter:blur\((\d|1[0-2])px\)')
+        self.assertIn('-webkit-backdrop-filter', barra)
+        self.assertRegex(css, r'\.at\.movil \.barra b\{[^}]*text-shadow')
+
     def test_grafana_pide_guiones_en_las_subpestanas_con_espacios(self):
         code = atalaya.ui('base.js') + "const PAGE = 'infra-pve', VISTA = '';\n" + atalaya.ui('tactil.js') + """
 process.stdout.write([enlaceMovil('/d/infra-pve?dtab=Red%20y%20disco&var-a=b%20c'), enlaceMovil('/d/infra-pve?dtab=Lo+que+pasa'), pestana('Red y disco')].join('|'));"""
@@ -1170,6 +1228,26 @@ process.stdout.write([enlaceMovil('/d/infra-pve?dtab=Red%20y%20disco&var-a=b%20c
         self.assertNotIn('<dt>agente</dt>', page)
         self.assertRegex(page, r'data-texto="[^"]*agente7[ "]')
         self.assertIn('<dt>agente</dt><dd>agente7</dd>', cuerpos[7])
+
+    def test_con_miles_de_filas_solo_monta_las_que_se_ven_y_busca_en_todas(self):
+        """Los avisos de Seguridad son más de 2.500: montarlos todos para enseñar doce atasca el teléfono."""
+        estado = {'custom.cellOptions': {'type': 'pill'}, 'mappings': [{'type': 'value', 'options': {'x': {'text': 'x'}}}]}
+        tabla = grafana_panel('table', 'Avisos', [('A', 'x')], (), {}, [('Prioridad', estado)])
+        cols = [columna(k, 'string', ['%s<%d>' % (k, i) for i in range(500)]) for k in ('cve', 'paquete', 'nota')]
+        cols.append(columna('Prioridad', 'string', ['Crítica' if i % 5 == 0 else 'Alta' for i in range(500)]))
+        doc = self.doc(tabla)
+        page = self.dibujo(doc, {'x': [cols]}).split('\n@@')[0]
+        self.assertEqual(page.count('data-fila'), 12)
+        self.assertIn('data-guardadas="0"', page)
+        panel = self.panel(doc)
+        code = panel['vizConfig']['spec']['options']['afterRender'].replace(atalaya.BOOT_MOVIL, '')
+        ref = next(q['spec']['refId'] for q in panel['data']['spec']['queries'] if q['spec']['query']['spec']['expr'] == 'x')
+        code += """
+render(h.read([]), h, [{refId: %s, fields: %s}], false, '');
+const n = (filtro, texto) => coinciden(guardadas[0], filtro, texto).length;
+process.stdout.write(JSON.stringify([n('', ''), n('Crítica', ''), n('', 'paquete<77>'), n('Crítica', 'cve<77>'), n('', 'nada')]));""" % (json.dumps(ref), json.dumps(cols))
+        out = subprocess.run(['node', '-'], input=code, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(out.stdout, '[500,100,1,0,0]', out.stderr[-600:])
 
     def test_mientras_llega_una_parte_no_dice_que_falten_datos(self):
         code = self.panel(self.doc(grafana_panel('table', 'Tabla', [('A', 'x')]), grafana_panel('stat', 'Cifra', [('A', 'y')])))

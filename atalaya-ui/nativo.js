@@ -173,7 +173,9 @@ function listado(b, clase, filas, {estados = [], ordenes = [], cuenta = false} =
   const muchas = filas.length > (UNICA ? 12 : PRIMERAS), filtra = estados.length > 1 && filas.length > 4;
   const derecha = ordenes.length ? elige('data-orden', 'Ordenar por', ordenes, 'ram')
     : filtra ? elige('data-filtro', 'Filtrar por estado', [['', 'Todos'], ...estados.map(x => [x, x])], '') : muchas ? VER_TODOS : cuenta ? `<small class="n">${filas.length}</small>` : '';
-  return bloque(b, `<ul class="${clase}">${filas.join('')}</ul>${muchas || filtra ? VER_MAS : ''}`, derecha, ` data-lista="${h.esc(b.titulo)}"${UNICA ? ' data-primeras="12"' : ''}${filas.length > 8 ? ' data-larga' : ''}`);
+  // De una lista enorme solo se montan las filas que se ven; el resto espera en «guardadas».
+  const enorme = filas.length > ENORME && !ordenes.length, puestas = enorme ? filas.slice(0, UNICA ? 12 : PRIMERAS) : filas;
+  return bloque(b, `<ul class="${clase}">${puestas.join('')}</ul>${muchas || filtra ? VER_MAS : ''}`, derecha, `${enorme ? ` data-guardadas="${guardadas.push(filas) - 1}"` : ''} data-lista="${h.esc(b.titulo)}"${UNICA ? ' data-primeras="12"' : ''}${filas.length > 8 ? ' data-larga' : ''}`);
 }
 
 // Los valores de una cifra, un medidor o una tarta, con su nombre y su color.

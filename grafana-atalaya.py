@@ -424,6 +424,7 @@ const navegador = typeof window !== 'undefined', D = h.read(series), url = naveg
 const reloj = navegador ? window.atalayaMovil = window.atalayaMovil || {} : {}, sitio = PAGE + VISTA;
 reloj.horas = reloj.horas || {};
 if (!failed && !espera && !nada) reloj.horas[sitio] = new Date().toLocaleTimeString('es-ES', {hour: '2-digit', minute: '2-digit'});
+reloj.llega = nada ? espera ? 'espera' : 'nada' : failed ? 'fallo' : espera ? 'parte' : 'datos';
 return montar(context, armazon(D, nada && (failed || espera)
   ? (espera ? '<section class="card hueso"><span>Cargando…</span></section><section class="card hueso"></section>'
     : '<section class="card">' + h.empty('No se pudo consultar', 'Revisa el colector y Prometheus en el CT de monitorización.') + '</section>')
@@ -601,7 +602,10 @@ def movil(doc, todo='vector(0) > 0', bloqueos='vector(0)', esperan='vector(0)'):
         def take(source, ref=None):
             key = json.dumps(source['spec']['query'], sort_keys=True)
             if key not in known:
-                known[key] = ref or 'q%d' % len(queries)
+                asked = source['spec']['query']
+                # Grafana trocea por días las consultas de Loki con histórico y las pide en fila, salvo que se llamen así.
+                history = asked.get('group') == 'loki' and asked['spec'].get('queryType') != 'instant'
+                known[key] = ref or 'q%d%s' % (len(queries), '-do-not-chunk' if history else '')
                 queries.append({'kind': 'PanelQuery', 'spec': dict(source['spec'], refId=known[key], hidden=False)})
             return known[key]
 
@@ -617,8 +621,8 @@ def movil(doc, todo='vector(0) > 0', bloqueos='vector(0)', esperan='vector(0)'):
             own = PORTADAS.get(uid) if title == 'Panorama' and blocks and blocks[0]['tipo'] == 'panorama' else None
             if own:
                 blocks = own(blocks, take)
-                used = set(re.findall(r'"(q\d+)"', json.dumps(blocks)))
-                queries[:] = [q for q in queries if q['spec']['refId'] in used or not re.fullmatch(r'q\d+', q['spec']['refId'])]
+                used = set(re.findall(r'"(q\d+[\w-]*)"', json.dumps(blocks)))
+                queries[:] = [q for q in queries if q['spec']['refId'] in used or not re.fullmatch(r'q\d+[\w-]*', q['spec']['refId'])]
             filters = movil_filtros(spec, queries, take)
             timing, period, fixed = movil_tiempo([spec['elements'][c['element']['name']]['spec'] for c in cells
                                                   if c['element']['name'] != 'atalaya-cabecera'], spec['timeSettings']['from'])
