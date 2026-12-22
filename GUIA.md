@@ -150,7 +150,8 @@ Marca **Avisos por Telegram** y pega el token y el ID cuando los pida.
 todos los avisos y el resumen llegan como tarjeta gráfica), `"auto"` (imagen solo en lo crítico y en
 el resumen) o `"texto"`. Se aplica con la opción de actualizar. La imagen lleva un pie breve con lo
 que se suele copiar (web, IP, ruta) y los mismos botones; si no se puede dibujar o subir, el aviso
-sale en texto. Al instalar se añaden `fonts-inter` (Debian) en el CT de Monitoring y Pillow en la
+sale en texto. Las tarjetas con botones, las de CVE, los agentes y el diagnóstico también van como
+imagen (se dibujan en Monitoring y se redibujan al pulsar). Al instalar se añaden `fonts-inter` (Debian) en el CT de Monitoring y Pillow en la
 carpeta de datos del `collector`; su imagen de Docker no cambia.
 
 **Que tus propios fallos no avisen.** Si te equivocas de contraseña desde casa, saltaría «Contraseñas

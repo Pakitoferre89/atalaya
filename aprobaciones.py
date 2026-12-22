@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -1619,7 +1620,105 @@ class Service:
             return result('🟠', 'Deshecho, todo como antes: ' + '; '.join(reasons) + stuck)
 
 
+# --- Tarjetas gráficas ----------------------------------------------------
+
+MARKS = {'🟢': 'good', '✅': 'good', '🟠': 'warn', '🟡': 'warn', '⚠': 'warn', '🔴': 'bad', '❌': 'bad',
+         '⏳': 'info'}
+PICTOGRAMS = re.compile('[\U0001f000-\U0001faff\u2300-\u23ff\u2600-\u27bf\u2b00-\u2bff\ufe0f\u200d]')
+DRAW = ('import io,json,sys; sys.path.insert(0, "/var/lib/infra/avisos/lib"); import tarjetas; '
+        'out = io.BytesIO(); tarjetas.card(json.load(sys.stdin)).save(out, "PNG"); '
+        'sys.stdout.buffer.write(out.getvalue())')
+
+
+def plain(line):
+    """(tono según su marca, texto sin etiquetas ni emojis)."""
+    tone = next((tone for mark, tone in MARKS.items() if line.lstrip('<b>i ').startswith(mark)), '')
+    text = html.unescape(re.sub(r'<[^>]+>', '', line)).replace('➜', '→')
+    return tone, PICTOGRAMS.sub('', text).strip()
+
+
+def picture_of(text):
+    """El mismo mensaje, como datos para la tarjeta: título, tono y el resto línea a línea."""
+    lines = text.strip().split('\n')
+    tone, title = plain(lines[0])
+    body = []
+    for line in lines[1:] if len(title) <= 40 else lines:
+        state, words = plain(line)
+        if words or body and body[-1][2]:
+            body.append([state, '<b>' in line, words])
+        if state in ('good', 'warn') and words.startswith('Terminado'):
+            tone = state
+    while body and not body[-1][2]:
+        body.pop()
+    return dict(tone=tone or 'info', title=title, stamp=time.strftime('%d/%m · %H:%M'), body=body,
+                foot='Atalaya')
+
+
+def short_caption(text):
+    """Pie de la imagen: el encabezado, lo que se pulsa o se copia y en qué estado está."""
+    lines = [re.sub(r'</?blockquote[^>]*>', '', line) for line in text.split('\n') if line.strip()]
+    wanted = [n for n, line in enumerate(lines)
+              if n < 2 or '<a ' in line or re.search(r'\d+\.\d+\.\d+\.\d+', line)
+              or line.lstrip().startswith(('⚠', '⏳', '✅', 'Cancelado', '<b>Confirma'))]
+    size, kept = 0, set()
+    for n in sorted(wanted, key=lambda n: (n >= 2 and '<a ' in lines[n], n)):   # el estado antes que los enlaces
+        if size + len(lines[n]) + 1 <= 1024:
+            size += len(lines[n]) + 1
+            kept.add(n)
+    return '\n'.join(lines[n] for n in sorted(kept))
+
+
+def render_in_monitoring(art):
+    """El nodo no tiene Pillow: se dibuja en el collector de Monitoring."""
+    command = ('cd /opt/monitor-compose && exec docker compose exec -T collector python -c '
+               + shlex.quote(DRAW))
+    done = subprocess.run(['pct', 'exec', str(CFG['monitoring_ct']), '--', 'sh', '-c', command],
+                          input=json.dumps(art).encode(), capture_output=True, timeout=60)
+    if done.returncode or not done.stdout:
+        raise RuntimeError('no se ha podido dibujar la tarjeta')
+    return done.stdout
+
+
+def illustrated(post, render, state, save, mode):
+    """Envuelve el envío a Telegram: cada mensaje sale como tarjeta, o en texto si no se puede."""
+    def send(method, body, files=None):
+        photos = state.setdefault('photos', [])
+        editing = method == 'editMessageText' and body.get('message_id') in photos
+        fresh = method == 'sendMessage' and (mode == 'grafico'
+                                             or mode == 'auto' and body['text'].startswith('🔴'))
+        if not (editing or fresh):
+            return post(method, body)
+        text = body['text']
+        keep = {key: body[key] for key in ('chat_id', 'message_id', 'reply_markup') if key in body}
+        try:
+            picture = {'photo': render(picture_of(text))}
+            if fresh:
+                sent = post('sendPhoto', dict(keep, caption=short_caption(text), parse_mode='HTML'), picture)
+                if isinstance(sent, dict):
+                    photos.append(sent.get('message_id'))
+                    del photos[:-300]
+                    save()
+                return sent
+            media = dict(type='photo', media='attach://photo', caption=short_caption(text), parse_mode='HTML')
+            return post('editMessageMedia', dict(keep, media=media), picture)
+        except Exception as exc:        # la tarjeta es un adorno: el mensaje sale igual
+            print('Tarjeta gráfica:', type(exc).__name__, getattr(exc, 'code', ''), file=sys.stderr, flush=True)
+        if editing:
+            return post('editMessageCaption', dict(keep, caption=text[:1024] if len(text) <= 1024
+                                                   else short_caption(text), parse_mode='HTML'))
+        return post(method, body)
+    return send
+
+
 # --- Instalación y servicio ---------------------------------------------
+
+def load_alerts():
+    """telegram-elite.py, para subir imágenes igual que él."""
+    spec = importlib.util.spec_from_file_location('avisos', Path(__file__).resolve().parent / 'telegram-elite.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 def load_central():
     here = Path(__file__).resolve().parent
@@ -1634,10 +1733,11 @@ def load_central():
 
 
 def bot(token):
-    def post(method, body):
-        request = urllib.request.Request(f'https://api.telegram.org/bot{token}/{method}',
-                                         json.dumps(body).encode(),
-                                         {'Content-Type': 'application/json'})
+    def post(method, body, files=None):
+        kind, data = (load_alerts().multipart(body, files) if files
+                      else ('application/json', json.dumps(body).encode()))
+        request = urllib.request.Request(f'https://api.telegram.org/bot{token}/{method}', data,
+                                         {'Content-Type': kind})
         with urllib.request.urlopen(request, timeout=65) as response:
             return json.load(response)['result']
     return post
@@ -1765,7 +1865,9 @@ def serve():
     state = json.loads(STATE.read_text(encoding='utf-8')) if STATE.exists() else {}
     import sandbox
     node = central.Node()
-    service = Service(central, node, bot(config['token']), config['user'], state,
+    post = illustrated(bot(config['token']), render_in_monitoring, state,
+                       lambda: write_private(STATE, state), CFG.get('telegram_modo', 'grafico'))
+    service = Service(central, node, post, config['user'], state,
                       box=sandbox.Sandbox(node, central.worse) if sandbox.enabled(CFG) else None,
                       save=lambda: write_private(STATE, state),
                       hub=github_api(config['github']) if config.get('github') else None,

@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 WIDTH, MARGIN = 1080, 48
 BG, CARD, LINE = '#0a1026', '#141f3f', '#26355f'
 INK, SOFT, ACCENT = '#e8eeff', '#8c9ac2', '#4c8dff'
-TONES = {'good': '#2fd08a', 'warn': '#f5a524', 'bad': '#f0555d'}
+TONES = {'good': '#2fd08a', 'warn': '#f5a524', 'bad': '#f0555d', 'info': ACCENT}
 HERE = Path(__file__).resolve().parent
 FONTS = {False: ('Inter-Regular.otf', 'Inter-Regular.ttf', 'InterVariable.ttf', 'Inter.ttc',
                  'C:/Windows/Fonts/segoeui.ttf'),
@@ -38,6 +38,27 @@ def fit(draw, text, face, width):
     return text + '…'
 
 
+def wrap(draw, text, face, width):
+    """Parte en líneas que caben; una palabra sola demasiado larga se recorta."""
+    lines, line = [], ''
+    for word in text.split():
+        longer = f'{line} {word}'.strip()
+        if line and draw.textlength(longer, font=face) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = longer
+    return [fit(draw, piece, face, width) for piece in lines + [line]]
+
+
+def headline(draw, text, width):
+    """Tamaño y líneas del titular: una grande o, si no cabe, dos algo menores."""
+    if draw.textlength(text, font=font(46, True)) <= width:
+        return 46, [text]
+    lines = wrap(draw, text, font(38, True), width)
+    return 38, lines[:1] + [fit(draw, ' '.join(lines[1:]), font(38, True), width)] if len(lines) > 1 else lines
+
+
 def lighthouse(draw, x, y, s):
     u = s / 40
     box = lambda *p: [(x + a * u, y + b * u) for a, b in p]
@@ -50,12 +71,24 @@ def lighthouse(draw, x, y, s):
 
 def card(data):
     """data: tone, title, subtitle, stamp, metrics[(etiqueta, valor, tono)], series, series_label,
-    bars[(nombre, fracción, texto, tono)], bars_label, rows[(tono, título, detalle)].
+    bars[(nombre, fracción, texto, tono)], bars_label, rows[(tono, título, detalle)],
+    body[(tono, negrita, texto)] para texto libre.
     Devuelve la imagen; el alto se ajusta al contenido."""
     metrics, rows, series = data.get('metrics', []), data.get('rows', []), data.get('series', [])
     bars = data.get('bars', [])
+    ruler = ImageDraw.Draw(Image.new('RGB', (1, 1)))
+    body = []       # (tono del punto, negrita, línea ya partida); None deja un hueco
+    for state, bold, text in data.get('body', []):
+        if not text:
+            body.append(None)
+            continue
+        pieces = wrap(ruler, text, font(28, bold), WIDTH - 2 * MARGIN - (100 if state else 60))
+        body += [(state, bold, piece, not index) for index, piece in enumerate(pieces)]
+    if len(body) > 60:
+        raise ValueError('demasiado texto para una tarjeta')
+    body_height = sum(18 if line is None else 42 for line in body)
     height = (370 + (190 if metrics else 0) + (270 if series else 0) + (104 + 58 * len(bars) if bars else 0)
-              + (44 + 108 * len(rows) if rows else 0) + 80)
+              + (44 + 108 * len(rows) if rows else 0) + (body_height + 72 if body else 0) + 80)
     image = Image.new('RGB', (WIDTH, height), BG)
     draw = ImageDraw.Draw(image)
     inner = WIDTH - 2 * MARGIN
@@ -71,10 +104,15 @@ def card(data):
     draw.rounded_rectangle([MARGIN, top, WIDTH - MARGIN, top + 180], radius=28, fill=CARD, outline=tone, width=2)
     draw.ellipse([MARGIN + 36, top + 62, MARGIN + 92, top + 118], outline=tone, width=6)
     draw.ellipse([MARGIN + 52, top + 78, MARGIN + 76, top + 102], fill=tone)
-    draw.text((MARGIN + 128, top + 40), fit(draw, data['title'], font(46, True), inner - 160),
-              font=font(46, True), fill=INK)
-    draw.text((MARGIN + 128, top + 108), fit(draw, data.get('subtitle', ''), font(28), inner - 160),
-              font=font(28), fill=SOFT)
+    size, heading = headline(draw, data['title'], inner - 160)
+    subtitle = data.get('subtitle', '')
+    step = size + 12
+    line = top + (180 - step * len(heading) - (44 if subtitle else 0)) // 2
+    for text in heading:
+        draw.text((MARGIN + 128, line), text, font=font(size, True), fill=INK)
+        line += step
+    if subtitle:
+        draw.text((MARGIN + 128, line + 8), fit(draw, subtitle, font(28), inner - 160), font=font(28), fill=SOFT)
     y = top + 204
 
     if metrics:
@@ -125,6 +163,20 @@ def card(data):
             draw.ellipse([MARGIN + 34, line + 20, MARGIN + 52, line + 38], fill=TONES.get(state, ACCENT))
             draw.text((MARGIN + 76, line + 8), fit(draw, title, font(30, True), inner - 110), font=font(30, True), fill=INK)
             draw.text((MARGIN + 76, line + 50), fit(draw, detail, font(25), inner - 110), font=font(25), fill=SOFT)
+
+    if body:
+        draw.rounded_rectangle([MARGIN, y, WIDTH - MARGIN, y + body_height + 48], radius=24, fill=CARD)
+        line = y + 24
+        for entry in body:
+            if entry is None:
+                line += 18
+                continue
+            state, bold, text, first = entry
+            left = MARGIN + (70 if state else 30)
+            if state and first:
+                draw.ellipse([MARGIN + 32, line + 12, MARGIN + 48, line + 28], fill=TONES.get(state, ACCENT))
+            draw.text((left, line), text, font=font(28, bold), fill=INK if bold else '#c3cdec')
+            line += 42
 
     foot = data.get('foot', 'Atalaya · el detalle está en el panel')
     draw.text((MARGIN, height - 62), foot, font=font(22), fill=SOFT)

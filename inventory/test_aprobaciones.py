@@ -145,6 +145,94 @@ class Telegram:
         return []
 
 
+class Pictures(unittest.TestCase):
+    CARD = ('🟠 <b>3 de seguridad</b>\nTienda\n\n• openssl <b>3.5</b>\n'
+            '<a href="https://example.com/cve">CVE-2026-1</a>')
+
+    def setUp(self):
+        self.calls, self.state, self.broken, self.saved = [], {}, False, []
+
+        def post(method, body, files=None):
+            self.calls.append((method, body, files))
+            return {'message_id': len(self.calls)}
+
+        def render(art):
+            if self.broken:
+                raise RuntimeError('sin Pillow')
+            return b'PNG'
+
+        self.send = app.illustrated(post, render, self.state, lambda: self.saved.append(1), 'grafico')
+        self.post = post
+
+    def card(self, text=CARD, **more):
+        return self.send('sendMessage', dict(chat_id=ME, text=text, parse_mode='HTML', **more))
+
+    def test_a_card_goes_as_a_picture_with_its_buttons(self):
+        markup = app.keyboard(('Actualizar', 'a:x'))
+        sent = self.card(reply_markup=markup)
+        method, body, files = self.calls[0]
+        self.assertEqual((method, files['photo'], body['reply_markup']), ('sendPhoto', b'PNG', markup))
+        self.assertEqual(self.state['photos'], [sent['message_id']])
+        self.assertTrue(self.saved)
+
+    def test_editing_a_picture_redraws_it(self):
+        self.card()
+        markup = app.keyboard(('Confirmar', 'c:x'))
+        self.send('editMessageText', dict(chat_id=ME, message_id=1, parse_mode='HTML',
+                                          text=self.CARD + '\n\n⏳ En marcha…', reply_markup=markup))
+        method, body, files = self.calls[-1]
+        self.assertEqual((method, files['photo'], body['reply_markup']), ('editMessageMedia', b'PNG', markup))
+        self.assertEqual(body['media']['media'], 'attach://photo')
+        self.assertIn('En marcha', body['media']['caption'])
+
+    def test_an_old_text_card_is_edited_as_text(self):
+        self.send('editMessageText', dict(chat_id=ME, message_id=9, text='hola'))
+        self.assertEqual(self.calls[-1][0], 'editMessageText')
+
+    def test_without_picture_nothing_is_lost(self):
+        self.broken = True
+        self.card()
+        self.assertEqual((self.calls[-1][0], self.calls[-1][1]['text']), ('sendMessage', self.CARD))
+        self.broken = False
+        self.card()
+        self.broken = True
+        self.send('editMessageText', dict(chat_id=ME, message_id=2, text='✅ Terminado.'))
+        method, body, _ = self.calls[-1]
+        self.assertEqual((method, body['caption']), ('editMessageCaption', '✅ Terminado.'))
+
+    def test_the_mode_decides(self):
+        plain = app.illustrated(self.post, lambda art: b'PNG', {}, lambda: None, 'texto')
+        plain('sendMessage', {'text': '🔴 <b>Ha fallado</b>'})
+        auto = app.illustrated(self.post, lambda art: b'PNG', {}, lambda: None, 'auto')
+        auto('sendMessage', {'text': '🟠 <b>Base vieja</b>'})
+        auto('sendMessage', {'text': '🔴 <b>Ha fallado</b>'})
+        self.assertEqual([c[0] for c in self.calls], ['sendMessage', 'sendMessage', 'sendPhoto'])
+
+    def test_the_picture_reads_without_tags_or_emoji(self):
+        art = app.picture_of(self.CARD)
+        self.assertEqual((art['title'], art['tone']), ('3 de seguridad', 'warn'))
+        words = json.dumps(art['body'], ensure_ascii=False)
+        self.assertIn('openssl 3.5', words)
+        self.assertNotIn('<', words)
+        done = app.picture_of(self.CARD + '\n\n✅ Terminado.')
+        self.assertEqual(done['tone'], 'good')
+
+    def test_the_caption_is_short_but_keeps_links(self):
+        short = app.short_caption(self.CARD + '\n' + 'detalle largo\n' * 200 + '\n⚠️ Se corta.')
+        self.assertLessEqual(len(short), 1024)
+        self.assertIn('https://example.com/cve', short)
+        self.assertIn('Se corta', short)
+        self.assertNotIn('detalle largo', short)
+
+    def test_it_draws_inside_monitoring(self):
+        with mock.patch.object(app.subprocess, 'run') as run:
+            run.return_value = mock.Mock(returncode=0, stdout=b'PNG')
+            self.assertEqual(app.render_in_monitoring({'title': 't'}), b'PNG')
+        command = run.call_args[0][0]
+        self.assertEqual(command[:3], ['pct', 'exec', str(app.CFG['monitoring_ct'])])
+        self.assertEqual(json.loads(run.call_args[1]['input']), {'title': 't'})
+
+
 class Base(unittest.TestCase):
     latest = {'adguard': '0.107.1', 'npm': '2.17.1', 'vaultwarden': '1.37.0',
               'omniroute': '3.8.55'}

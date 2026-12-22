@@ -464,6 +464,22 @@ class Graphic(Base):
         self.assertEqual([row[0] for row in art['bars']], ['b.es', 'a.es'])   # la peor, primero
         json.dumps(art)
 
+    def test_a_long_text_card_grows_to_hold_it(self):
+        tarjetas = drawer()
+        few = tarjetas.card({'title': 't', 'tone': 'info', 'body': [['', False, 'una línea']]})
+        many = tarjetas.card({'title': 't', 'body': [['good', True, 'palabra ' * 60]] * 5})
+        self.assertGreater(many.height, few.height + 300)
+        with self.assertRaises(ValueError):
+            tarjetas.card({'title': 't', 'body': [['', False, 'x']] * 90})
+
+    def test_a_long_title_takes_two_lines_instead_of_being_cut(self):
+        tarjetas = drawer()
+        ruler = tarjetas.ImageDraw.Draw(tarjetas.Image.new('RGB', (1, 1)))
+        _, lines = tarjetas.headline(ruler, 'Vulnerabilidad conocida en tus equipos de casa', 800)
+        self.assertEqual(len(lines), 2)
+        self.assertNotIn('…', ''.join(lines))
+        self.assertEqual(tarjetas.headline(ruler, 'Web caída', 800)[1], ['Web caída'])
+
     def test_every_card_can_be_drawn(self):
         tarjetas = drawer()
         for message in avisos.examples(NOW):
