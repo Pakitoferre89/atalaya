@@ -32,6 +32,9 @@ CONFIG = Path('/root/.aprobaciones.json')
 STATE = Path('/var/lib/aprobaciones/estado.json')
 UNIT = Path('/etc/systemd/system/aprobaciones.service')
 VALID = 24 * 3600          # un botón caduca
+PLANNED = 7 * 86400        # lo programado aguanta si alguna noche no se puede aplicar
+AT = (4, 30)               # hora a la que se aplica lo que pasó la prueba
+WINDOW = 150 * 60          # hasta las 07:00; después, a la noche siguiente
 REMIND = 7 * 86400         # lo ignorado se vuelve a ofrecer
 SCAN_EVERY = 6 * 3600
 KEEP = 48 * 3600           # vida del snapshot de una actualización
@@ -319,6 +322,19 @@ def shared_lock():
         yield
 
 
+def automatic():
+    return bool((CFG.get('sandbox') or {}).get('automatico'))
+
+
+def next_window(now):
+    """Las próximas 04:30, hora del nodo."""
+    day = dt.datetime.fromtimestamp(now)
+    at = day.replace(hour=AT[0], minute=AT[1], second=0, microsecond=0)
+    if at <= day:
+        at += dt.timedelta(days=1)
+    return at.timestamp()
+
+
 def keyboard(*buttons):
     return {'inline_keyboard': [[{'text': text, 'callback_data': data} for text, data in buttons]]}
 
@@ -366,6 +382,118 @@ class Service:
         if link:
             markup['inline_keyboard'].append([{'text': 'Ver cambios en GitHub', 'url': link}])
         self.say(text, markup)
+
+    # --- Lo que se aplica solo ----------------------------------------------
+
+    def propose(self, kind, target, card, trial, now, button, pin):
+        """La tarjeta de algo que se puede actualizar. Si pasó la prueba del clon y lo
+        automático está puesto, queda programado; si no, espera al botón."""
+        key, offers = f'{kind}:{target}', self.state.setdefault('offers', {})
+        for ident in [i for i, o in offers.items() if (o['kind'], o['target']) == (kind, target)]:
+            del offers[ident]
+        passed = bool(trial) and trial['tested'] and trial['ok']
+        if not (automatic() and passed) or self.state.get('vetoed', {}).get(key) == pin:
+            return self.offer(kind, target, card + self.tested(trial), now, button)
+        at = next_window(now)
+        when = dt.datetime.fromtimestamp(at).strftime('%d/%m a las %H:%M')
+        text = (card.replace('No se actualiza sola.\n', '') + self.tested(trial)
+                + f'\n\n⏰ <b>Se aplicará sola el {when}.</b> No tienes que hacer nada; pulsa '
+                  '«No aplicar» para frenarla.')
+        ident = secrets.token_urlsafe(9)
+        offers[ident] = offer = dict(kind=kind, target=target, text=text, made=now, confirm=False,
+                                     at=at, pin=pin)
+        self.save()
+        offer['message'] = self.say(text, keyboard(('Aplicar ahora', 'a:' + ident),
+                                                   ('No aplicar', 'x:' + ident)))
+        self.save()
+
+    def offer_ct(self, offer):
+        if offer['kind'] == 'parches':
+            return offer['target']
+        known = DEPLOY if offer['kind'] in ('desplegar', 'reconstruir', 'imagen') else APPS
+        return known.get(str(offer['target']).split('|')[0], {}).get('ct')
+
+    def changed(self, offer):
+        """¿Ha salido algo distinto de lo que se probó? None si no se puede saber."""
+        name, _, image = str(offer['target']).partition('|')
+        try:
+            if offer['kind'] == 'app':
+                return self.latest(name) != offer['pin']
+            if offer['kind'] == 'imagen':
+                return self.remote_digest(DEPLOY[name], image) != offer['pin']
+        except (RuntimeError, ValueError, KeyError, OSError, IndexError, TypeError,
+                subprocess.TimeoutExpired):
+            return None
+        return False
+
+    def by_hand(self, ct):
+        """Un equipo que alguna actualización dejó para revisar no recibe más solo."""
+        try:
+            status = (self.node.patch_status(ct) or {}).get('estado', '')
+        except (RuntimeError, ValueError, OSError):
+            status = ''
+        return ct in self.state.get('revisar', []) or status.startswith('REVISAR')
+
+    def run_due(self, now):
+        """Aplica una de las programadas a las que les ha llegado la hora (una por vuelta,
+        para que entre medias se atiendan los botones)."""
+        offers = self.state.get('offers', {})
+        for ident, offer in list(offers.items()):
+            if 'at' not in offer:
+                continue
+            if not automatic():
+                del offer['at']
+                self.save()
+                continue
+            if now < offer['at']:
+                continue
+            title = html.escape(short(str(offer['target']).split('|')[0]))
+            if now - offer['at'] > WINDOW:
+                self.postpone(offer, title, now, 'El bot no estaba disponible a su hora.')
+            elif self.by_hand(self.offer_ct(offer)):
+                del offer['at']
+                self.say(f'🟠 <b>{title}: no se aplica sola</b>\nSu equipo quedó para revisar a mano.')
+            else:
+                changed = self.changed(offer)
+                if changed is None:
+                    self.postpone(offer, title, now, 'No he podido comprobar que sea la que probé.')
+                elif changed:
+                    del offers[ident]
+                    name = 'app-' if offer['kind'] == 'app' else 'imagen-'
+                    self.state.get('seen', {}).pop(name + offer['target'], None)
+                    self.state['scanned'] = 0
+                    self.say(f'🔵 <b>{title}: ha salido otra versión</b>\nNo aplico la que probé; '
+                             'la pruebo de nuevo antes.')
+                else:
+                    del offers[ident]       # de un solo uso, antes de ejecutar
+                    self.save()
+                    self.run_offer(offer, offer.get('message'), now)
+                    return
+            self.save()
+
+    def postpone(self, offer, title, now, why):
+        offer['at'] = next_window(now)
+        when = dt.datetime.fromtimestamp(offer['at']).strftime('%d/%m a las %H:%M')
+        self.say(f'🟡 <b>{title}: no se ha aplicado esta noche</b>\n{why} Lo intento el {when}.')
+
+    def run_offer(self, offer, where, now):
+        ct = self.offer_ct(offer)
+        self.state.get('vetoed', {}).pop(f"{offer['kind']}:{offer['target']}", None)
+        if where:
+            self.edit(where, offer['text'] + '\n\n⏳ En marcha…')
+        self.said = []
+        self.execute(offer, now)
+        # El primer mensaje es el resultado; la tarjeta deja de decir «En marcha».
+        good = bool(self.said) and self.said[0].startswith('🟢')
+        marked = [c for c in self.state.get('revisar', []) if c != ct]
+        if any('REVISAR A MANO' in text for text in self.said):
+            marked.append(ct)
+        if good or ct in marked:
+            self.state['revisar'] = marked
+            self.save()
+        if where:
+            end = '✅ Terminado.' if good else '⚠️ Terminado con problemas: mira el resultado.'
+            self.edit(where, offer['text'] + '\n\n' + end)
 
     def due(self, key, value, now):
         """Cada cosa se avisa una vez; vuelve si cambia o pasa una semana.
@@ -416,7 +544,8 @@ class Service:
     def scan(self, now):
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
         offers = self.state.setdefault('offers', {})
-        for ident in [i for i, o in offers.items() if now - o['made'] > VALID]:
+        for ident in [i for i, o in offers.items()
+                      if now - o['made'] > (PLANNED if 'at' in o else VALID)]:
             del offers[ident]
         cts = dict(self.node.eligible())
         for ct, machine in cts.items():
@@ -463,7 +592,7 @@ class Service:
                 if self.failed(trial):
                     self.say(self.refusal(card, trial))
                 else:
-                    self.offer('app', name, card + self.tested(trial), now)
+                    self.propose('app', name, card, trial, now, 'Actualizar', published)
                 self.mark('app-' + name, published, now)
         self.state['scanned'] = now
         self.save()
@@ -495,7 +624,8 @@ class Service:
         done = self.state.get('done')
         if not done or now - done[-1]['at'] < 600:
             return
-        if any(now - o['made'] <= VALID for o in self.state.get('offers', {}).values()):
+        if any(now - o['made'] <= VALID and 'at' not in o
+               for o in self.state.get('offers', {}).values()):
             return
         since = self.state.get('awaiting')
         if since and self.state.get('reviewed', 0) <= since and now - since < 1800:
@@ -967,6 +1097,11 @@ class Service:
             self.state['kev2'] = sorted(told)
             self.save()
 
+    def remote_digest(self, spec, image):
+        remote = self.git(spec, 'docker buildx imagetools inspect --format '
+                                f"'{{{{json .Manifest}}}}' '{image}'")
+        return json.loads(remote)['digest']
+
     def new_images(self, now):
         """Imágenes de terceros (bases de datos y demás) con versión nueva. Solo avisa."""
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
@@ -987,9 +1122,7 @@ class Service:
                     digests = [d.split('@')[1] for d in json.loads(local) or []]
                     if not digests:     # construida aquí: la renueva el despliegue
                         continue
-                    remote = self.git(spec, 'docker buildx imagetools inspect --format '
-                                            f"'{{{{json .Manifest}}}}' '{image}'")
-                    digest = json.loads(remote)['digest']
+                    digest = self.remote_digest(spec, image)
                 except errors + (IndexError, TypeError):
                     continue
                 key = f'{name}|{image}'
@@ -1003,8 +1136,8 @@ class Service:
                     if self.failed(trial):
                         self.say(self.refusal(card, trial))
                     elif trial:
-                        self.offer('imagen', f'{name}|{image}', card + self.tested(trial), now,
-                                   'Actualizar la imagen')
+                        self.propose('imagen', f'{name}|{image}', card, trial, now,
+                                     'Actualizar la imagen', digest)
                     else:
                         self.say(card)
                     self.mark('imagen-' + key, digest, now)
@@ -1034,7 +1167,7 @@ class Service:
             if self.failed(trial):
                 self.say(self.refusal(card, trial))
             else:
-                self.offer('reconstruir', name, card + self.tested(trial), now, 'Reconstruir')
+                self.propose('reconstruir', name, card, trial, now, 'Reconstruir', 'si')
             self.mark('reconstruir-' + name, 'si', now)
         self.save()
 
@@ -1346,10 +1479,13 @@ class Service:
         action, _, ident = query.get('data', '').partition(':')
         offer = self.state.get('offers', {}).get(ident)
         where = message.get('message_id')
-        if not offer or now - offer['made'] > VALID:
+        if not offer or now - offer['made'] > (PLANNED if 'at' in offer else VALID):
             self.edit(where, 'Este botón ya no vale. Si sigue pendiente, se volverá a avisar.')
             return
         if action == 'x':
+            if 'pin' in offer:      # frenada: la misma no vuelve a programarse sola
+                key = f"{offer['kind']}:{offer['target']}"
+                self.state.setdefault('vetoed', {})[key] = offer['pin']
             del self.state['offers'][ident]
             self.save()
             self.edit(where, offer['text'] + '\n\nCancelado.')
@@ -1361,13 +1497,7 @@ class Service:
         elif action == 'c' and offer['confirm']:
             del self.state['offers'][ident]     # de un solo uso, antes de ejecutar
             self.save()
-            self.edit(where, offer['text'] + '\n\n⏳ En marcha…')
-            self.said = []
-            self.execute(offer, now)
-            # El primer mensaje es el resultado; la tarjeta deja de decir «En marcha».
-            good = bool(self.said) and self.said[0].startswith('🟢')
-            end = '✅ Terminado.' if good else '⚠️ Terminado con problemas: mira el resultado.'
-            self.edit(where, offer['text'] + '\n\n' + end)
+            self.run_offer(offer, where, now)
 
     def warning(self, offer):
         if offer['kind'] == 'desplegar':
@@ -1393,12 +1523,7 @@ class Service:
                 text += ' Comprueba que el mercado esté cerrado.'
         if offer['kind'] != 'arreglo':
             project = offer['kind'] in ('desplegar', 'reconstruir', 'imagen')
-            if offer['kind'] == 'parches':
-                ct = offer['target']
-            else:
-                known = DEPLOY if project else APPS
-                ct = known.get(str(offer['target']).split('|')[0], {}).get('ct')
-            note = self.database_note(ct)
+            note = self.database_note(self.offer_ct(offer))
             if project and note.startswith('Tiene'):
                 note += ' Si hay que deshacer, la base no se restaura sola.'
             text += '\n' + html.escape(note)
@@ -1923,6 +2048,7 @@ def serve():
                 service.new_exploited(now)
                 service.new_copy_failures(now)
             service.diagnose(now)
+            service.run_due(time.time())
             service.poll(time.time())
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
             print('Ciclo incompleto:', type(exc).__name__, getattr(exc, 'code', ''),

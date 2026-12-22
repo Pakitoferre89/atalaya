@@ -2426,6 +2426,151 @@ class CopyFailures(Base):
         self.assertIn('club', self.bot.texts()[0])
 
 
+class Automatic(DeployBase):
+    """Lo que pasa la prueba del clon se aplica solo de madrugada, y se puede frenar."""
+
+    def setUp(self):
+        super().setUp()
+        self.box = FakeBox()
+        self.service.box = self.box
+        self.digest = 'sha256:nueva'
+        plain = self.node.run
+
+        def run(ct, *args, **options):
+            command = args[-1]
+            if 'imagetools' in command:
+                return '{"digest": "%s"}' % self.digest
+            if 'RepoDigests' in command:
+                return '["mysql@sha256:vieja"]' if command.endswith("'mysql:8'") else '[]'
+            if "'{{.Config.Image}}'" in command and 'compose ps -q)' in command:
+                return 'mysql:8\n'
+            return plain(ct, *args, **options)
+        self.node.run = run
+        switch = mock.patch.dict(app.CFG, sandbox=dict(activo=True, automatico=True))
+        switch.start()
+        self.addCleanup(switch.stop)
+
+    def mine(self):
+        return next((i, o) for i, o in self.state['offers'].items()
+                    if o['target'].startswith('tienda|'))
+
+    def schedule(self):
+        self.service.new_images(NOW)
+        ident, offer = self.mine()
+        self.state['offers'] = {ident: offer}
+        self.node.log.clear()
+        return ident, offer
+
+    def applied(self):
+        return 'snapshot' in self.node.kinds()
+
+    def test_it_is_scheduled_for_half_past_four_with_both_buttons(self):
+        ident, offer = self.schedule()
+        at = app.dt.datetime.fromtimestamp(offer['at'])
+        self.assertEqual((at.hour, at.minute), (4, 30))
+        self.assertTrue(0 < offer['at'] - NOW <= 86400)
+        card = [t for t in self.bot.texts() if 'mysql:8' in t][-1]
+        self.assertIn('Se aplicará sola', card)
+        self.assertNotIn('No se actualiza sola', card)
+        self.assertEqual([b.split(':')[0] for b in self.bot.buttons()], ['a', 'x'])
+
+    def test_it_applies_itself_at_that_time_and_not_before(self):
+        ident, offer = self.schedule()
+        self.service.run_due(offer['at'] - 60)
+        self.assertFalse(self.applied())
+        self.service.run_due(offer['at'] + 60)
+        self.assertTrue(self.applied())
+        self.assertEqual(self.state['offers'], {})
+        self.assertIn('🟢', self.bot.results())
+
+    def test_it_is_still_there_after_a_day(self):
+        ident, offer = self.schedule()
+        offer['made'] -= app.VALID
+        self.service.scan(NOW)
+        self.assertIn(ident, self.state['offers'])
+
+    def test_stopping_it_cancels_and_the_same_one_is_not_scheduled_again(self):
+        ident, offer = self.schedule()
+        self.press('x:' + ident)
+        self.service.run_due(offer['at'] + 60)
+        self.assertFalse(self.applied())
+        self.service.new_images(NOW + app.REMIND)
+        self.assertNotIn('at', self.mine()[1])
+
+    def test_a_missed_night_waits_for_the_next_one_instead_of_running_by_day(self):
+        ident, offer = self.schedule()
+        first = offer['at']
+        self.service.run_due(first + 6 * 3600)
+        self.assertFalse(self.applied())
+        self.assertGreater(self.state['offers'][ident]['at'], first + 20 * 3600)
+
+    def test_another_image_than_the_tried_one_is_not_applied(self):
+        ident, offer = self.schedule()
+        self.digest = 'sha256:otra'
+        self.service.run_due(offer['at'] + 60)
+        self.assertFalse(self.applied())
+        self.assertEqual(self.state['offers'], {})
+        self.assertNotIn('imagen-tienda|mysql:8', self.state['seen'])
+        self.assertIn('la pruebo de nuevo', self.bot.texts()[-1])
+
+    def test_what_could_not_be_tried_keeps_waiting_for_the_button(self):
+        self.box.result['tested'] = False
+        self.assertNotIn('at', self.schedule()[1])
+
+    def test_a_machine_left_to_check_by_hand_gets_nothing_automatic(self):
+        ident, offer = self.schedule()
+        self.state['revisar'] = [102]
+        self.service.run_due(offer['at'] + 60)
+        self.assertFalse(self.applied())
+        self.assertNotIn('at', self.state['offers'][ident])
+        self.assertIn('revisar a mano', self.bot.texts()[-1])
+
+    def test_switching_it_off_stops_what_was_scheduled(self):
+        ident, offer = self.schedule()
+        with mock.patch.dict(app.CFG, sandbox=dict(activo=True)):
+            self.service.run_due(offer['at'] + 60)
+        self.assertFalse(self.applied())
+        self.assertNotIn('at', self.state['offers'][ident])
+
+
+    def test_a_scheduled_card_does_not_hold_back_the_summary(self):
+        self.schedule()
+        self.state['done'] = [dict(name='tienda', ok=True, text='hecho', at=NOW - 700)]
+        self.service.closing(NOW)
+        self.assertIn('RESUMEN', self.bot.texts()[-1])
+
+    def test_a_night_it_could_not_be_applied_is_said(self):
+        ident, offer = self.schedule()
+        self.service.run_due(offer['at'] + 6 * 3600)
+        self.assertIn('no se ha aplicado esta noche', self.bot.texts()[-1])
+
+
+class AutomaticApps(Base):
+    def setUp(self):
+        super().setUp()
+        self.service.box = FakeBox()
+        self.published['adguard'] = '0.108.0'
+        self.node.versions[999] = '0.108.0'
+        switch = mock.patch.dict(app.CFG, sandbox=dict(activo=True, automatico=True))
+        switch.start()
+        self.addCleanup(switch.stop)
+
+    def schedule(self):
+        self.service.scan(NOW)
+        return next(o for o in self.state['offers'].values() if o['kind'] == 'app')
+
+    def test_an_app_that_passed_is_scheduled(self):
+        self.assertIn('at', self.schedule())
+
+    def test_a_newer_release_than_the_tried_one_is_not_installed(self):
+        offer = self.schedule()
+        self.state['offers'] = {'x1': offer}
+        self.published['adguard'] = '0.109.0'
+        self.node.log.clear()
+        self.service.run_due(offer['at'] + 60)
+        self.assertNotIn('snapshot', [row[0] for row in self.node.log])
+
+
 class Wiring(unittest.TestCase):
     def test_the_service_runs_without_a_sandbox_by_default(self):
         service = app.Service(central, Node(), Telegram(), ME, {})

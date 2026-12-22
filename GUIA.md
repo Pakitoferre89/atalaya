@@ -522,6 +522,23 @@ Las copias siguen **en la misma máquina**: no protegen de perder el equipo ente
 el clon de pruebas y en el CT real se mira además que cada servidor de base de datos conteste y no
 tenga menos tablas que antes.
 
+### Que se actualice solo (opcional)
+
+Con `"sandbox": {"activo": true, "automatico": true}`, las aplicaciones, las imágenes de terceros y
+las reconstrucciones **que pasan la prueba del clon** quedan programadas para las 04:30. La tarjeta
+llega con **No aplicar** y **Aplicar ahora**; si no pulsas nada, se aplica, con la misma copia de la
+base, snapshot y marcha atrás que con botón.
+
+- Lo que no se pudo probar sigue esperando tu botón; lo que falla la prueba no se ofrece.
+- El código nuevo de tus proyectos (propuestas de GitHub) siempre espera tu botón.
+- Si a las 04:30 hay una versión distinta de la probada, no se aplica: se prueba de nuevo.
+- Solo entre las 04:30 y las 07:00. Si no se puede, avisa y queda para la noche siguiente.
+- Un equipo que quedó en «REVISAR A MANO» no recibe nada automático.
+- «No aplicar» vale para esa versión: no vuelve a programarse sola.
+
+Lo que la comprobación no ve (una pantalla que falle al usarla, por ejemplo) entraría sin que lo
+mires. Para volver a los botones: `"automatico": false`.
+
 ### Clon de pruebas (opcional)
 
 Con `"sandbox": {"activo": true}` en la configuración, lo que más riesgo tiene se prueba antes en
