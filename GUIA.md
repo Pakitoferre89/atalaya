@@ -92,9 +92,16 @@ panel a otro, y en las tablas y tarjetas el texto azul o la cifra abren su detal
 tablas se filtran por cualquier columna (el embudo de la cabecera), y el aviso de incidencias de
 arriba a la derecha se puede pulsar: lleva al equipo afectado o a la lista.
 
-**Desde el móvil**, al abrir el resumen se salta solo a **Atalaya · Móvil**, una vista en una sola
-columna con el estado, lo que hay que atender, equipos, webs, seguridad y agentes. Abajo está
-«Ver versión de escritorio».
+**Desde el móvil**, al abrir el resumen se salta solo a la vista de teléfono, que tiene las mismas
+secciones y subpestañas que el PC. El menú de abajo lleva a Resumen, Equipos, Proxmox y Seguridad;
+en **Más** están Tráfico, Cloudflare, Agentes IA y la versión de escritorio. En Equipos, el
+desplegable de la lista la ordena por estado, CPU, RAM o disco, y tocar un equipo abre su detalle.
+La hora de arriba es la de los últimos datos recibidos.
+
+Para tenerla como una app en el iPhone, abre `https://<IP de Monitoring>/d/infra-movil?kiosk` en
+Safari y pulsa **Compartir** y **Añadir a pantalla de inicio**. La primera vez puede pedir la clave
+otra vez. Si se queda en blanco es por el certificado propio: instálalo en el iPhone y márcalo como
+de confianza, o usa una dirección con certificado reconocido.
 
 Si borras un contenedor en Proxmox, deja de salir en los paneles en cuanto su agente lleva tres
 minutos callado. No se borran su clave ni sus informes.

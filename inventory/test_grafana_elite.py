@@ -550,15 +550,24 @@ class Install(Base):
                 with self.assertRaises(SystemExit):     # no se rediseña dos veces
                     elite.install()
                 self.assertTrue((base / 'dashboards/agentes.json').exists())
-                mobile = json.loads((base / 'dashboards/movil.json').read_text(encoding='utf-8'))
-                self.assertEqual(mobile['metadata']['name'], 'infra-movil')
-                asked = [q['spec']['query']['spec']['expr'] for q in
-                         mobile['spec']['elements']['atalaya-movil']['spec']['data']['spec']['queries']]
-                # el móvil no tiene selectores: una variable sin rellenar daría siempre cero
-                self.assertFalse([e for e in asked if '${' in e or '$__' in e])
+                pages = {}
+                for path in (base / 'dashboards').glob('*.json'):
+                    doc = json.loads(path.read_text(encoding='utf-8'))
+                    pages[doc['metadata']['name']] = doc
+                desktop = {name for name in pages if not name.startswith('infra-movil')}
+                self.assertEqual({name for name in pages if name.startswith('infra-movil')},
+                                 {name.replace('infra-inicio', 'infra').replace('infra', 'infra-movil', 1) for name in desktop})
+                self.assertEqual(len(desktop), 7)
+                titles = lambda doc: [t['spec']['title'] for t in doc['spec']['layout']['spec']['tabs']]
+                for name in desktop:                    # ninguna subpestaña del PC se queda sin la suya
+                    mobile = pages[name.replace('infra-inicio', 'infra').replace('infra', 'infra-movil', 1)]
+                    self.assertEqual(titles(mobile), titles(pages[name]))
+                    # una variable sin rellenar daría siempre cero: lleva las mismas que el PC
+                    names = lambda doc: [v['spec']['name'] for v in doc['spec']['variables']]
+                    self.assertEqual(names(mobile), names(pages[name]))
                 elite.revert()
             self.assertFalse((base / 'dashboards/agentes.json').exists())
-            self.assertFalse((base / 'dashboards/movil.json').exists())
+            self.assertFalse(list((base / 'dashboards').glob('movil*.json')))
             self.assertFalse((base / 'dashboards/cloudflare.json').exists())
             self.assertEqual((base / 'dashboards/infra-npm.json').read_text(encoding='utf-8'), original)
 

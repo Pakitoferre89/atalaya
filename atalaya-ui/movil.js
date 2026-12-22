@@ -1,54 +1,60 @@
-// Vista de móvil: todo en una columna, con desplazamiento normal.
+// Resumen › Ahora en el teléfono: cómo va todo, qué atender y lo demás en una línea cada cosa.
 function render(D, h) {
-  const todo = [...(D.todo || [])].sort((a, b) => b.v - a.v), hosts = D.ficha || [];
-  const state = h.estado(todo, hosts), salud = h.salud(D);
+  const hosts = D.ficha || [], webs = D.h_web || [], docker = D.h_doc || [], gw = D.h_gw || [];
+  if (!hosts.length && !webs.length && !docker.length) return `<section class="card">${h.empty('Sin datos', 'El colector no contesta. Revisa el contenedor de monitorización.')}</section>`;
+  const todo = [...(D.todo || [])].sort((a, b) => b.v - a.v), salud = h.salud(D), conexion = red(D);
   const by = (ref, key) => new Map((D[ref] || []).map(s => [s.l[key], s.v]));
-  const cpu = by('pcpu', 'nombre'), mem = by('pmem', 'nombre');
-  const up24 = by('up24', 'web'), lat = by('lat', 'web');
-  const last = ref => { const v = (h.first(D, ref) || {}).vs || []; return v[v.length - 1]; };
-  const pct = (x, d = 0) => Number.isFinite(x) ? h.num(x, d) + ' %' : '—';
-  const up = list => list.filter(s => s.v === 1).length;
-  const tile = (href, label, value, tone = '') =>
-    `<a class="card dato ${tone}" href="${href}"><span>${label}</span><b>${value}</b></a>`;
-  const block = (icon, title, href, body) => `<section class="card"><header>${h.icon(icon)}<span>${title}</span>
-    <a href="${href}">Ver ›</a></header>${body}</section>`;
-  const row = (href, tone, name, detail) => `<li class="${tone}"><a href="${h.esc(href)}"><i></i>
-    <div><b>${h.esc(name)}</b><span>${h.esc(detail)}</span></div></a></li>`;
-  const tones = {'En línea': 'good', 'Retraso': 'warn', 'Con retraso': 'warn', 'Sin señal': 'bad'};
-  const events = h.events(D).filter(e => e.tipo !== 'codigo').slice(0, 3);
-  const webs = D.h_web || [], pings = D.h_host || [], ip = h.first(D, 'ip');
-  const head = `<${state.n ? `a href="${h.esc(state.url)}"` : 'div'} class="card aviso ${state.tone}">
-    ${h.logo()}<div><b>${state.text}${state.n ? ' ›' : ''}</b><span>Actualizado ${new Date().toLocaleTimeString('es-ES')}</span></div></${state.n ? 'a' : 'div'}>`;
+  const up24 = by('up24', 'web'), lat = by('lat', 'web'), cert = by('cert', 'web'), hist = new Map((D.hist || []).map(s => [s.l.web, s]));
+  const serie = ref => (h.first(D, ref) || {}).vs || [], ultimo = ref => serie(ref)[serie(ref).length - 1];
+  const cve = h.value(D, 'cve'), cve7 = h.value(D, 'cve7'), up = h.value(D, 'up'), prev = h.value(D, 'prev'), esperan = h.value(D, 'esperan'), ip = h.first(D, 'ip');
+  const fila = (href, icono, tono, titulo, detalle, derecha = flecha) => `<li class="${tono}" data-fila="">${ancla(href, '', cara(icono, tono, titulo, detalle, derecha))}</li>`;
 
-  return `<div class="at movil">${head}
-  <div class="datos">
-    ${tile('/d/infra-inicio?dtab=Detalle', 'Salud global', Number.isFinite(salud.health) ? salud.health + ' / 100' : '—', salud.tone)}
-    ${tile('/d/infra-npm', 'Disponibilidad 24 h', pct(h.value(D, 'up'), 2))}
-    ${tile('/d/infra-servicios', 'Equipos', pings.length ? `${up(pings)} / ${pings.length}` : '—', up(pings) < pings.length ? 'bad' : '')}
-    ${tile('/d/infra-npm', 'Webs', webs.length ? `${up(webs)} / ${webs.length}` : '—', up(webs) < webs.length ? 'bad' : '')}
-    ${tile('/d/infra-seguridad', 'CVE críticos', h.num(h.value(D, 'cve')))}
-    ${tile('/d/infra-pve', 'IP pública', ip ? h.esc(ip.l.ip) : '—')}
-  </div>
-  ${todo.length ? block('alert', 'Qué atender', '/d/infra-inicio?dtab=Detalle', `<ul>${todo.map(t =>
-    row(h.destino(t, hosts), t.v === 2 ? 'bad' : 'warn', t.l.que, [t.l.donde, t.l.detalle].filter(Boolean).join(' · '))).join('')}</ul>`) : ''}
-  ${block('server', 'Equipos', '/d/infra-servicios', `<ul>${[...hosts].sort((a, b) =>
-    (a.l.estado === 'En línea') - (b.l.estado === 'En línea') || String(a.l.maquina).localeCompare(String(b.l.maquina), 'es')).map(s => {
-      const name = s.l.maquina;
-      const use = mem.has(name) ? ` · CPU ${pct(cpu.get(name))} · RAM ${pct(mem.get(name))}` : '';
-      return row('/d/infra-servicios?var-equipo=' + encodeURIComponent(s.l.equipo), tones[s.l.estado] || 'info', name, s.l.estado + use);
-    }).join('')}</ul>`)}
-  ${block('globe', 'Webs', '/d/infra-npm', `<ul>${[...webs].sort((a, b) => a.v - b.v).map(s => row('/d/infra-npm', s.v === 1 ? 'good' : 'bad', s.l.web,
-    `${s.v === 1 ? 'Responde' : 'Sin respuesta'} · ${pct(up24.get(s.l.web), 2)} en 24 h${Number.isFinite(lat.get(s.l.web)) ? ' · ' + h.num(lat.get(s.l.web) * 1000) + ' ms' : ''}`)).join('')}</ul>`)}
-  ${block('pulse', 'Proxmox y red', '/d/infra-pve', `<div class="datos tres">
-    <div class="dato"><span>CPU</span><b>${pct(last('cpur'))}</b></div>
-    <div class="dato"><span>RAM</span><b>${pct(last('memr'))}</b></div>
-    <div class="dato"><span>Tráfico</span><b>${h.rate(h.value(D, 'net'))}</b></div></div>`)}
-  ${block('shield', 'Seguridad', '/d/infra-seguridad', `<div class="datos tres">
-    <div class="dato"><span>Críticos</span><b>${h.num(h.value(D, 'cve'))}</b></div>
-    <div class="dato"><span>Altos</span><b>${h.num(h.value(D, 'altos'))}</b></div>
-    <a class="dato" href="/d/infra-cloudflare"><span>Bloqueos 24 h</span><b>${h.num(h.value(D, 'cf'))}</b></a></div>`)}
-  ${block('spark', 'Agentes IA', '/d/infra-agentes', `<p>${h.value(D, 'esperan') > 0 ? `<b class="espera">Te esperan: ${h.num(h.value(D, 'esperan'))}</b>` : 'Nada pendiente de ti'}</p>
-    <ul>${events.map(e => { const x = h.event(e); return row('/d/infra-agentes', x.tone, x.title, `${x.text} · ${h.ago(Date.now() / 1000 - e.hora)}`); }).join('')}</ul>`)}
-  <a class="escritorio" href="/d/infra-inicio?escritorio=1" target="_self">Ver versión de escritorio</a>
-  </div>`;
+  const frase = {good: 'Todo en orden', warn: 'Casi todo en orden', bad: 'Hay problemas', idle: 'Sin datos'}[salud.tone];
+  const cortos = {Contenedores: 'Docker', 'Salidas WAN': 'Internet'}, destinos = {Webs: '/d/infra-npm', Equipos: '/d/infra-servicios', Contenedores: '/d/infra-servicios?dtab=Docker', 'Salidas WAN': '/d/infra-pve?dtab=Red%20y%20disco'};
+  const heroe = `<section class="card salud" data-salud="${salud.total ? salud.health : ''}">${anillo(salud)}
+    <div class="frase"><b>${frase}</b><span>${salud.ok} de ${salud.total} comprobaciones</span></div>
+    <div class="cuatro">${salud.parts.map(([name, a, b]) => `<a class="${a === b ? '' : 'warn'}" href="${destinos[name]}"><b>${b ? `${a}/${b}` : '—'}</b><span>${cortos[name] || name}</span></a>`).join('')}</div></section>`;
+
+  const dibujo = que => /inaccesible|responde/i.test(que) ? 'globo' : /informa|señal/i.test(que) ? 'senal' : /parche/i.test(que) ? 'baja' : 'aviso';
+  const atender = `<section class="card" data-lista="Qué atender">${cabeza('Qué atender', '', todo.length > PRIMERAS ? VER_TODOS : '')}${todo.length ? `<ul class="filas">${todo.map(t =>
+    fila(h.destino(t, hosts), dibujo(t.l.que), t.v === 2 ? 'bad' : 'warn', t.l.que, h.esc([t.l.donde, t.l.detalle].filter(Boolean).join(' · ')))).join('')}</ul>${todo.length > PRIMERAS ? VER_MAS : ''}`
+    : `<p class="tranquilo">${ico('bien')}Nada que atender</p>`}</section>`;
+
+  const caidas = webs.filter(s => s.v !== 1).length;
+  const sitios = [...webs].sort((a, b) => a.v - b.v || String(a.l.web).localeCompare(String(b.l.web), 'es')).map(s => {
+    const web = s.l.web, x = hist.get(web) || {vs: [], ts: []}, size = Math.max(1, Math.ceil(x.vs.length / 40)), trozos = [];
+    for (let i = 0; i < x.vs.length; i += size) trozos.push(Math.min(...x.vs.slice(i, i + size)));
+    const caida = x.vs.map((v, i) => v < 1 ? i : -1).filter(i => i >= 0).pop();
+    const ultima = s.v !== 1 ? 'Caída ahora' : caida === undefined ? 'Sin caídas' : h.ago((x.ts[x.ts.length - 1] - x.ts[caida]) / 1000);
+    return `<li data-fila=""><details data-k="web ${h.esc(web)}"><summary>${cara('globo', s.v === 1 ? '' : 'bad', web, s.v === 1 ? `Responde${Number.isFinite(lat.get(web)) ? ` en ${h.num(lat.get(web) * 1000)} ms` : ''}` : '<em class="bad">Sin respuesta</em>', `<b class="v">${porcentaje(up24.get(web), 2)}</b>`)}</summary>
+      <div class="dentro">${trozos.length ? `<span class="segs">${trozos.map(v => `<i class="${v < 1 ? 'bad' : 'good'}"></i>`).join('')}</span>` : ''}
+      <dl><dt>Certificado</dt><dd>${Number.isFinite(cert.get(web)) ? h.num(cert.get(web)) + ' días' : '—'}</dd><dt>Última caída</dt><dd>${ultima}</dd></dl>
+      ${ancla('/d/infra-npm', 'abrir', 'Ver su tráfico')}</div></details></li>`;
+  });
+  const dia = serie('upr'), paso = Math.max(1, Math.ceil(dia.length / 40)), tramos = [];
+  for (let i = 0; i < dia.length; i += paso) tramos.push(Math.min(...dia.slice(i, i + paso)));
+  const cambio = up - prev;
+  const paginas = !webs.length ? '' : `<section class="card" data-lista="Servicios web" data-primeras="${caidas}">${cabeza('Servicios web', '', VER_TODOS)}
+    <p class="ultimo"><b>${porcentaje(up, 2)}</b><span>disponible en 24 h${Number.isFinite(cambio) && Math.abs(cambio) >= .005 ? ` · ${cambio > 0 ? '+' : '−'}${h.num(Math.abs(cambio), 2)} frente a ayer` : ''}</span></p>
+    ${tramos.length > 1 ? `<span class="segs altas" role="img" aria-label="Disponibilidad de las últimas 24 horas">${tramos.map(v => `<i class="${v >= 99.99 ? 'good' : v >= 50 ? 'warn' : 'bad'}"></i>`).join('')}</span>` : ''}
+    <ul class="filas">${sitios.join('')}</ul>${VER_MAS}</section>`;
+
+  const uso = (label, ref, color) => `<div><span>${label}</span><b>${porcentaje(ultimo(ref))}</b>${curvita(serie(ref), color)}</div>`;
+  const nodo = `<section class="card">${cabeza('Proxmox', '', `<a class="ver" href="/d/infra-pve">Ver nodo</a>`)}<div class="dos-curvas">${uso('CPU', 'cpur', TINTAS.info)}${uso('RAM', 'memr', TINTAS.good)}</div></section>`;
+
+  const activas = gw.filter(g => g.v === 1).length, events = h.events(D);
+  const plegado = (clave, icono, tono, titulo, detalle, dentro) => `<li><details data-k="${clave}"><summary>${cara(icono, tono, titulo, detalle)}</summary><div class="dentro">${dentro}</div></details></li>`;
+  const lapso = Number.isFinite(cve) && Number.isFinite(cve7) && cve !== cve7 ? ` · ${Math.abs(cve - cve7)} ${cve < cve7 ? 'menos' : 'más'} en 7 días` : '';
+  const demas = `<section class="card"><ul class="filas">
+    ${fila('/d/infra-seguridad', 'escudo', '', 'Seguridad', Number.isFinite(cve) ? `${plural(cve, 'fallo crítico', 'fallos críticos')}${lapso}` : 'Sin datos')}
+    ${fila('/d/infra-cloudflare', 'nube', '', 'Cloudflare', `${cifraCorta(h.value(D, 'cf'))} bloqueos en 24 h`)}
+    ${fila('/d/infra-agentes', 'chispa', '', 'Agentes IA', esperan > 0 ? `<em class="warn">${plural(esperan, 'cosa espera', 'cosas esperan')} tu decisión</em>` : 'Nada pendiente de ti')}
+    ${plegado('red', 'pulso', gw.length && activas < gw.length ? 'warn' : '', 'Conexión', gw.length ? `${activas} de ${plural(gw.length, 'salida activa', 'salidas activas')} · ${h.rate(h.value(D, 'net'))}` : h.rate(h.value(D, 'net')),
+      `${curvita(serie('inr'), TINTAS.info, {min: 0})}<dl><dt>IP pública</dt><dd class="copia">${ip ? h.esc(ip.l.ip) : 'Sin configurar'}</dd>${gw.map(g => `<dt>${h.esc(g.l.nombre)}</dt><dd>${punto(g.v === 1 ? 'good' : 'bad', g.v === 1 ? 'Activa' : 'Caída')}</dd>`).join('')}
+      ${conexion.cortafuegos ? `<dt>Cortafuegos</dt><dd>${h.esc(conexion.cortafuegos.l.nombre)}${conexion.cortafuegos.v === 1 ? '' : ' · apagado'}</dd>` : ''}</dl>`)}
+    ${events.length ? plegado('actividad', 'codigo', '', 'Actividad reciente', h.ago(Date.now() / 1000 - events[0].hora), `<ul class="lineas">${events.slice(0, 6).map(e => {
+      const x = h.event(e);
+      return `<li><b>${h.esc(x.title)}</b><span>${h.esc(x.text)} · ${h.ago(Date.now() / 1000 - e.hora)}</span></li>`;
+    }).join('')}</ul>`) : ''}</ul></section>`;
+  return heroe + atender + paginas + nodo + demas;
 }

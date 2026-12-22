@@ -6,11 +6,12 @@ atalaya-ui/ (HTML, SVG y CSS que pinta el plugin Business Text).
 import json
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 PLUGIN = 'marcusolsson-dynamictext-panel'
 VERSION = '6.3.1'
 FILES = ('base.js', 'base.css', 'cabecera.js', 'kpi.js', 'mapa.js', 'lateral.js', 'servicios.js',
-         'actividad.js', 'panorama.js')
+         'actividad.js', 'panorama.js', 'tactil.js', 'armazon.js', 'movil.js', 'nativo.js', 'movil.css')
 
 
 def ui(name):
@@ -90,9 +91,9 @@ def query(item, todo):
         'spec': dict(extra, expr=todo if expr == TODO else expr)}}}
 
 
-def envuelve(ident, queries, timing, code):
+def envuelve(ident, queries, timing, code, estilos='base.css'):
     options = {'renderMode': 'data', 'content': '<div></div>', 'defaultContent': '<div></div>',
-               'styles': ui('base.css'), 'helpers': '', 'wrap': True, 'externalStyles': [],
+               'styles': ui(estilos), 'helpers': '', 'wrap': True, 'externalStyles': [],
                'contentPartials': [], 'afterRender': code}
     return {'kind': 'Panel', 'spec': {
         'id': ident, 'title': '', 'description': '', 'links': [], 'transparent': True,
@@ -403,38 +404,247 @@ def panorama(doc, uid, todo='vector(0) > 0'):
     return doc
 
 
-# Todo lo que enseña la vista de móvil. Las dos consultas de registros llegan de grafana-elite.py.
-def movil_consultas(bloqueos, esperan):
+# ---- Vista móvil: un panel por sección, con las mismas subpestañas que el de PC ----
+
+SOLO_MOVIL = 'infra-movil'
+# Cada panel nativo del PC tiene su bloque en atalaya-ui/nativo.js. Lo que no esté aquí es un error al
+# generar, no un hueco en el teléfono.
+NATIVOS = {'stat': 'cifra', 'table': 'tabla', 'timeseries': 'lineas', 'state-timeline': 'estados', 'logs': 'registro',
+           'gauge': 'medidor', 'barchart': 'columnas', 'piechart': 'tarta', 'geomap': 'mapa'}
+CAMBIOS = ('organize', 'filterFieldsByName', 'convertFieldType', 'sortBy', 'seriesToRows', 'merge', 'labelsToFields',
+           'extractFields')
+OPCIONES = ('sortBy', 'textMode', 'graphMode', 'reduceOptions', 'xField')
+CONFIG = re.compile(r'^const CFG = (.*);$', re.M)
+FIJOS = {'24h': 'últimas 24 h', '7d': 'últimos 7 días', '14d': 'últimos 14 días', '30d': 'últimos 30 días'}
+BOOT_MOVIL = """
+const datos = context.panelData || {}, series = datos.series || [];
+const failed = datos.state === 'Error', espera = datos.state === 'Loading', nada = !series.length;
+const navegador = typeof window !== 'undefined', D = h.read(series), url = navegador ? window.location.search : '';
+// La hora es la de los últimos datos que llegaron: mientras se piden otros, o si fallan, sigue la anterior.
+const reloj = navegador ? window.atalayaMovil = window.atalayaMovil || {} : {}, sitio = PAGE + VISTA;
+reloj.horas = reloj.horas || {};
+if (!failed && !espera && !nada) reloj.horas[sitio] = new Date().toLocaleTimeString('es-ES', {hour: '2-digit', minute: '2-digit'});
+return montar(context, armazon(D, nada && (failed || espera)
+  ? (espera ? '<section class="card hueso"><span>Cargando…</span></section><section class="card hueso"></section>'
+    : '<section class="card">' + h.empty('No se pudo consultar', 'Revisa el colector y Prometheus en el CT de monitorización.') + '</section>')
+  : (failed ? '<p class="card aviso">' + ico('aviso') + 'Una parte de los datos no se ha podido consultar</p>' : '') + render(D, h, series, espera, url),
+  PERIODO && (((context.grafana.timeRange || {}).raw || {}).from || PERIODO), espera && nada, url, reloj.horas[sitio] || ''));
+"""
+
+
+def movil_resumen(bloqueos, esperan):
+    """Resumen › Ahora: lo que enseñan los seis paneles de la portada, sin preguntar nada dos veces."""
     loki = lambda ref, expr: (ref, expr, 'loki', {'queryType': 'instant'})
-    return [
-        now('todo', TODO), now('ficha', 'infra_ficha'),
-        now('h_web', 'min by(web) (probe_success)'), now('h_host', '(time() - infra_ultimo) < bool 180'),
-        now('h_doc', 'infra_docker'), now('h_gw', 'infra_gateway'), now('up', UPTIME % ''),
-        now('cve', CVE % ''), now('altos', 'sum(infra_cve_total{prioridad="alta"})'), now('ip', 'infra_ip_publica'),
-        now('pcpu', 'max by(nombre) (100 * infra_pve_cpu{recurso=~"lxc/.+"})'),
-        now('pmem', 'max by(nombre) (100 * infra_pve_mem{recurso=~"lxc/.+"} / infra_pve_maxmem{recurso=~"lxc/.+"})'),
-        now('up24', '100 * min by(web) (avg_over_time(probe_success[24h]))'),
-        now('lat', 'avg by(web) (probe_duration_seconds)'),
-        over('cpur', NODE_CPU), over('memr', NODE_MEM), now('net', NET % ('in', 'in')),
-        loki('cf', bloqueos), loki('esperan', esperan), logs('log', EVENTS)]
+    portada_pc = {}
+    for *_, queries in PANELS.values():
+        for item in queries:
+            portada_pc.setdefault(item[0], item)
+    # En la portada «up» es la disponibilidad en las tarjetas y el estado de cada web en el mapa.
+    portada_pc['up'] = now('up', UPTIME % '')
+    for ref in ('pcpu', 'pmem', 'docker', 'gw'):       # el uso de cada equipo está en su sección; el resto se repite
+        portada_pc.pop(ref, None)
+    return list(portada_pc.values()) + [
+        loki('cf', bloqueos), loki('esperan', esperan)]
 
 
-def movil(todo='vector(0) > 0', bloqueos='vector(0)', esperan='vector(0)'):
-    """El panel «infra-movil»: una sola columna para verlo desde el teléfono."""
-    queries = [query(q, todo) for q in movil_consultas(bloqueos, esperan)]
-    element = envuelve(960, queries, {'timeFrom': '24h', 'hideTimeOverride': True, 'maxDataPoints': 60},
-                       ui('base.js') + ui('movil.js') + BOOT)
-    return {'apiVersion': 'dashboard.grafana.app/v2', 'kind': 'Dashboard', 'metadata': {'name': 'infra-movil'},
+def movil_bloques(spec, cells, take):
+    """Los paneles de una pestaña del PC, listos para atalaya-ui/nativo.js."""
+    where = {spec['elements'][item['spec']['element']['name']]['spec']['id']: tab['spec']['title']
+             for tab in spec['layout']['spec']['tabs'] for item in tab['spec']['layout']['spec']['items']}
+    blocks = []
+    for cell in sorted(cells, key=lambda c: (c['y'], c['x'])):
+        name = cell['element']['name']
+        source = spec['elements'][name]['spec']
+        if name == 'atalaya-cabecera':              # el móvil tiene la suya
+            continue
+        group, title = source['vizConfig']['group'], re.sub(r'\s+/\s+', ' · ', source['title'])
+        data, view = source['data']['spec'], source['vizConfig']['spec']
+        refs = [[take(q), q['spec']['refId']] for q in data['queries'] if not q['spec'].get('hidden')]
+        own = CONFIG.search(view['options'].get('afterRender', '')) if group == PLUGIN else None
+        if own:
+            blocks.append(movil_panorama(json.loads(own[1]), {ref: mine for mine, ref in refs}))
+            continue
+        changes = [(t.get('group') or t.get('kind'), t['spec'].get('options', {})) for t in data['transformations']]
+        strange = [kind for kind, _ in changes if kind not in CAMBIOS]
+        if group not in NATIVOS or strange:
+            raise ValueError(f'«{title or name}»: la vista móvil no sabe dibujar {", ".join(strange) or group}.')
+        block = {'tipo': NATIVOS[group], 'titulo': title, 'refs': refs, 'cambios': changes,
+                 'def': view['fieldConfig']['defaults'], 'ov': view['fieldConfig']['overrides'],
+                 'op': {k: v for k, v in view['options'].items() if k in OPCIONES},
+                 'desc': source.get('description') or '', 'enlaces': source.get('links') or []}
+        text = json.dumps(block, ensure_ascii=False)
+        if len(refs) == 1:      # con una sola consulta, Loki y Prometheus no llaman igual al número
+            text = re.sub(r'"Value #\w+"', '"Value"', text)
+        # Un enlace a un panel suelto del PC va a la subpestaña del móvil donde está.
+        text = re.sub(r'viewPanel=(\d+)', lambda m: 'dtab=' + quote(where.get(int(m[1]), '')), text)
+        blocks.append(json.loads(text))
+    return blocks
+
+
+def movil_equipos(blocks, take):
+    """Equipos › Panorama: todos en una lista que se ordena por CPU, RAM, disco o estado."""
+    pide = lambda item: take(query(item, ''), item[0])
+    for item in (now('h_doc', 'infra_docker'), now('h_web', 'min by(web) (probe_success)'), now('web', 'infra_web'),
+                 now('pve', 'infra_pve_status'), now('disco', 'max by(equipo) (infra_disk)'),
+                 over('cpue', 'max by(nombre) (100 * infra_pve_cpu{recurso=~"lxc/.+"})'),
+                 over('rame', '100 * max by(nombre) (infra_pve_mem{recurso=~"lxc/.+"} / infra_pve_maxmem{recurso=~"lxc/.+"})')):
+        pide(item)
+    cards = blocks[0]['cfg'].get('cards', [])
+    return [{'tipo': 'equipos', 'titulo': 'En línea', 'cfg': {'cards': [
+        card for card in cards if card['label'] in ('Contenedores', 'Servicios fallidos', 'Reinicios')]}}]
+
+
+def movil_seguridad(blocks, take):
+    """Seguridad › Panorama: los críticos, qué hacer primero y el reparto por gravedad."""
+    first, *rest = blocks
+    if len(first['cfg'].get('cards', [])) != 6:         # a este panel del PC le falta alguna cifra: se dibuja como las demás
+        return blocks
+    evolucion = next((b['cfg']['series'][0][0] for b in rest if b['cfg']['tipo'] == 'curva'), '')
+    gravedad = take(query(now('gravedad', 'sum by(prioridad) (infra_cve_total{equipo=~"$equipo",objetivo=~"$objetivo"})'), ''), 'gravedad')
+    return [dict(first, tipo='seguridad', evolucion=evolucion, gravedad=gravedad),
+            *sorted(rest, key=lambda b: not b['titulo'].startswith('Críticos'))]
+
+
+PORTADAS = {'infra-servicios': movil_equipos, 'infra-seguridad': movil_seguridad}
+
+
+def movil_panorama(cfg, mine):
+    """Un bloque de «Panorama», con sus consultas llamadas como en el panel del móvil."""
+    if 'ref' in cfg:
+        cfg['ref'] = mine.get(cfg['ref'])
+    if 'refs' in cfg:
+        cfg['refs'] = [mine[ref] for ref in cfg['refs']]
+    for card in cfg.get('cards', []):
+        card['ref'] = mine[card['ref']]
+    for key in ('series', 'items'):
+        if key in cfg:
+            cfg[key] = [[mine[ref], label] for ref, label in cfg[key]]
+    return {'tipo': 'panorama', 'titulo': cfg.get('titulo', ''), 'cfg': cfg}
+
+
+def movil_tiempo(sources, start):
+    """(opciones del panel, periodo que se elige, texto si no se elige).
+
+    El PC tiene un periodo por panel y el móvil un panel por subpestaña: manda lo que se lee contra el tiempo."""
+    strong = weak = False
+    since, every = [], []
+    size = lambda text: int(text[:-1]) * {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}[text[-1]]
+    for source in sources:
+        data, options = source['data']['spec'], source['vizConfig']['spec']['options']
+        own = CONFIG.search(options.get('afterRender', ''))
+        kind = json.loads(own[1])['tipo'] if own else source['vizConfig']['group']
+        asked = [q['spec']['query']['spec'] for q in data['queries']]
+        ranged = any(q.get('range') or q.get('queryType') == 'range' or 'instant' not in q and 'queryType' not in q for q in asked)
+        if data['queryOptions'].get('interval'):
+            every.append(data['queryOptions']['interval'])
+        if data['queryOptions'].get('timeFrom'):
+            since.append(data['queryOptions']['timeFrom'])
+        elif ranged and kind not in ('stat', 'gauge', 'cifras') or any('$__range' in q.get('expr', '') for q in asked):
+            strong = True
+        elif ranged:
+            weak = True                              # solo una línea de fondo en una cifra
+    timing = {'maxDataPoints': 300 if every else 90}
+    if every:
+        timing['interval'] = max(every, key=size)
+    if strong or weak and not since:
+        return timing, start, ''
+    if since:
+        longest = max(since, key=size)
+        timing.update(timeFrom=longest, hideTimeOverride=True)
+        return timing, None, FIJOS.get(longest, 'últimos ' + longest)
+    return timing, None, 'ahora'
+
+
+def movil_filtros(spec, queries, take):
+    """Los filtros del PC que usa esta subpestaña y de dónde salen sus opciones."""
+    text = json.dumps([q['spec']['query']['spec'].get('expr', '') for q in queries])
+    used = set(re.findall(r'\$\{?(\w+)', text))
+    filters = []
+    for variable in spec.get('variables', []):
+        own = variable['spec']
+        name = own['name']
+        if name not in used:
+            continue
+        item = {'name': name, 'label': own.get('label') or name.capitalize(), 'def': (own.get('current') or {}).get('value', '')}
+        if variable['kind'] == 'TextVariable':
+            filters.append(dict(item, texto=True))
+            continue
+        options = [[o['value'], o['text']] for o in own.get('options') or [] if o['value'] != '$__all']
+        if variable['kind'] == 'QueryVariable':
+            asked = own['query']['spec'].get('query', '')
+            labels = re.fullmatch(r'label_values\((.+),\s*(\w+)\)', asked, re.S)
+            if labels:
+                ref = 'v_' + name
+                item['de'] = [take(query(now(ref, f'count by({labels[2]}) ({labels[1]})'), ''), ref), labels[2], labels[2]]
+            elif 'by(equipo,maquina)' in asked:        # la cabecera ya pregunta las fichas
+                item['de'] = ['ficha', 'equipo', 'maquina']
+            else:
+                raise ValueError(f'«{name}»: la vista móvil no sabe qué opciones tiene este filtro.')
+        elif not options:
+            options = [[value.strip(), label.strip()] for label, _, value in
+                       (part.partition(' : ') for part in own['query'].split(','))]
+        if own.get('includeAll'):
+            options.insert(0, ['$__all', 'Todos'])
+        filters.append(dict(item, opciones=options))
+    return filters
+
+
+def movil(doc, todo='vector(0) > 0', bloqueos='vector(0)', esperan='vector(0)'):
+    """La vista de teléfono de un panel de PC ya terminado. No lo cambia: lee sus pestañas y consultas."""
+    spec, uid = doc['spec'], doc['metadata']['name']
+    tabs = spec['layout']['spec']['tabs']
+    titles = [tab['spec']['title'] for tab in tabs]
+    elements, pages = {}, []
+    for number, tab in enumerate(tabs):
+        title, queries, known = tab['spec']['title'], [], {}
+
+        def take(source, ref=None):
+            key = json.dumps(source['spec']['query'], sort_keys=True)
+            if key not in known:
+                known[key] = ref or 'q%d' % len(queries)
+                queries.append({'kind': 'PanelQuery', 'spec': dict(source['spec'], refId=known[key], hidden=False)})
+            return known[key]
+
+        front = uid == 'infra-inicio' and title == 'Ahora'
+        wanted = movil_resumen(bloqueos, esperan) if front else PANELS['cabecera'][-1]
+        for item in wanted:
+            take(query(item, todo), item[0])
+        code, filters = ui('movil.js'), []
+        timing, period, fixed = {'maxDataPoints': 90, 'timeFrom': '24h', 'hideTimeOverride': True}, None, FIJOS['24h']
+        if not front:
+            cells = [item['spec'] for item in tab['spec']['layout']['spec']['items']]
+            blocks = movil_bloques(spec, cells, take)
+            own = PORTADAS.get(uid) if title == 'Panorama' and blocks and blocks[0]['tipo'] == 'panorama' else None
+            if own:
+                blocks = own(blocks, take)
+                used = set(re.findall(r'"(q\d+)"', json.dumps(blocks)))
+                queries[:] = [q for q in queries if q['spec']['refId'] in used or not re.fullmatch(r'q\d+', q['spec']['refId'])]
+            filters = movil_filtros(spec, queries, take)
+            timing, period, fixed = movil_tiempo([spec['elements'][c['element']['name']]['spec'] for c in cells
+                                                  if c['element']['name'] != 'atalaya-cabecera'], spec['timeSettings']['from'])
+            if own is movil_equipos:                    # la línea de cada equipo es su último día
+                timing, period, fixed = {'maxDataPoints': 60, 'timeFrom': '24h', 'hideTimeOverride': True}, None, FIJOS['24h']
+            elif own:                                   # la evolución se elige; en el PC es fija
+                timing, period, fixed = {'maxDataPoints': 60}, spec['timeSettings']['from'], ''
+            code = ('const BLOQUES = %s;\n' % json.dumps(blocks, ensure_ascii=False)
+                    + ui('nativo.js'))
+        head = ('const PAGE = %s, VISTA = %s, VISTAS = %s, PERIODO = %s;\nconst FIJO = %s, FILTROS = %s;\n' % tuple(
+            json.dumps(v, ensure_ascii=False) for v in (uid, title, titles, period, fixed, filters)))
+        name = 'atalaya-movil-%d' % number
+        elements[name] = envuelve(960 + number, queries, timing,
+                                  head + ui('base.js') + ui('tactil.js') + ui('armazon.js') + code + BOOT_MOVIL, 'movil.css')
+        pages.append({'kind': 'TabsLayoutTab', 'spec': {'title': title, 'layout': {'kind': 'AutoGridLayout', 'spec': {
+            'maxColumnCount': 1, 'columnWidthMode': 'custom', 'columnWidth': 280, 'rowHeightMode': 'custom', 'rowHeight': 320,
+            'fillScreen': True, 'items': [{'kind': 'AutoGridLayoutItem', 'spec': {
+                'element': {'kind': 'ElementReference', 'name': name}}}]}}}})
+    return {'apiVersion': 'dashboard.grafana.app/v2', 'kind': 'Dashboard',
+            'metadata': {'name': uid.replace('infra-inicio', 'infra').replace('infra', SOLO_MOVIL, 1)},
             'spec': {
-                'title': 'Atalaya · Móvil', 'tags': ['infraestructura'], 'links': [], 'annotations': [],
-                'editable': True, 'preload': False, 'cursorSync': 'Off', 'variables': [],
-                'timeSettings': {'from': 'now-24h', 'to': 'now', 'autoRefresh': '1m',
-                                 'autoRefreshIntervals': ['1m', '5m'], 'hideTimepicker': True,
-                                 'fiscalYearStartMonth': 0, 'timezone': 'browser'},
-                'elements': {'atalaya-movil': element},
-                'layout': {'kind': 'GridLayout', 'spec': {'items': [{'kind': 'GridLayoutItem', 'spec': {
-                    'x': 0, 'y': 0, 'width': 24, 'height': 54,
-                    'element': {'kind': 'ElementReference', 'name': 'atalaya-movil'}}}]}}}}
+                'title': spec.get('title', 'Atalaya') + ' · Móvil', 'tags': ['infraestructura'], 'links': [], 'annotations': [],
+                'editable': True, 'preload': False, 'cursorSync': 'Off',
+                'variables': [dict(v, spec=dict(v['spec'], hide='hideVariable')) for v in spec.get('variables', [])],
+                'timeSettings': dict(spec['timeSettings'], autoRefresh='1m', autoRefreshIntervals=['1m', '5m'], hideTimepicker=True),
+                'elements': elements, 'layout': {'kind': 'TabsLayout', 'spec': {'tabs': pages}}}}
 
 
 def portada(doc, todo='vector(0) > 0'):

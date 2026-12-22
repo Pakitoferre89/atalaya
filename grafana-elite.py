@@ -1804,7 +1804,7 @@ def redesign(doc):
 
 NEW = 'dashboards/cloudflare.json'
 AGENTS = 'dashboards/agentes.json'
-MOBILE = 'dashboards/movil.json'
+MOBILE = 'dashboards/movil%s.json'          # una por sección: movil.json, movil-pve.json…
 
 
 def docker(*args):
@@ -1859,16 +1859,22 @@ def install():
             path.write_text(change(path.read_text(encoding='utf-8')), encoding='utf-8')
         for path, doc in writes.items():
             path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding='utf-8')
+        finished = list(writes.values())
         for name, doc in ((NEW, extra), (AGENTS, agents_dashboard())):
             page = atalaya.panorama(tabbed(styled(doc)), doc['uid'], attention())
             (BASE / name).write_text(json.dumps(page, ensure_ascii=False, indent=2), encoding='utf-8')
-        mobile = atalaya.movil(attention(), f'sum(count_over_time({EVERY_BLOCK} [24h])) or vector(0)', waiting_expr())
-        (BASE / MOBILE).write_text(json.dumps(mobile, ensure_ascii=False, indent=2), encoding='utf-8')
+            finished.append(page)
+        # Las vistas de móvil salen de los paneles de PC ya terminados.
+        for page in finished:
+            mobile = atalaya.movil(page, attention(), f'sum(count_over_time({EVERY_BLOCK} [24h])) or vector(0)',
+                                   waiting_expr())
+            path = BASE / (MOBILE % mobile['metadata']['name'].removeprefix('infra-movil'))
+            path.write_text(json.dumps(mobile, ensure_ascii=False, indent=2), encoding='utf-8')
         restart()
     except Exception:
         restore(backup)
         raise
-    print('Paneles 01, 02, 03, 05 y 06 rediseñados; 07 · Cloudflare y 08 · Agentes creados. '
+    print('Paneles 01, 02, 03, 05 y 06 rediseñados; 07 · Cloudflare, 08 · Agentes y las siete vistas de móvil, creados. '
           'Respaldo', backup)
 
 
@@ -1877,9 +1883,9 @@ def restore(backup):
         saved = backup / Path(name).name
         if saved.exists():
             shutil.copy2(saved, BASE / name)
-    for created in (NEW, AGENTS, MOBILE):       # los que creó la instalación
-        if not (backup / Path(created).name).exists():
-            (BASE / created).unlink(missing_ok=True)
+    for created in (BASE / NEW, BASE / AGENTS, *BASE.glob(MOBILE % '*')):      # los que creó la instalación
+        if not (backup / created.name).exists():
+            created.unlink(missing_ok=True)
     for saved in backup.glob('*.json'):
         shutil.copy2(saved, BASE / 'dashboards' / saved.name)
     restart()
