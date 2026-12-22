@@ -504,6 +504,66 @@ class Update(unittest.TestCase):
         self.assertEqual(ran, ['graficos'])
 
 
+class PublicIp(unittest.TestCase):
+    """Si cambia la IP con la que sales a Internet, se avisa, y la nueva pasa a ser tuya."""
+
+    def setUp(self):
+        self.state = {}
+        own = avisos.OWN
+        self.addCleanup(setattr, avisos, 'OWN', own)
+        avisos.OWN = ()
+
+    def check(self, address, minute):
+        return avisos.ip_change(self.state, lambda: address, NOW + minute * 60)
+
+    def test_the_first_address_is_noted_without_a_notice(self):
+        self.assertIsNone(self.check('203.0.113.5', 0))
+        self.assertEqual(self.state['ip']['seen'], ['203.0.113.5'])
+
+    def test_a_change_is_told_once_with_both_addresses_and_a_picture(self):
+        self.check('203.0.113.5', 0)
+        message = self.check('198.51.100.7', 11)
+        for text in (message['text'], avisos.caption(message['text'])):
+            self.assertIn('203.0.113.5', text)
+            self.assertIn('198.51.100.7', text)
+        self.assertIn('198.51.100.7', str(message['art']))
+        self.assertIsNone(self.check('198.51.100.7', 22))
+
+    def test_it_is_asked_every_ten_minutes_at_most(self):
+        self.check('203.0.113.5', 0)
+        self.assertIsNone(self.check('198.51.100.7', 5))
+
+    def test_no_answer_and_ipv6_are_not_a_change(self):
+        self.check('203.0.113.5', 0)
+
+        def broken():
+            raise OSError('sin red')
+        self.assertIsNone(avisos.ip_change(self.state, broken, NOW + 660))
+        self.assertIsNone(self.check('2001:db8::1', 22))
+        self.assertEqual(self.state['ip']['seen'], ['203.0.113.5'])
+
+    def test_your_own_addresses_stop_counting_as_an_attacker(self):
+        for number in range(5):
+            avisos.OWN = ('192.0.2.1',)     # cada ciclo es un proceso nuevo: parte de la configuración
+            self.check(f'203.0.113.{number + 1}', number * 11)
+        self.assertEqual(self.state['ip']['seen'], ['203.0.113.3', '203.0.113.4', '203.0.113.5'])
+        # La configurada se conserva; de las aprendidas, las tres últimas.
+        self.assertEqual(avisos.OWN, ('192.0.2.1', '203.0.113.3', '203.0.113.4', '203.0.113.5'))
+        self.assertIn(r'203\.0\.113\.5', avisos.mine())
+
+    def test_the_cycle_sends_the_notice(self):
+        sent = []
+        answers = {'alerts': {'alerts': []}}
+
+        def get(url):
+            return answers['alerts'] if url.endswith('alerts') else {'result': []}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'state.json'
+            avisos.run(path, get, sent.append, NOW, lambda: '203.0.113.5')
+            avisos.run(path, get, sent.append, NOW + 660, lambda: '198.51.100.7')
+        self.assertEqual([m['text'] for m in sent if 'IP pública' in m['text']].__len__(), 1)
+
+
 class Telegram(unittest.TestCase):
     def test_buttons_rejected_by_telegram_become_links(self):
         calls = []

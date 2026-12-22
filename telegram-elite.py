@@ -10,6 +10,7 @@ import datetime as dt
 import getpass
 import html
 import io
+import ipaddress
 import json
 import os
 import re
@@ -42,6 +43,7 @@ QUIET_CYCLES = 3
 COOLDOWN = 4 * 3600          # un suceso no se repite antes
 MONITORING = ''   # IP de Monitoring: sus propias comprobaciones no son un ataque
 OWN = ()          # tus IP públicas (ips_propias): entrar tú mal no es un ataque
+IP_EVERY = 600               # cada cuánto se pregunta la IP pública
 ATTACK = 50                  # bloqueos de un dominio en 10 minutos
 ATTACK_COOLDOWN = 24 * 3600  # Cloudflare ya lo para: basta una vez al día
 SECRETS = r'(?i).*(\.env|\.git|\.aws|\.ssh|wp-login|wp-admin|xmlrpc|phpmyadmin|\.sql|backup).*'
@@ -165,6 +167,53 @@ INCIDENTS = {  # lo que ya detecta el colector de seguridad (guard.py)
     'Varios dominios': ('Contraseñas probadas', '{n} rechazos en 5 min en {web}', 'infra-npm',
                         'Si no eres tú, bloquear la IP en Cloudflare.'),
 }
+
+
+def public_ip():
+    """La IP con la que se sale a Internet, preguntada a Cloudflare (como en el panel)."""
+    with urllib.request.urlopen('https://www.cloudflare.com/cdn-cgi/trace', timeout=8) as answer:
+        found = re.search(r'^ip=(.+)$', answer.read(4096).decode(), re.M)
+    return found.group(1).strip() if found else ''
+
+
+def ip_change(state, lookup, now):
+    """La tarjeta si la IP ha cambiado. Las tres últimas vistas cuentan como tuyas.
+
+    Sin respuesta, o si contesta por IPv6, no se toca nada: no sería un cambio.
+    """
+    global OWN
+    known = state.setdefault('ip', {})
+    seen = known.setdefault('seen', [])
+    message = None
+    if now - known.get('at', 0) >= IP_EVERY:
+        known['at'] = now
+        try:
+            address = ipaddress.ip_address(lookup())
+        except Exception as exc:
+            print('IP pública:', type(exc).__name__, file=sys.stderr)
+            address = None
+        if address is not None and address.version == 4 and not (address.is_loopback or address.is_link_local
+                                                             or address.is_unspecified):
+            new = str(address)
+            if seen and seen[-1] != new:
+                message = ip_card(seen[-1], new, now)
+            if not seen or seen[-1] != new:
+                seen[:] = [ip for ip in seen if ip != new][-2:] + [new]
+    OWN = tuple(dict.fromkeys(tuple(OWN) + tuple(seen)))
+    return message
+
+
+def ip_card(before, after, now):
+    advice = 'Revisa lo que apunte a la anterior: DNS y WireGuard.'
+    text = ('🟠 <b>ATENCIÓN · Ha cambiado tu IP pública</b>\n\n'
+            f'<blockquote><b>Antes:</b> {html.escape(before)}\n<b>Ahora:</b> {html.escape(after)}'
+            f'</blockquote>\n➜ {advice}')
+    art = dict(tone='warn', title='Atención · Ha cambiado tu IP pública', subtitle=after,
+               stamp=stamp(now), metrics=[],
+               rows=[('warn', f'Ahora: {after}', f'Antes: {before}'),
+                     (None, 'Siguiente paso', advice)])
+    return {'text': text, 'art': art,
+            'buttons': [{'text': 'Abrir panel', 'url': f'{GRAFANA}/d/infra-inicio'}]}
 
 
 def mine():
@@ -394,7 +443,7 @@ def fetch(url):
         return json.load(response)['data']
 
 
-def run(path, get, send_card, now):
+def run(path, get, send_card, now, lookup=None):
     """Si Prometheus falla se lanza la excepción antes de tocar el estado."""
     def rows(base, expr):
         result = get(base + 'query?' + urllib.parse.urlencode({'query': expr}))['result']
@@ -414,6 +463,10 @@ def run(path, get, send_card, now):
     state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     # Si Loki no contesta, las alertas de Prometheus siguen saliendo.
     happened, extra = {}, []
+    # Antes de mirar los sucesos: la IP nueva ya no debe contar como un extraño.
+    changed = ip_change(state, lookup, now) if lookup else None
+    if changed:
+        extra.append(changed)
     try:
         live = {labels.get('web') for labels, value in rows(
             PROMETHEUS, 'max by(web)(max_over_time(probe_success[24h]))') if value}
@@ -710,7 +763,7 @@ def main():
             send(post, config['chat'], message, draw, MODE)
 
         if args.accion == 'ciclo':
-            run(STATE, fetch, deliver, time.time())
+            run(STATE, fetch, deliver, time.time(), public_ip)
         else:
             for message in examples(time.time()):
                 deliver(message)

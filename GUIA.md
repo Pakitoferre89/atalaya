@@ -164,10 +164,15 @@ imagen (se dibujan en Monitoring y se redibujan al pulsar). Al instalar se añad
 carpeta de datos del `collector`; su imagen de Docker no cambia.
 
 **Que tus propios fallos no avisen.** Si te equivocas de contraseña desde casa, saltaría «Contraseñas
-probadas» con tu propia IP pública. Añádela en `/etc/atalaya/config.json`, por ejemplo
-`"ips_propias": ["203.0.113.7"]`, y ejecuta de nuevo la instalación de Telegram con la opción de
-actualizar. Si tu operador te cambia la IP, actualiza la lista. Se sigue registrando en los paneles;
-solo se deja de avisar.
+probadas» con tu propia IP pública. La IP con la que sale Monitoring se aprende sola (las tres
+últimas cuentan como tuyas). Para otras (la oficina, el móvil), añádelas en
+`/etc/atalaya/config.json`, por ejemplo `"ips_propias": ["203.0.113.7"]`, y ejecuta de nuevo la
+instalación de Telegram con la opción de actualizar. Se sigue registrando en los paneles; solo se
+deja de avisar.
+
+**Si cambia tu IP pública** llega una tarjeta con la anterior y la nueva, para que revises lo que
+apunte a la anterior (DNS, WireGuard). Se comprueba cada 10 minutos, preguntando a Cloudflare; no
+cambia nada por sí solo.
 
 ## 5. Cloudflare (opcional)
 
