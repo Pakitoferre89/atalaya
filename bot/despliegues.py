@@ -13,7 +13,7 @@ from pathlib import Path
 
 import politicas
 import recuperacion
-from .comun import APPS, CFG, DEPLOY, KEEP, REMIND, RISKY, Untouched, WAIT, newer, number
+from .comun import APPS, CFG, DEPLOY, KEEP, MONITOR, RISKY, USELESS, Untouched, WAIT, newer, number
 from .textos import pinned, reason, short
 
 
@@ -222,17 +222,23 @@ class Despliegues:
                                 f"'{{{{json .Manifest}}}}' '{image}'")
         return json.loads(remote)['digest']
 
-    def stale(self, spec, now):
-        """Fallos con corrección en las imágenes propias de más de una semana.
+    @staticmethod
+    def fixable(rows, containers):
+        """Los CVE críticos o altos con corrección publicada que hay en esos contenedores."""
+        return {row['cve'] for row in rows if str(row.get('fuente', '')).removeprefix('Trivy / ') in containers
+                and row.get('corregida', '—') != '—' and row.get('prioridad') in ('critica', 'alta')}
 
-        None si ahora no toca mirarlo: hay código sin desplegar, que ya reconstruye."""
+    def stale(self, name, spec, now):
+        """(contenedores con imagen propia, sus fallos con corrección que aún no se han intentado).
+
+        La fecha de la imagen no dice nada: un despliegue de hoy reutiliza la capa del sistema de
+        hace meses. None si ahora no toca mirarlo: hay código sin desplegar, que ya reconstruye."""
         have, published = self.heads(spec)
         if have != published:
             return None
         running = self.git(spec, "docker inspect --format '{{.Name}} {{.Config.Image}}' "
                                  f"$(docker compose ps -q {spec['service']})")
-        old = set()
-        limit = dt.datetime.fromtimestamp(now - REMIND).strftime('%Y-%m-%d')
+        own = set()
         for line in running.split('\n'):
             container, _, image = line.strip().lstrip('/').partition(' ')
             if not re.fullmatch(r'[\w./:-]+', image):
@@ -241,23 +247,54 @@ class Despliegues:
                                      f"'{{{{json .RepoDigests}}}}' '{image}'")
             if json.loads(digests):     # de terceros: la lleva new_images
                 continue
-            made = self.git(spec, f"docker image inspect --format '{{{{.Created}}}}' '{image}'")
-            if made.strip()[:10] < limit:
-                old.add(container)
+            own.add(container)
         text = self.node.read(spec['ct'], self.central.FINDINGS)
-        return sum(1 for row in (json.loads(text) if text else [])
-                   if str(row.get('fuente', '')).removeprefix('Trivy / ') in old
-                   and row.get('corregida', '—') != '—'
-                   and row.get('prioridad') in ('critica', 'alta'))
+        found, last = self.fixable(json.loads(text) if text else [], own), self.state.get('rebuilt', {}).get(name)
+        if last and now - last['at'] < USELESS:
+            found -= set(last['had'])
+        return own, found
+
+    def known(self, spec):
+        """Los fallos con corrección apuntados en ese CT, sin mirar de qué contenedor son."""
+        try:
+            rows = json.loads(self.node.read(spec['ct'], self.central.FINDINGS) or '[]')
+        except politicas.ERRORS:
+            return set()
+        return self.fixable(rows, {str(row.get('fuente', '')).removeprefix('Trivy / ') for row in rows})
+
+    def tried(self, name, flaws, now):
+        """Ya se ha reconstruido, o probado a hacerlo, con esos fallos: los que sigan no se quitan así."""
+        self.state.setdefault('rebuilt', {})[name] = dict(at=now, had=sorted(flaws))
+
+    def remaining(self, clone, containers):
+        """Los fallos que conserva la imagen recién construida en el clon. None si no se puede saber."""
+        found, seen = set(), {}
+        try:
+            for container, image, size in self.node.containers(clone):
+                if container not in containers:
+                    continue
+                if image not in seen:
+                    seen[image] = self.node.scan_image(clone, image, size)
+                if not seen[image].get('Results'):
+                    return None
+                found |= self.fixable(self.central.parse(seen[image], container)[1], containers)
+        except politicas.ERRORS as exc:
+            print(f'reconstruida sin analizar: {type(exc).__name__}', file=sys.stderr, flush=True)
+            return None
+        return found if seen else None
 
     @staticmethod
     def rebuild_command(spec, now):
         day = dt.datetime.fromtimestamp(now).strftime('%Y-%m-%d')
         return f"docker compose build --pull --no-cache --build-arg PARCHES={day} {spec['service']}"
 
-    def rehearse_rebuild(self, name, spec, now):
+    def rehearse_rebuild(self, name, spec, now, own=(), left=None):
+        """Construye en el clon. En «left» deja los fallos que siguen en la imagen nueva."""
         def check(clone):
-            return self.healthy(spec, clone)
+            reasons = self.healthy(spec, clone)
+            if not reasons and left is not None:
+                left.append(self.remaining(clone, own))
+            return reasons
 
         raised, _ = self.resources(spec['ct'], name)
         return self.rehearse(spec['ct'], dict(
@@ -336,6 +373,16 @@ class Despliegues:
         else:
             self.notify(f'{dot} <b>{head}</b>\n{html.escape(text)}')
 
+    def show(self, dot, ct):
+        """Versiones y CVE del CT recién cambiado, al panel. Siempre después de avisar: es secundario."""
+        if dot != '🟢' or ct == MONITOR and not self.node.has_agent(ct):
+            return
+        try:
+            with self.lock():
+                self.central.analyze(self.node, ct)
+        except politicas.ERRORS as exc:         # queda el repaso de cada hora
+            print(f'análisis del CT {ct}: {type(exc).__name__}', file=sys.stderr, flush=True)
+
     def copied(self, spec, projects=True):
         """Copia de las bases y cuántas tablas tienen; sin copia no se sigue."""
         if self.node.free_mb(spec['ct']) < spec['space']:
@@ -388,6 +435,7 @@ class Despliegues:
                 self.project(name, spec, now)
         except politicas.ERRORS as exc:
             print(f'panel: {exc}', file=sys.stderr, flush=True)
+        self.show(dot, spec['ct'])
 
     def deploying(self, op, spec, offer, rebuild, now):
         errors = (RuntimeError, OSError, subprocess.TimeoutExpired)
@@ -439,6 +487,8 @@ class Despliegues:
             except errors as exc:
                 reasons = [str(exc)[-200:]]
             if not reasons:
+                if rebuild:
+                    self.tried(name, self.known(spec), now)
                 unchecked = ' La dirección de comprobación ya no respondía antes: no se ha ' \
                             'comprobado la web.' if spec.get('url') and not web else ''
                 return '🟢', f'Desplegado y en marcha.{unchecked}{saved}{self.undo_line(now)}', {}
@@ -510,6 +560,7 @@ class Despliegues:
                                 lambda op: self.refreshing(op, spec, name, now, image))
         done = ' actualizada' if dot == '🟢' else ''
         self.tell(dot, f'{html.escape(short(name))}: imagen{done}', text, f'{name} · imagen', now)
+        self.show(dot, spec['ct'])
 
     def refreshing(self, op, spec, name, now, image):
         errors, ct = (RuntimeError, OSError, subprocess.TimeoutExpired), spec['ct']
@@ -619,6 +670,7 @@ class Despliegues:
         dot, text = self.change(spec['ct'], 'app', f"{spec['title']}: versión nueva",
                                 lambda op: self.updating(op, spec, name, now))
         self.tell(dot, spec['title'], text, spec['title'], now)
+        self.show(dot, spec['ct'])
 
     def updating(self, op, spec, name, now):
         errors, ct = (RuntimeError, OSError, subprocess.TimeoutExpired), spec['ct']

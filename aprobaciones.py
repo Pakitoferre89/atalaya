@@ -32,6 +32,7 @@ from bot.copias import Copias
 from bot.despliegues import Despliegues
 from bot.diagnostico import Diagnostico
 from bot.mandos import HOW, Mandos, duration, moment
+from bot.plataforma import Plataforma
 from bot.programacion import Programacion
 from bot.telegram import Telegram, bot, illustrated, render_in_monitoring
 from bot.textos import reason
@@ -41,7 +42,7 @@ STATE = Path('/var/lib/aprobaciones/estado.json')
 UNIT = Path('/etc/systemd/system/aprobaciones.service')
 
 
-class Service(Telegram, Despliegues, Programacion, Diagnostico, Mandos, Copias):
+class Service(Telegram, Despliegues, Plataforma, Programacion, Diagnostico, Mandos, Copias):
     """El bot: sus piezas están en bot/ y aquí queda lo que las une."""
     order = dict(who='boton')         # quién ha pedido lo que se está haciendo
 
@@ -120,7 +121,7 @@ class Service(Telegram, Despliegues, Programacion, Diagnostico, Mandos, Copias):
         if now - self.state.get('scanned', 0) >= SCAN_EVERY and self.attempt(self.drain, now):
             done = [self.attempt(task, now) for task in (
                 self.scan, self.new_images, self.new_rebuilds, self.new_fixes, self.new_exploited,
-                self.new_copy_failures)]
+                self.new_copy_failures, self.new_platform)]
             self.state['scanned'] = now if all(done) else now - SCAN_EVERY + 3600     # otra vez en una hora
         self.attempt(self.diagnose, now)
         self.attempt(self.weekly_copies, self.clock())

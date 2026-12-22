@@ -10,7 +10,7 @@ x-common: &common
 services:
   front:
     <<: *common
-    image: nginx:1.28-alpine
+    image: nginx:1.30-alpine
     ports:
       - "${BIND_IP:?Ejecuta el instalador}:${WEB_PORT:-443}:443"
       - "${BIND_IP:?Ejecuta el instalador}:${REPORT_PORT:-9443}:9443"
@@ -44,7 +44,7 @@ services:
       - ./runtime/inventory:/var/lib/infra
   prometheus:
     <<: *common
-    image: prom/prometheus:v3.5.1
+    image: prom/prometheus:v3.17.0
     command: ["--config.file=/etc/infra/prometheus.yml","--storage.tsdb.path=/prometheus","--storage.tsdb.retention.time=30d"]
     volumes:
       - prometheus:/prometheus
@@ -52,20 +52,20 @@ services:
       - ./runtime/inventory:/var/lib/infra:ro
   loki:
     <<: *common
-    image: grafana/loki:3.6.7
+    image: grafana/loki:3.6.24
     command: ["-config.file=/etc/infra/loki.yml"]
     volumes:
       - loki:/loki
       - ./conf:/etc/infra:ro
   blackbox:
     <<: *common
-    image: prom/blackbox-exporter:v0.27.0
+    image: prom/blackbox-exporter:v0.30.0
     command: ["--config.file=/etc/infra/blackbox.yml"]
     volumes:
       - ./conf:/etc/infra:ro
   alertmanager:
     <<: *common
-    image: prom/alertmanager:v0.28.1
+    image: prom/alertmanager:v0.35.1
     command: ["--config.file=/etc/infra/alert.yml","--storage.path=/alertmanager","--cluster.listen-address="]
     volumes:
       - alerts:/alertmanager

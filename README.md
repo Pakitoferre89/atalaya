@@ -120,7 +120,7 @@ la [guía](GUIA.md#diagnóstico-de-errores-5xx-opcional).
 | vigilar caídas y picos de tráfico | integrar una propuesta del agente | si un fallo sin arreglo te afecta |
 | diagnosticar errores 5xx y abrir un PR con el arreglo (máx. 2 al día) | integrar ese PR y desplegarlo | |
 | 🧪 probar en un clon sin red lo que más riesgo tiene (opcional) | parches del propio Monitoring | el almacenamiento del nodo se está llenando |
-| 🌙 a las 04:30, aplicaciones e imágenes que pasaron esa prueba (opcional, apagado) | | |
+| 🌙 a las 04:30, aplicaciones e imágenes que pasaron esa prueba, también las de Monitoring (opcional, apagado) | Grafana y los saltos grandes de versión de Monitoring | |
 | 💾 comprobar que las copias se pueden restaurar (opcional) | | una copia que no vale |
 | deshacer lo que no queda bien o se cortó a medias | desbloquear lo que no se pudo deshacer | |
 

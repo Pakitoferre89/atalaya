@@ -125,7 +125,7 @@ def _resolve(node, policy, op, sleep, now):
         return (f"🟡 {_title(node, op)}\nCT {ct} · {html.escape(str(op.get('tipo')))}\n"
                 'No se había cambiado nada. Se intentará otra vez.')
     recent = 0 <= now - changed[0] < RECENT
-    if op.get('tipo') not in ('parches', 'app') or not recent or not there:
+    if op.get('tipo') not in ('parches', 'app', 'plataforma') or not recent or not there:
         _resources(node, ct, op)
         why = ('ya no está su snapshot' if not there else
                'el corte fue hace más de una hora y volver atrás perdería datos' if not recent else

@@ -70,6 +70,7 @@ class Casa:
         self.registry = {}          # etiqueta -> imagen publicada
         self.bad = {}               # imagen o (paquete, versión) -> qué se rompe
         self.published = {}         # aplicación -> versión publicada
+        self.flaws = {}             # etiqueta de imagen -> (críticos, altos) con corrección
         self.orders, self.trap = [], None
         self.dead = False
         self.next_id = 0
@@ -297,6 +298,16 @@ class Casa:
             return ''
         if 'streams' in (input or ''):
             return ''
+        if argv[0] == 'trivy':
+            ref = argv[argv.index('memory') + 1]
+            if ref not in self.flaws:
+                raise Falla('manifest unknown')
+            many = zip(self.flaws[ref], ('CRITICAL', 'HIGH'))
+            return json.dumps(dict(Results=[dict(Vulnerabilities=[
+                dict(VulnerabilityID=f'CVE-{level}-{n}', PkgName='x', FixedVersion='2', Severity=level)
+                for count, level in many for n in range(count)])]))
+        if 'ip addr add' in line:
+            return ''
         if argv[0] == 'curl':
             if not inside['web']:
                 raise Falla('curl: (22) 502')
@@ -362,6 +373,36 @@ class Casa:
             return f"{machine['rows']}\n"
         if '.State.Status' in line:
             return ''.join(f"{c['state']} {c['health']}".strip() + '\n' for c in items.values())
+        composed = {n: c for n, c in machine['containers'].items() if c.get('ref')}
+        if 'com.docker.compose.service' in line:
+            return ''.join(f"/{n} {c['ref']} {c['service']}\n" for n, c in composed.items())
+        if 'compose exec -T collector' in line:             # qué piezas de Monitoring contestan
+            return ''.join(c['service'] + '\n' for n, c in composed.items()
+                           if n in alive and self.bad.get(c['image']) != 'mudo')
+        if 'docker pull' in line:
+            for ref, digest in re.findall(r"docker pull -q (\S+) .*?grep -qF (sha256:\S+)", line):
+                if self.registry[ref] != digest:
+                    raise Falla('la imagen bajada no es la probada')
+                machine.inside.setdefault('local', {})[ref] = digest
+            return ''
+        if 'sed -i' in line:
+            for ref in re.findall(r'\\1([\w./:-]+)[|]', line):
+                machine.inside.setdefault('compose', {})[ref.rpartition(':')[0]] = ref
+            if 'compose up' not in line:
+                return ''
+        if 'docker image rm' in line:
+            return ''
+        if composed and '.RepoDigests' in line:
+            tag = re.search(r"'([\w./:-]+)'$", line)[1]
+            return json.dumps([f"{tag.rpartition(':')[0]}@{c['image']}" for c in composed.values() if c['ref'] == tag])
+        if composed and 'compose up' in line:
+            self.guarded(ct, 'antes_app_', 'plataforma')
+            for item in composed.values():
+                ref = machine.inside.get('compose', {}).get(item['ref'].rpartition(':')[0], item['ref'])
+                if ref != item['ref'] or item['state'] != 'running':
+                    image = machine.inside.get('local', {}).get(ref, item['image'])
+                    item.update(self.behaviour(self.bad.get(image)), ref=ref, image=image, made=self.now)
+            return ''
         if 'imagetools' in line:
             tag = re.search(r"'([\w./:-]+)'$", line)[1]
             return json.dumps(dict(digest=self.registry[tag]))

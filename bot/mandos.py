@@ -23,7 +23,7 @@ COMMANDS = dict(estado='Cómo está todo y qué se está haciendo',
                 reanudar='Quita la pausa')
 KINDS = dict(parches='parches', app='actualización', imagen='imagen nueva', desplegar='despliegue',
              reconstruir='reconstrucción', prueba='prueba en un clon', alta='alta del agente',
-             limpieza='limpieza de snapshots', verificar='comprobación de copias')
+             limpieza='limpieza de snapshots', plataforma='imágenes de Monitoring', verificar='comprobación de copias')
 RESULTS = {'hecho': '✅', 'deshecho': '↩️', 'revisar': '🔴'}
 HOW = ('Escribe cuánto: <b>/pausar 24h</b>, /pausar 3h o /pausar 2d. Sin número son 24 horas, y como '
        'mucho 7 días.')
@@ -261,6 +261,8 @@ class Mandos:
         if kind == 'app':
             pin = f" {offer['pin']}" if offer.get('pin') else ''
             return APPS.get(name, {}).get('title', name) + pin
+        if kind == 'plataforma':
+            return 'Monitoring · ' + ('imágenes' if name == 'monitoring' else name)
         if kind == 'imagen':
             return f'{image} · {short(name)}'
         return {'desplegar': 'Desplegar ', 'reconstruir': 'Reconstruir ',

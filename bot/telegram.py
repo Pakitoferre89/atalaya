@@ -318,6 +318,9 @@ class Telegram:
                 text += ' Comprueba que el mercado esté cerrado.'
         elif offer['kind'] == 'imagen':
             text = 'Se hace un snapshot, se baja la imagen nueva y el servicio se reinicia.'
+        elif offer['kind'] == 'plataforma':
+            text = ('Se hace un snapshot y se cambian las imágenes: unos minutos sin paneles ni avisos. Si algo no '
+                    'responde, Monitoring vuelve entero a como estaba.')
         else:
             text = 'Se hace un snapshot antes y puede reiniciar el equipo.'
             if market(offer['target']):

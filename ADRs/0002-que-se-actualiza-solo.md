@@ -22,7 +22,8 @@ El panel de seguridad mostraba fallos con corrección publicada que nada instala
 - Qué contenedores quedan fuera lo decide cada casa (`no_parchear`), y vale para todo lo automático:
   parches, aplicaciones, imágenes y reconstrucciones. Con botón sí se pueden actualizar.
 - El contenedor de Monitoring no entra en la noche salvo que se pida con `parchear_monitoring`: si
-  se estropeara, no habría quien avisara. Sus parches llegan con botón.
+  se estropeara, no habría quien avisara. Sus parches llegan con botón. Sus imágenes siguen la misma
+  regla, salvo Grafana, que siempre pide botón ([ADR 0010](0010-las-imagenes-de-monitoring.md)).
 
 **Pide permiso**
 

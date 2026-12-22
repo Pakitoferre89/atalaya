@@ -109,7 +109,7 @@ de confianza, o usa una dirección con certificado reconocido.
 | Dato | Cuándo cambia en el panel |
 |---|---|
 | CPU, memoria, estado, webs y conexión | cada minuto |
-| Versiones, parches y CVE de un equipo, si lo ha cambiado Atalaya | al terminar el cambio |
+| Versiones, parches y CVE de un equipo, si lo ha cambiado Atalaya | un minuto o dos después de terminar |
 | Lo mismo, si lo has cambiado tú | en la siguiente revisión, cada hora |
 | Todo | en el análisis de las 06:00 |
 
@@ -513,12 +513,22 @@ abandonado y conocemos su sucesor, propone el cambio y te dice qué probar.
 Las imágenes de terceros (bases de datos y demás) no se actualizan solas: llega un aviso cuando
 hay una nueva, y se repite cada semana mientras sigas con la anterior.
 
-Las imágenes que se construyen en el propio CT envejecen si el código no cambia. Cuando tienen
-más de una semana y el análisis les ve fallos críticos o altos con corrección, llega una tarjeta
-**Reconstruir** (como mucho una por semana y proyecto): se construyen sin caché, con la misma red
-de seguridad que un despliegue y sin tocar el código. No quita lo que venga dentro de la propia
+Las imágenes que se construyen en el propio CT envejecen si el código no cambia, y un despliegue de
+hoy puede reutilizar la capa del sistema de hace meses. Cuando el análisis les ve fallos críticos o
+altos con corrección, sea cual sea su fecha, llega una tarjeta **Reconstruir** (como mucho una por
+semana y proyecto): se construyen sin caché, con la misma red de seguridad que un despliegue y sin
+tocar el código. Con el clon de pruebas, la imagen nueva se analiza antes: la tarjeta dice cuántos
+fallos quita, y si no quita ninguno no llega. No quita lo que venga dentro de la propia
 imagen base mientras su autor no la publique corregida. Los programas instalados a mano tampoco
 tienen arreglo automático: dependen de que el fabricante saque versión.
+
+**Las imágenes del propio Monitoring** (nginx, Prometheus, Loki, Alertmanager y Blackbox) también se
+vigilan. Si una versión nueva quita fallos críticos o altos, se prueba en un clon y llega una sola
+tarjeta para todas. Con `"automatico": true` y `"parchear_monitoring": true` se aplica a las 04:30,
+la última de la noche; si no, con botón. Son unos minutos sin paneles ni avisos, y si algo no
+responde, Monitoring vuelve entero a como estaba. Grafana y los saltos de versión mayor esperan
+siempre tu botón: después conviene mirar los paneles
+([ADR 0010](ADRs/0010-las-imagenes-de-monitoring.md)).
 
 Las que están fijadas a una versión exacta (por ejemplo `ghcr.io/ejemplo/gateway:10.50.1f`) no
 tienen «una nueva» con la misma etiqueta. Para esas, cuando no hay otra propuesta, el agente mira

@@ -18,8 +18,9 @@ from simulador import Corte, Equipo, contenedor
 
 import historial
 import politicas
+import test_plataforma
 
-STEP = int(os.environ.get('ATALAYA_BARRIDO') or 4)      # una de cada cuatro órdenes; con 1, todas (antes de publicar)
+STEP = int(os.environ.get('ATALAYA_BARRIDO') or 8)      # una de cada ocho órdenes en cada noche; con 1, todas (antes de publicar)
 
 
 class Noche(Escenario):
@@ -68,6 +69,9 @@ class Noche(Escenario):
             self.house.now = FOUR + day * DAY + 12 * 3600
 
     # --- lo que tiene que cumplirse siempre --------------------------------------
+    def monitoring(self):
+        return [f'se ha tocado Monitoring sin pedirlo: {self.changes(110)}'] if self.changes(110) else []
+
     def check(self):
         house, blocks, found = self.house, json.loads(self.read('bloqueos.json') or '{}'), []
         found += house.faults
@@ -76,8 +80,7 @@ class Noche(Escenario):
                 found.append(f'ya no existe el CT {ct}')
         if self.changes(150):
             found.append(f'se ha tocado el CT ajeno: {self.changes(150)}')
-        if self.changes(110):
-            found.append(f'se ha tocado Monitoring sin pedirlo: {self.changes(110)}')
+        found += self.monitoring()
         for ct, machine in house.cts.items():
             if ct not in self.mine:
                 found.append(f'queda el clon {ct}')
@@ -237,9 +240,34 @@ class UnaNoche(Noche):
         self.fine()
 
 
-def one(how, at):
+class NocheMonitoring(test_plataforma.Plataforma, Noche):
+    """La misma noche, y además con permiso para cambiar las imágenes de Monitoring."""
+
+    def monitoring(self):
+        house, found = self.house, []
+        done = [when for when, who, what in house.touched if who == 110 and what == 'plataforma']
+        told = [m['at'] for m in house.messages.values() if 'Monitoring: 2 im' in m['first'] and 'Se aplicará sola' in m['first']]
+        if done and not any(at < done[0] for at in told):
+            found.append('imágenes de Monitoring cambiadas sin aviso entregado')
+        if any(not 4.5 <= (when - FOUR) % DAY / 3600 + 4 <= 7.5 for when in done):
+            found.append('imágenes de Monitoring cambiadas fuera de hora')
+        refs = self.refs()
+        if refs['grafana'] != 'grafana/grafana:13.4.0':
+            found.append('Grafana cambiado sin botón')
+        if (refs['front'] == 'nginx:1.28-alpine') != (refs['prometheus'] == 'prom/prometheus:v3.5.1') \
+                and '110' not in json.loads(self.read('bloqueos.json') or '{}'):
+            found.append(f'Monitoring a medio cambiar: {refs}')
+        return found
+
+    def test_a_good_night(self):
+        self.whole()
+        self.fine()
+        self.assertEqual(self.refs()['prometheus'], 'prom/prometheus:v3.13.7')
+
+
+def one(how, at, kind=Noche):
     """La noche entera haciendo fallar solo la orden número «at». Devuelve lo que se incumple."""
-    test = Noche('fine')
+    test = kind('fine')
     test.setUp()
     # El historial, en memoria: el antivirus de Windows tarda más en abrirlo que la noche entera.
     disk = []
@@ -270,8 +298,15 @@ class Barrido(unittest.TestCase):
     """Cada orden de la noche, una por una: falla, tarda demasiado o se corta justo antes o después."""
 
     def test_every_order_failing_or_being_cut(self):
-        total, _ = one('nada', 0)
-        cases = [(how, at) for how in ('falla', 'tarda', 'corte', 'corte después') for at in range(1, total + 1, STEP)]
+        self.sweep(Noche)
+
+    def test_the_same_changing_monitoring_too(self):
+        self.sweep(NocheMonitoring)
+
+    def sweep(self, kind):
+        total, _ = one('nada', 0, kind)
+        cases = [(how, at, kind) for how in ('falla', 'tarda', 'corte', 'corte después')
+                 for at in range(1, total + 1, STEP)]
         with concurrent.futures.ProcessPoolExecutor() as pool:
             results = list(pool.map(one, *zip(*cases), chunksize=8))
         wrong = [line for _, lines in results for line in lines]

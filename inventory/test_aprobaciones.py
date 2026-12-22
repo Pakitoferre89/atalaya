@@ -1021,6 +1021,16 @@ class Scan(Base):
         self.service.scan(NOW + 6 * 3600)
         self.assertEqual(len(self.bot.calls), sent)
 
+    def test_after_updating_an_app_the_panel_gets_the_new_data(self):
+        self.accept(self.offer_adguard())
+        self.assertEqual(self.done, [('analisis', 100)])
+
+    def test_after_an_update_that_failed_there_is_nothing_new_to_show(self):
+        data = self.offer_adguard(after=None)
+        self.node.fail = 'AdGuardHome'
+        self.accept(data)
+        self.assertEqual(self.done, [])
+
     def test_the_result_arrives_even_if_the_new_analysis_fails(self):
         self.node.packages = {100: ['openssl']}
 
@@ -1383,6 +1393,7 @@ class Deploying(DeployBase):
 
     def test_confirmed_it_merges_takes_a_snapshot_pulls_and_rebuilds(self):
         self.accept(self.card())
+        self.assertEqual(self.done, [('analisis', 102)])
         self.assertEqual(self.hub.merged, ['f00'])
         self.assertEqual(self.node.kinds()[0], 'snapshot')
         orders = ' ; '.join(self.node.orders())
@@ -2191,6 +2202,10 @@ class RehearsalImages(DeployBase):
         self.assertIn('Sin base de datos', text)
         self.assertNotIn('no se restaura sola', text)
 
+    def test_the_panel_gets_the_new_data_right_after_the_change(self):
+        self.press_it()
+        self.assertEqual(self.done, [('analisis', 102)])
+
     def test_confirmed_it_takes_a_snapshot_pulls_and_starts_the_new_image(self):
         self.press_it()
         self.assertEqual(self.node.kinds()[0], 'snapshot')
@@ -2228,8 +2243,13 @@ class Rebuild(DeployBase):
         super().setUp()
         self.box = FakeBox()
         self.service.box = self.box
-        self.created = '2001-01-01T00:00:00.1Z'
         self.digests = '[]'
+        self.left = []                  # fallos que siguen en la imagen reconstruida
+        self.node.containers = lambda ct: [('tienda-app-1', 'sha256:nueva', 10)]
+        self.node.scan_image = lambda ct, image, size: dict(Results=[dict(
+            Target='x', Class='os-pkgs', Type='debian', Packages=[], Vulnerabilities=[dict(
+                VulnerabilityID=cve, PkgName='zlib', InstalledVersion='1', FixedVersion='2', Severity='HIGH')
+                for cve in self.left])])
         self.node.files[102] = app.json.dumps([dict(
             fuente='Trivy / tienda-app-1', cve='CVE-9', paquete='zlib', version='1',
             corregida='2', prioridad='alta')])
@@ -2241,8 +2261,6 @@ class Rebuild(DeployBase):
                 return '/tienda-app-1 tienda-app\n'
             if 'RepoDigests' in command:
                 return self.digests
-            if '{{.Created}}' in command:
-                return self.created + '\n'
             return plain(ct, *args, **options)
         self.node.run = run
 
@@ -2259,9 +2277,43 @@ class Rebuild(DeployBase):
         self.assertIn('Reconstruir', str(self.bot.calls))
         self.assertIn('Probado en un clon', self.bot.texts()[0])
 
-    def test_a_fresh_image_is_left_alone(self):
-        self.created = datetime.datetime.fromtimestamp(NOW).strftime('%Y-%m-%dT00:00:00Z')
+    def test_the_date_of_the_image_does_not_matter(self):
+        """Un despliegue de hoy puede llevar la capa del sistema de hace meses: Docker la reutiliza."""
+        self.assertEqual(len(self.offered()), 1)
+        self.assertNotIn('.Created', ' '.join(self.node.orders()))
+
+    def test_the_card_says_how_many_it_really_removes(self):
+        self.node.files[102] = app.json.dumps([dict(
+            fuente='Trivy / tienda-app-1', cve=cve, paquete='zlib', version='1', corregida='2', prioridad='critica')
+            for cve in ('CVE-8', 'CVE-9')])
+        self.left = ['CVE-8']
+        self.offered()
+        self.assertIn('Quita 1 de los 2', self.bot.texts()[0])
+
+    def test_if_the_trial_shows_it_removes_nothing_it_is_not_offered_nor_tried_again(self):
+        self.left = ['CVE-9']
         self.assertEqual(self.offered(), [])
+        self.assertEqual(self.bot.calls, [])
+        self.service.new_rebuilds(NOW + 8 * 86400)
+        self.assertEqual(len(self.box.asked), 1)
+        self.service.new_rebuilds(NOW + 40 * 86400)         # la base puede haber cambiado
+        self.assertEqual(len(self.box.asked), 2)
+
+    def test_after_rebuilding_only_a_new_flaw_offers_it_again(self):
+        self.accept(self.offered()[0])
+        self.assertEqual(self.done, [('analisis', 102)])    # el panel, sin esperar al análisis diario
+        self.service.new_rebuilds(NOW + 8 * 86400)          # el mismo fallo sigue: no se arregla así
+        self.assertEqual(len(self.box.asked), 1)
+        self.node.files[102] = self.node.files[102].replace('CVE-9', 'CVE-10')
+        self.service.new_rebuilds(NOW + 16 * 86400)
+        self.assertEqual(len(self.box.asked), 2)
+
+    def test_with_the_automatic_mode_on_it_is_applied_at_night_without_new_code(self):
+        with mock.patch.dict(
+                app.CFG, sandbox=dict(activo=True, automatico=True)), mock.patch.dict(
+                self.service.policy.cfg, no_parchear=[]), mock.patch.object(self.service.policy, 'excluded', set()):
+            ident = self.offered()[0][2:]
+        self.assertIn('at', self.state['offers'][ident])
 
     def test_a_third_party_image_is_not_rebuilt(self):
         self.digests = '["mysql@sha256:x"]'

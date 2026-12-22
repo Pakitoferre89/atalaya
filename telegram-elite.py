@@ -33,7 +33,7 @@ CONFIG = BASE / 'runtime/collector/telegram.json'
 UNITS = Path('/etc/systemd/system')
 DRAWER = FOLDER / 'tarjetas.py'
 LIB = Path('/var/lib/infra/avisos/lib')      # Pillow, fuentes y dibujante, dentro del collector
-PILLOW = '11.2.1'
+PILLOW = '13.0.0'
 MODE = 'grafico'  # grafico | auto (imagen solo en lo crítico y en el resumen) | texto
 INSIDE_CONFIG = Path('/etc/infra/telegram.json')
 STATE = Path('/var/lib/infra/avisos/state.json')
@@ -760,6 +760,9 @@ def graphics():
     if inbox('python', '-c', check, quiet=True) and inbox('pip', 'install', '--no-cache-dir', '-q', '--upgrade',
                                              '--target', LIB.as_posix(), 'Pillow==' + PILLOW):
         raise SystemExit('No se pudo instalar Pillow')
+    # pip deja la ficha de la versión anterior, y Trivy seguiría contando sus fallos.
+    inbox('sh', '-c', 'find "$1" -maxdepth 1 -iname "pillow-*.dist-info" ! -iname "pillow-$2.dist-info" '
+                      '-exec rm -rf {} +', 'sh', LIB.as_posix(), PILLOW)
     proof = (f"import sys; sys.path.insert(0, '{LIB.as_posix()}'); import tarjetas; "
              "tarjetas.card({'title': 'prueba'})")
     if inbox('python', '-c', proof):

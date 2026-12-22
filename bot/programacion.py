@@ -24,9 +24,10 @@ class Programacion:
         passed = bool(trial) and trial['tested'] and trial['ok']
         no = self.policy.decide(self.offer_ct(dict(kind=kind, target=target)), kind, 'programada',
                                 now=now, trial=passed)
-        if not automatic() or not passed or no and no.code == 'excluido' \
+        if not automatic() or not passed or no and no.code in ('excluido', 'monitoring') \
                 or self.state.get('vetoed', {}).get(key) == pin:
-            return self.offer(kind, target, card + self.tested(trial), now, button)
+            more = dict(pin=pin) if kind == 'plataforma' else {}        # hay que saber cuáles son
+            return self.offer(kind, target, card + self.tested(trial), now, button, **more)
         at = next_window(now)
         when = dt.datetime.fromtimestamp(at).strftime('%d/%m a las %H:%M')
         text = (card.replace('No se actualiza sola.\n', '') + self.tested(trial)
@@ -60,6 +61,8 @@ class Programacion:
                 return bool(have) and not newer(self.latest(name), have)
             if offer['kind'] == 'imagen':
                 return self.newest(DEPLOY[name], image)[1]
+            if offer['kind'] == 'plataforma':
+                return self.in_place(offer['pin'])
         except (RuntimeError, ValueError, KeyError, OSError, IndexError, TypeError,
                 subprocess.TimeoutExpired):
             pass
@@ -84,6 +87,8 @@ class Programacion:
     def offer_ct(self, offer):
         if offer['kind'] == 'parches':
             return offer['target']
+        if offer['kind'] == 'plataforma':
+            return MONITOR
         known = DEPLOY if offer['kind'] in ('desplegar', 'reconstruir', 'imagen') else APPS
         return known.get(str(offer['target']).split('|')[0], {}).get('ct')
 
@@ -95,18 +100,21 @@ class Programacion:
                 return self.latest(name) != offer['pin']
             if offer['kind'] == 'imagen':
                 return self.remote_digest(DEPLOY[name], image) != offer['pin']
+            if offer['kind'] == 'plataforma':
+                return self.replaced(offer['pin'])
         except (RuntimeError, ValueError, KeyError, OSError, IndexError, TypeError,
                 subprocess.TimeoutExpired):
             return None
         return False
 
-    LASTING = ('bloqueado', 'excluido', 'prueba')       # esperar unas horas no lo arregla
+    LASTING = ('bloqueado', 'excluido', 'prueba', 'monitoring')       # esperar unas horas no lo arregla
 
     def run_due(self, now):
         """Aplica una de las programadas a las que les ha llegado la hora (una por vuelta,
         para que entre medias se atiendan los botones)."""
         offers = self.state.get('offers', {})
-        for ident, offer in list(offers.items()):
+        # Monitoring, el último: mientras cambia no hay paneles ni tarjetas con imagen.
+        for ident, offer in sorted(offers.items(), key=lambda item: item[1]['kind'] == 'plataforma'):
             if 'at' not in offer:
                 continue
             if not automatic():
@@ -153,7 +161,7 @@ class Programacion:
                 return
 
     SEEN = dict(app='app-', imagen='imagen-', reconstruir='reconstruir-', parches='parches-',
-                desplegar='codigo-')
+                desplegar='codigo-', plataforma='plataforma-')
 
     def forget(self, ident, offer):
         """Como si no se hubiera ofrecido: se vuelve a probar y a avisar."""
@@ -215,7 +223,7 @@ class Programacion:
         return key not in seen or seen[key][0] != value or now - seen[key][1] >= REMIND
 
     def mark(self, key, value, now):
-        if key.startswith(('app-', 'imagen-', 'reconstruir-', 'pr-')) and self.policy.paused(now):
+        if key.startswith(('app-', 'imagen-', 'reconstruir-', 'pr-', 'plataforma-')) and self.policy.paused(now):
             self.state.setdefault('untried', []).append(key)    # se probará al acabar la pausa
         self.state['seen'][key] = [value, now]
         self.save()     # si no, un reinicio repite la tarjeta
@@ -430,19 +438,26 @@ class Programacion:
             if spec['ct'] not in cts or self.locked(spec['ct']):
                 continue
             try:
-                count = self.stale(spec, now)
+                found = self.stale(name, spec, now)
             except errors + (IndexError, TypeError) as exc:
                 print(f'reconstruir {name}: {type(exc).__name__}', file=sys.stderr, flush=True)
                 continue
-            if count is None or not self.due('reconstruir-' + name, 'si' if count else None, now):
+            if found is None or not self.due('reconstruir-' + name, 'si' if found[1] else None, now):
                 continue
-            card = (f'🔵 <b>{html.escape(short(name))}: reconstruir</b>\n\n'
-                    f'Su imagen tiene {count} fallos críticos o altos con corrección publicada. '
-                    'Reconstruirla trae la base y el sistema al día; los que vengan dentro de la '
-                    'propia base pueden seguir.')
-            trial = self.rehearse_rebuild(name, spec, now)
+            (own, flaws), left = found, []
+            trial = self.rehearse_rebuild(name, spec, now, own, left)
             if trial is WAIT:
                 continue
+            gone = len(flaws - left[0]) if left and left[0] is not None else None
+            if gone == 0:                   # reconstruir no los quita: no se molesta con eso
+                self.tried(name, flaws, now)
+                self.due('reconstruir-' + name, None, now)
+                continue
+            effect = (f'Quita {gone} de los {len(flaws)} fallos críticos o altos con corrección publicada.'
+                      if gone else f'Su imagen tiene {len(flaws)} fallos críticos o altos con corrección '
+                      'publicada. Los que vengan dentro de la propia base pueden seguir.')
+            card = (f'🔵 <b>{html.escape(short(name))}: reconstruir</b>\n\n{effect} '
+                    'El código no cambia: se trae la base y el sistema al día.')
             if self.failed(trial):
                 self.refuse('reconstruir', name, card, trial)
             else:
@@ -542,6 +557,8 @@ class Programacion:
                     and DEPLOY[offer['target'].partition('|')[0]]['ct'] in cts:
                 self.refresh(offer['target'].partition('|')[0], now,
                              offer['target'].partition('|')[2])
+            elif offer['kind'] == 'plataforma' and MONITOR in cts:
+                self.platform(offer, now)
             else:
                 self.notify('No se ha hecho nada: ese equipo no está disponible.')
         except politicas.Refused as no:

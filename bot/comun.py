@@ -9,6 +9,7 @@ import ajustes
 VALID = 24 * 3600          # un botón caduca
 PLANNED = 7 * 86400        # lo programado aguanta si alguna noche no se puede aplicar
 REMIND = 7 * 86400         # lo ignorado se vuelve a ofrecer
+USELESS = 30 * 86400       # lo que reconstruir no arregló no se vuelve a intentar hasta entonces
 SCAN_EVERY = 6 * 3600
 KEEP = 48 * 3600           # vida del snapshot de una actualización
 RELAY_EVERY = 600

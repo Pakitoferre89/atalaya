@@ -2,6 +2,8 @@
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -725,6 +727,30 @@ class Install(unittest.TestCase):
             (base / 'runtime/collector').mkdir()
             (base / 'runtime/collector/guard.json').write_text('{"tg": {"chat": "1"}}')
             self.assertEqual(len(avisos.conflicts(base)), 2)
+
+
+class Pillow(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('sh'), 'sin sh')
+    def test_no_trace_of_the_old_version_is_left(self):
+        """Trivy lee esas fichas: con la vieja ahí, sus fallos se seguirían contando."""
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ('pillow-11.2.1.dist-info', f'pillow-{avisos.PILLOW}.dist-info', 'PIL', 'otra-1.0.dist-info'):
+                (Path(folder) / name).mkdir()
+
+            def inbox(*argv, data=None, quiet=False):
+                if 'find' in argv[2]:
+                    return subprocess.run(argv).returncode
+                return 0
+            with mock.patch.object(avisos, 'inbox', inbox), mock.patch.object(avisos, 'LIB', Path(folder)), \
+                    mock.patch.object(avisos.subprocess, 'run', side_effect=lambda argv, **more: (
+                        REAL_RUN(argv, **more) if argv[0] == 'sh' else mock.Mock(stdout='/x/Inter.ttf'))), \
+                    mock.patch.object(Path, 'read_bytes', lambda self: b''):
+                avisos.graphics()
+            self.assertEqual({p.name for p in Path(folder).iterdir()},
+                             {f'pillow-{avisos.PILLOW}.dist-info', 'PIL', 'otra-1.0.dist-info'})
+
+
+REAL_RUN = subprocess.run
 
 
 if __name__ == '__main__':
