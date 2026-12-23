@@ -333,7 +333,8 @@ intentar al minuto, a los 5, a los 15 y después cada hora, también tras reinic
 
 Con `investigacion` activa, Atalaya junta lo que sigue mal y se lo pregunta a tu IA: pruebas que no pasan,
 cambios deshechos, errores que se repiten y fallos graves que siguen ahí, también los que esperan a que
-Debian publique una corrección. Empieza por lo que se está explotando y por lo que afecta a más equipos.
+Debian publique una corrección. Empieza por lo que se está explotando, aunque Debian lo llame «bajo»; sigue
+por lo que puede tener arreglo y, a igualdad, por lo que afecta a más equipos.
 
 - **Mientras investiga, solo mira.** La IA elige entre una lista cerrada de consultas de lectura y las
   respuestas salen sin claves, IP ni correos.
