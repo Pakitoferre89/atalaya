@@ -75,6 +75,7 @@ class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Pro
         self.pushed = 0
         self.policy, self.outbox = central.rules(node), historial.Outbox()
         self.trylock, self.clock = trylock or (now_or_never if lock is shared_lock else lock), clock
+        self.policy.journal.written = lambda: self.still_alive(self.clock())        # una cadena de cambios dura horas sin volver a la cola
         self.carried = self.relayed = 0
         self.swept = False
         self.remember()

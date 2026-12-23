@@ -124,11 +124,12 @@ class Investigador:
                         sources[(part, package['Name'])] = package.get('SrcName') or package['Name']
             coming = any('at' in o and str(self.offer_ct(o)) == str(ct) for o in list(self.state.get('offers', {}).values()))
             for key, row in fallos.records(ct).items():
-                if row['estado'] in fallos.CLOSED or row['prioridad'] not in ('critica', 'alta'):
+                attacked = row['cve'] in kev                # Debian llama «baja» a algunos que se están explotando
+                if row['estado'] in fallos.CLOSED or not attacked and row['prioridad'] not in ('critica', 'alta'):
                     continue
                 part, origin = row['componente'], sources.get((row['componente'], row['paquete']), row['paquete'])
                 own, fixed = part == 'Paquetes del CT', row['corregida'] != '—'
-                if fixed and (coming or own and now - row['desde'] < NIGHTS):
+                if fixed and not attacked and (coming or own and now - row['desde'] < NIGHTS):
                     continue                    # ya tiene quien lo quite
                 ident = f'cve|equipos|{origin}' if own else f"cve|{ct}|{part}|{'sistema' if row['sistema'] else row['tipo']}"
                 group = groups.setdefault(ident, dict(rows=[], cts={}, own=own, part=part, origin=origin, system=row['sistema']))
@@ -144,15 +145,15 @@ class Investigador:
             packages = sorted({f"{r['paquete']} {'/'.join(r['versiones'])}" + (f" (corregido en {r['corregida']})" if r['corregida'] != '—' else '') for r in rows})
             tried = list(dict.fromkeys(text for r in rows for _, text in r.get('intentos', [])))[-5:]
             yield dict(firma=ident, clase='cve', cts=list(group['cts']), equipo=where, claves=group['keys'],
-                       que=f"{len(rows)} fallos graves de {group['origin'] if group['own'] else 'paquetes del sistema' if group['system'] else 'dependencias'} en "
-                           + (f"{len(group['cts'])} equipos" if group['own'] else group['part']),
+                       que=f"{len(rows)} {'fallo grave' if len(rows) == 1 else 'fallos graves'} de {group['origin'] if group['own'] else 'paquetes del sistema' if group['system'] else 'dependencias'} en "
+                           + (f"{len(group['cts'])} equipo{'s' * (len(group['cts']) > 1)}" if group['own'] else group['part']),
                        datos=f"Componente: {group['part']}. {critical} críticos. {'Explotados ahora: ' + ', '.join(listed) + '. ' if listed else ''}"
                              f"{'Hay corrección publicada para alguno.' if fixed else 'Sin corrección publicada por su distribución.'}\n"
                              f"Paquetes: {'; '.join(packages[:12])}\nCVE: {', '.join(sorted({r['cve'] for r in rows})[:25])}"
                              + ''.join(f'\nYa se intentó: {text}' for text in tried),
                        hechos=dict(imagen=not group['own'], propia=bool(spec) and not group['own'] and not group['system'], repo=bool(spec) and not group['own'],
                                    sistema=group['system'], corregida=fixed),
-                       urgencia=EXPLOITED * bool(listed) + 20 * bool(critical) + 15 * fixed + 3 * min(len(group['cts']), 8) + min(len(rows), 20) // 4,
+                       urgencia=EXPLOITED * bool(listed) + (35 if fixed else 5) + (20 if fixed else 5) * bool(critical) + min(len(group['cts']), 8) + min(len(rows), 20) // 4,
                        desde=min(r['desde'] for r in rows))
 
     def exploited(self):

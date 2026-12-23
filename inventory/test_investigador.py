@@ -89,6 +89,34 @@ class Encontrar(Vigia):
         self.assertEqual(first['clase'], 'cve')
         self.assertIn('Explotados ahora: CVE-1', first['datos'])
 
+    def rescan(self, *flaws):
+        self.trivy = {WEB: ('a', scan(dict(zlib='1', curl='1'), list(flaws)))}
+        central.analyze(central.Node(), 112)
+
+    def test_what_is_being_exploited_counts_whatever_its_severity_says(self):
+        self.rescan(('zlib', 'CVE-1', 'CRITICAL', '2'), ('curl', 'CVE-9', 'LOW', ''))
+        self.state['kev2'] = ['CVE-9|112']
+        self.think()
+        first = next(c for c in self.cases().values() if c['estado'] != 'pendiente')
+        self.assertIn('Explotados ahora: CVE-9', first['datos'])
+
+    def test_what_is_being_exploited_does_not_wait_for_another_change_of_that_machine(self):
+        self.state['kev2'] = ['CVE-1|112']
+        self.state.setdefault('offers', {})['x'] = dict(kind='sobra', target='112', at=self.house.now + 9, made=0, text='x')
+        self.think()
+        self.assertTrue(any('CVE-1' in c['datos'] for c in self.cases().values()))
+
+    def test_what_may_be_fixed_goes_before_what_nobody_has_fixed(self):
+        self.rescan(('zlib', 'CVE-1', 'CRITICAL', ''))
+        self.failed()
+        self.think()
+        first = next(c for c in self.cases().values() if c['estado'] != 'pendiente')
+        self.assertEqual(first['clase'], 'construccion')
+        flaw = next(c for c in self.cases().values() if c['clase'] == 'cve')
+        self.rescan(('zlib', 'CVE-1', 'CRITICAL', '2'))
+        self.think(60)
+        self.assertGreater(self.cases()[flaw['firma']]['urgencia'], first['urgencia'])
+
 
 class Resolver(Vigia):
     def flaw(self):

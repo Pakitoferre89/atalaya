@@ -92,6 +92,7 @@ class Operation:
 class Journal:
     def __init__(self):
         self.path = folder() / 'historial.jsonl'
+        self.written = lambda: None         # quien trabaje mucho rato seguido da aquí señales de vida
 
     # --- escribir -------------------------------------------------------------
     def write(self, **event):
@@ -102,6 +103,7 @@ class Journal:
                 self._append(old)
                 _unsaved.remove(old)
             self._append(dict(hora=int(time.time()), **event))
+        self.written()
 
     def _append(self, event):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -35,6 +35,14 @@ class Guardia(Vigia):
         thread.join()
         self.assertFalse(path.exists())
 
+    def test_a_long_chain_of_changes_beats_at_every_step(self):
+        path = historial.folder() / 'latido.json'
+        op = self.bot.policy.journal.begin(112, 'prueba', 'prueba')
+        for act in (lambda: op.step('clon'), lambda: op.finish('probado')):
+            self.house.now += 3600
+            act()
+            self.assertEqual(fallos.load(path)['hora'], self.house.now)
+
     def test_if_the_heartbeat_cannot_be_written_the_work_goes_on(self):
         done, self.bot.beaten = [], 0
         with mock.patch.object(historial, 'write_atomic', side_effect=OSError('disco lleno')):
