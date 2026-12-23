@@ -31,7 +31,7 @@ import historial
 import politicas
 import recuperacion
 import sandbox
-from bot import fallos, sincronia
+from bot import fallos, impacto, sincronia
 from recuperacion import settled, worse
 try:
     import inteligencia
@@ -487,7 +487,8 @@ def backup_all(node, cts):
     failed = []
     for ct, name in cts:
         try:
-            print(f'    CT {ct} · {name}: {len(backup(node, ct, failed))} copia(s)', flush=True)
+            with impacto.Vigia(ct, 'Copia de seguridad', own=(ct,), brake=lambda: None):
+                print(f'    CT {ct} · {name}: {len(backup(node, ct, failed))} copia(s)', flush=True)
         except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
             failed.append(f'{name} (CT {ct}): {str(exc)[-200:]}')
             print(f'    CT {ct}: COPIA FALLIDA: {exc}', file=sys.stderr, flush=True)
@@ -509,7 +510,12 @@ def stale(listing, now):
     return [name for name, made in re.findall(r'(antes_parches_(\d{12}))', listing) if made < limit_date]
 
 
-def patch(node, ct, simulate=False, who='noche', policy=None, **when):
+def weight(ct):
+    """Primero los equipos que no llevan nada tuyo: si un parche sale mal, que se vea ahí."""
+    return any(spec['ct'] == ct for spec in CFG['despliegues'].values())
+
+
+def patch(node, ct, simulate=False, who='noche', policy=None, avoid=(), **when):
     """Parches de seguridad con snapshot previo y marcha atrás si algo deja de funcionar.
 
     Lanza politicas.Refused si la política no deja tocar ese CT."""
@@ -532,6 +538,9 @@ def patch(node, ct, simulate=False, who='noche', policy=None, **when):
     wanted = [f'{name} {new}' for name, _, new in details]
     if (node.patch_status(ct) or {}).get('fallidos') == wanted:
         print(f'    CT {ct}: los mismos parches ya fallaron; se esperan versiones nuevas')
+        return
+    if set(wanted) & set(avoid):
+        print(f'    CT {ct}: lo mismo ha salido mal en otro equipo esta noche; se espera a saber por qué')
         return
     count = '1 parche' if len(packages) == 1 else f'{len(packages)} parches'
     with policy.permit(ct, 'parches', who, f'{count} de seguridad', **when, pedidos=wanted,
@@ -619,13 +628,14 @@ def night(node, only=None, simulate=False):
         print('El nodo está cargado: queda para el siguiente turno.')
         return []
     cts = node.eligible() + (node.monitoring() if CFG.get('parchear_monitoring') else [])
-    failed = []
-    for ct, name in [item for item in cts if not only or item[0] in only]:
+    failed, avoid = [], set()
+    for ct, name in sorted((item for item in cts if not only or item[0] in only), key=lambda item: (item[0] == MONITOR, weight(item[0]))):
         print(f'CT {ct} · {name}…', flush=True)
         try:
             if simulate and policy.decide(ct, 'parches', 'noche'):
                 raise politicas.Refused(policy.decide(ct, 'parches', 'noche'))
-            done = patch(node, ct, simulate, policy=policy)
+            done = patch(node, ct, simulate, policy=policy, avoid=avoid)
+            avoid |= set((done and node.patch_status(ct) or {}).get('fallidos') or ())
         except politicas.Refused as no:
             print(f'    CT {ct}: no se toca. {no}', flush=True)
             continue
@@ -659,7 +669,9 @@ def author(ct):
 
 def analyze(node, ct):
     """Analiza un equipo entero. Guarda todo en el nodo y manda al panel un resumen."""
-    with sincronia.analysing(ct) as say:
+    impacto.hold()
+    # Frenar aquí es copiar más despacio; un análisis no se para, porque nada lo repetiría hasta mañana.
+    with impacto.Vigia(ct, 'Análisis', own=(ct, MONITOR), brake=lambda: None), sincronia.analysing(ct) as say:
         return analyze_all(node, ct, say)
 
 
@@ -1143,10 +1155,21 @@ class Node:
     def pipe(self, ct, source, script, target, into=None):
         """Pasa la salida de un CT a la entrada de otro: el de Monitoring, si no se dice cuál."""
         out = subprocess.Popen(['pct', 'exec', str(ct), '--', *source], stdout=subprocess.PIPE)
-        done = subprocess.run(['pct', 'exec', str(into or MONITOR), '--', 'sh', '-c', script, 'sh', target],
-                              stdin=out.stdout, timeout=1800)
-        out.stdout.close()
-        if out.wait(timeout=60) or done.returncode:
+        done = subprocess.Popen(['pct', 'exec', str(into or MONITOR), '--', 'sh', '-c', script, 'sh', target], stdin=subprocess.PIPE)
+        clock = threading.Timer(3600, lambda: (out.kill(), done.kill()))        # frenado tarda más
+        clock.start()
+        try:
+            with contextlib.suppress(BrokenPipeError):      # el que recibe ha fallado: lo dice su código
+                for piece in iter(lambda: out.stdout.read(1 << 18), b''):
+                    done.stdin.write(piece)
+                    impacto.breathe(len(piece))
+            with contextlib.suppress(BrokenPipeError):
+                done.stdin.close()
+            out.stdout.close()
+            broken = out.wait(timeout=60) or done.wait(timeout=1800)
+        finally:
+            clock.cancel()
+        if broken:
             raise RuntimeError(f'CT {ct}: no se pudo exportar con {source[0]}.')
 
     def feed(self, ct, argv, pieces, timeout):
@@ -1196,6 +1219,7 @@ class Node:
                     for piece in iter(lambda: out.stdout.read(1 << 20), b''):
                         size += len(piece)
                         packed.write(piece)
+                        impacto.breathe(len(piece))
                 finally:
                     clock.cancel()
             if out.returncode or not size:

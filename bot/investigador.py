@@ -304,12 +304,17 @@ class Investigador:
             told['datos'] = case['datos'].split(TRIED)[0]
         # Lo que va contando se guarda en el caso; lo que solo hace falta para investigar, no.
         progress = lambda told: (case.update({k: told[k] for k in ('consultas', 'ultima', 'vias') if k in told}), cases.save(), conversacion.keep(case, work.state(), self.clock()))
-        work = Investigacion(told, Consultas(self, case=told), self.ask_ai, Freno(limit['turnos'], limit['maximo'], limit['atascada']),
-                             [] if blind else memory.hints(case), progress)
+        hints, menu = [] if blind else memory.hints(case), Consultas(self, case=told)
+        help_ = case.get('ayuda', {}) if saved else {}
+        case['ayuda'] = dict(pistas=max(len(hints), help_.get('pistas', 0)), vio=help_.get('vio', []))
+        work = Investigacion(told, menu, self.ask_ai, Freno(limit['turnos'], limit['maximo'], limit['atascada']), hints, progress)
         if saved:
             work.resume(saved)
         try:
-            found = work.run()
+            try:
+                found = work.run()
+            finally:
+                case['ayuda']['vio'] = sorted({*case['ayuda']['vio'], *menu.by_hand})
         except (*politicas.ERRORS, TypeError, AttributeError, LookupError) as exc:
             back = BACK.search(str(exc))
             tries = case.get('fallos_ia', 0) + (not back)               # un límite de uso no es un fallo

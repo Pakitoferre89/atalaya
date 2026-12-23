@@ -31,9 +31,9 @@ SABER = dict(estado='Solución verificada', problema='Compiladores que sobran', 
              solucion='Quitarlos', resultado='14 menos', hora=NOW, verificada=NOW, usos=2, intentos=1, vale=['sistema: Debian 12'])
 DIAS = [['2026-12-%02d' % n, n, n % 3, n % 2] for n in range(1, 15)]
 HOJAS = {
-    'hoy': dict(activas=0, abiertas=71, completadas=5, resueltos=2, eliminadas=165, verificar=1, bloqueados=3, aprobacion=4, reversiones=1, solas=3, terminadas=4, no_afectan=2, dias=DIAS, guardian='',
+    'hoy': dict(activas=0, abiertas=71, completadas=5, resueltos=2, eliminadas=165, verificar=1, bloqueados=3, aprobacion=4, reversiones=1, sola=3, pistas=1, persona=0, incorrecta=0, incompleta=2, error=1, sin_contrastar=9, contrastadas=4, no_afectan=2, dias=DIAS, guardian='',
                 revision=0, repaso={}, investiga=True, actua=False),
-    'investigaciones': dict(filas=[CASO], abiertas=71, total=80, en_curso=0, completadas=5, resueltas=2, solas=3, terminadas=4, no_afectan=2, bloqueados=3, activa=True, actua=False),
+    'investigaciones': dict(filas=[CASO], abiertas=71, total=80, en_curso=0, completadas=5, resueltas=2, sola=3, pistas=1, persona=0, incorrecta=0, incompleta=2, error=1, sin_contrastar=9, contrastadas=4, no_afectan=2, bloqueados=3, activa=True, actua=False),
     'reparacion': dict(filas=[CAMBIO], dias=DIAS, eliminadas=165, criticas=20, altas=60, solas=140, reaparecidas=1, revertidas=1, bien=30, mal=2, tiempo=7200, verificar=1,
                        sin_analizar=0, mitigadas=0, sin_correccion=300, vueltas=[dict(hora=NOW, que='CVE-2026-0002 en web', paquete='zlib')]),
     'aprendizaje': dict(filas=[SABER], total=1, verificadas=1, reutilizadas=1, recurrentes=1, sin_solucion=1, invalidadas=0, revisar=0, hipotesis=0, huecos=[['Una prueba de funcionamiento', 2, ['zlib <i>']]],
@@ -106,6 +106,26 @@ class Paneles(unittest.TestCase):
             self.assertNotIn('falta <i>', out)
             self.assertNotIn('Cuánto se ha investigado', self.dibuja('investigaciones', movil=movil, cobertura={}))
 
+    def test_the_weight_of_atalaya_is_in_repairs_and_not_in_today(self):
+        impacto = dict(ahora=dict(disco=52.4, memoria=0, procesador=3, hora=NOW, peor=['tienda', 'disco', 61.]), clones=1, ensayos=4, ensayo=660, investigacion=1500, aplazados=3, frenados=1, parados=1,
+                       observados=0, medidos=40, ia=dict(queda=70, como='estimación', vuelve=0, no_antes=0, turnos=9, esperan=''),
+                       incidentes=[dict(hora=NOW, equipo='archivos', que='Prueba en <un> clon', vecinos='tienda, liga', pico=dict(disco=88., memoria=1.), hizo='parado', servicios=[])])
+        for movil in (False, True):
+            out = self.dibuja('reparacion', movil=movil, impacto=impacto)
+            for text in ('Impacto de Atalaya en el nodo', '52 %', 'Clones activos', 'Queda un 70 % (estimación)', 'tienda, liga esperaba por el disco', '88 %', 'Se paró la prueba'):
+                self.assertIn(text, out)
+            self.assertNotIn('<un>', out)
+            self.assertIn('Nadie lo ha notado en 40 trabajos', self.dibuja('reparacion', movil=movil, impacto=dict(impacto, incidentes=[])))
+            self.assertIn('Sin medir', self.dibuja('reparacion', movil=movil, impacto=dict(impacto, ahora={}, incidentes=[], medidos=0)))
+            self.assertNotIn('Impacto', self.dibuja('reparacion', movil=movil))         # una hoja de antes de esto
+            self.assertNotIn('Impacto', self.dibuja('hoy', movil=movil))
+
+    def test_each_way_of_reaching_the_solution_is_told_apart(self):
+        for movil in (False, True):
+            out = self.dibuja('investigaciones', movil=movil)
+            for text in ('Correctas con pistas del historial', 'Correctas con tu ayuda', 'Sin contrastar todavía', 'Error del proveedor'):
+                self.assertIn(text, out)
+
     def test_a_list_that_is_cut_says_so(self):
         for movil in (False, True):
             self.assertIn('Se muestran 1 de 80', self.dibuja('investigaciones', movil=movil))
@@ -165,8 +185,8 @@ class Paneles(unittest.TestCase):
         for movil in (False, True):
             for parte in ('hoy', 'investigaciones'):
                 self.assertIn('3 de 4', self.dibuja(parte, movil=movil))
-                self.assertIn('25 %', self.dibuja(parte, movil=movil, solas=5, terminadas=20))
-                self.assertIn('Ninguna terminada', self.dibuja(parte, movil=movil, solas=0, terminadas=0))
+                self.assertIn('25 %', self.dibuja(parte, movil=movil, sola=5, contrastadas=20))
+                self.assertIn('Ninguna contrastada', self.dibuja(parte, movil=movil, sola=0, contrastadas=0))
 
     def test_it_says_what_is_missing_and_what_a_person_had_to_fix(self):
         for movil in (False, True):

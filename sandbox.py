@@ -18,6 +18,7 @@ import urllib.parse
 
 import politicas
 import recuperacion
+from bot import impacto
 
 MARK = 'atalaya-sandbox'        # va en la descripción del clon; solo se borra lo que la lleva
 PREFIX = 'sandbox-'
@@ -76,6 +77,8 @@ OFFLINE = re.compile(r'could not resolve|temporary failure|name resolution|netwo
 
 
 class Sandbox:
+    watch = staticmethod(impacto.Vigia)
+
     def __init__(self, node, judge, sleep=time.sleep, clock=time.time):
         self.node, self.judge, self.sleep, self.clock = node, judge, sleep, clock
 
@@ -151,16 +154,17 @@ class Sandbox:
             why = str(exc)[-200:]
         if why:
             return self.report(False, False, [f'No se ha probado: {why}.'], began)
-        snapshot, clone, notes, log = f'sandbox_{int(began)}', None, [], ''
+        snapshot, clone, notes, log, watch = f'sandbox_{int(began)}', None, [], '', None
         token, tested = secrets.token_hex(8), False     # hasta aplicar el cambio no se prueba nada
         try:
             note('snapshot', snapshot=snapshot)
             self.node.snapshot(ct, snapshot)
             clone = int(self.node.host('pvesh', 'get', '/cluster/nextid').strip())
             note('clon', clon=clone)
-            self.copy(ct, clone, ['--snapname', snapshot, '--hostname', f'{PREFIX}{ct}',
-                                  '--description', f'{MARK} {token}'])
-            with politicas.grant(clone):
+            watch = self.guarded(ct, clone)
+            with watch, politicas.grant(clone):
+                self.copy(ct, clone, ['--snapname', snapshot, '--hostname', f'{PREFIX}{ct}',
+                                      '--description', f'{MARK} {token}'])
                 self.node.pct('set', str(clone), '--net0', network(config, up=False))
                 if plan.get('resources'):
                     self.node.pct('set', str(clone), *plan['resources'])
@@ -186,9 +190,24 @@ class Sandbox:
             log = getattr(exc, 'detail', '')
         finally:
             left = self.cleanup(ct, snapshot, clone, token)
+        if watch and watch.stopped:         # lo que fallara después de pararlo no dice nada del cambio
+            ok, tested, log = False, False, ''
+            notes = ['No se ha probado: Se ha parado porque otros equipos lo estaban notando. Se repetirá en otro momento.']
         # «left»: hay algo que borrar todavía; el bot lo reintenta en cada vuelta
         # «log»: el final del registro de la orden que falló, para quien tenga que corregirla
-        return dict(self.report(ok, tested, notes + left, began), left=bool(left), log=log)
+        # «parada»: no la ha fallado; se paró para no molestar y hay que repetirla
+        return dict(self.report(ok, tested, notes + left, began), left=bool(left), log=log, parada=bool(watch and watch.stopped))
+
+    def guarded(self, ct, clone):
+        """Quien mira si la prueba molesta a los demás: frena el clon y, si no basta, lo para."""
+        def stop():
+            with politicas.grant(clone):
+                try:
+                    self.node.pct('stop', str(clone))
+                except RuntimeError:                # todavía se está copiando
+                    self.node.host('pkill', '-f', f'pct clone {ct} {clone} ')
+        return self.watch(ct, 'Prueba en un clon', own=(ct, clone), brake=lambda: impacto.slow_down(clone), stop=stop,
+                          loosen=lambda: impacto.slow_down(clone, off=True), health=self.node.health, judge=self.judge)
 
     def copy(self, ct, clone, options):
         """El clon comparte el disco de la instantánea y solo guarda lo que cambia: segundos, sin copiar nada.

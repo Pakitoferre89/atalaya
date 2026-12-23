@@ -13,10 +13,13 @@ from pathlib import Path
 
 import politicas
 import recuperacion
-from . import sincronia
+from . import impacto, sincronia
 from .comun import APPS, CFG, DATABASES, DEPLOY, KEEP, MONITOR, USELESS, Untouched, WAIT, newer, number
 from .propuestas import COMPOSE, images_only
 from .textos import pinned, reason, short
+
+
+STOPS, AFTER_STOP = 3, 6 * 3600             # veces que se intenta una prueba que hubo que parar, y cada cuánto
 
 
 class Despliegues:
@@ -48,7 +51,9 @@ class Despliegues:
         """Prueba el cambio en un clon sin red. Sin clon de pruebas configurado, no hace nada."""
         if not self.box:
             return None
-        if not self.quiet():
+        key, stopped = f"{ct} {plan.get('objetivo', '')}", self.state.setdefault('paradas', {})
+        if not self.quiet() or self.clock() < stopped.get(key, [0])[0]:
+            impacto.postponed(f'prueba {ct}', self.clock())
             return WAIT
         with self.lock():
             try:
@@ -58,6 +63,11 @@ class Despliegues:
                     self.swept = self.swept and not trial.get('left')      # lo que no se pudo borrar, se reintenta
                     op.finish('sin probar' if not trial['tested'] else 'probado' if trial['ok']
                               else 'no la supera', '; '.join(trial['notes']))
+                    times = stopped.pop(key, [0, 0])[1] + 1
+                    if trial.get('parada') and times < STOPS:       # molestaba a otros equipos: se repite más tarde
+                        stopped[key] = [self.clock() + AFTER_STOP, times]
+                        self.save()
+                        return WAIT
                     return trial
             except politicas.Refused as no:     # bloqueado o sin sitio: ya se ha avisado de eso
                 return dict(tested=False, ok=False, minutes=0, notes=[no.text + ' Lo probaré al terminar.']) \

@@ -137,7 +137,7 @@ class Actividad:
         path = self.policy.journal.path
         mark = (path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None
         if self.story[0] != mark:
-            self.story = (mark, self.policy.journal.operations())
+            self.story = (mark, [op for op in self.policy.journal.operations() if op.get('tipo') != 'impacto'])     # va en su bloque
         return self.story[1]
 
     def waiting(self):

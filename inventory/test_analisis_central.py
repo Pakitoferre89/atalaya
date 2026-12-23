@@ -956,6 +956,27 @@ class Patching(unittest.TestCase):
     def test_a_failed_install_rolls_back(self):
         self.assertIn('rollback', self.run_patch(PatchNode(install=False)).calls)
 
+    def test_a_patch_that_was_undone_in_one_machine_is_not_put_in_the_others_that_night(self):
+        nodes, tried = {ct: PatchNode(install=ct != 100) for ct in (100, 109, 111)}, []
+
+        class All:
+            eligible = lambda self: [(109, 'b'), (100, 'a'), (111, 'c')]
+            pct, host = PatchNode.pct, PatchNode.host
+
+            def __getattr__(self, name):
+                return lambda ct, *args: getattr(nodes[ct], name)(ct, *args)
+        nodes[111].simulation = lambda ct: ''                   # no tiene ese paquete: no le afecta
+        nodes[111].refresh = lambda ct: tried.append(ct)
+        for one in nodes.values():
+            one.patch_status = lambda ct, one=one: one.saved
+        with mock.patch.object(central, 'weight', lambda ct: ct), mock.patch.object(central, 'analyze', lambda *a: None), mock.patch.object(central, 'backup_all'), mock.patch.object(central, 'running', return_value=[]), \
+                mock.patch.object(central, 'backup', return_value=[]), mock.patch.object(central.recuperacion, 'recover'), mock.patch.object(central, 'ready', return_value=True), \
+                mock.patch.object(central, 'settled', lambda *a, **k: []), contextlib.redirect_stdout(io.StringIO()) as said:
+            central.night(All())
+        self.assertIn('rollback', nodes[100].calls, said.getvalue())
+        self.assertEqual((nodes[109].calls, tried), ([], [111]), said.getvalue())
+        self.assertIn('ha salido mal en otro equipo', said.getvalue())
+
     def test_the_same_failed_update_is_not_retried_every_night(self):
         node = self.run_patch(PatchNode(install=False))
         again = PatchNode()

@@ -86,7 +86,27 @@ const PREPARA = {
 // Las cifras de cada hoja. La primera es la que importa.
 const GUARDIAN = {vigilando: ['info', 'Vigilando'], tranquilo: ['good', 'Tranquilo'], recuperado: ['viejo', 'Recuperó'], bloqueado: ['bad', 'Te necesita'], apagado: ['idle', 'Apagado']};
 // Con pocas terminadas, un porcentaje engaña: se dice cuántas de cuántas.
-const porSiSola = v => !v.terminadas ? 'Ninguna terminada' : v.terminadas < 10 ? `${v.solas} de ${v.terminadas}` : `${h.num(v.solas * 100 / v.terminadas)} %`;
+const porSiSola = v => !v.contrastadas ? 'Ninguna contrastada' : v.contrastadas < 10 ? `${v.sola} de ${v.contrastadas}` : `${h.num(v.sola * 100 / v.contrastadas)} %`;
+// Los grupos los pone bot/autonomia.py. Solo cuentan como correctas las que ha confirmado algo ajeno a la IA.
+const AUTONOMIA = {sola: ['Correctas por sí misma', 'good'], pistas: ['Correctas con pistas del historial', 'info'], persona: ['Correctas con tu ayuda', 'info'], incorrecta: ['Incorrectas', 'bad'],
+  incompleta: ['Incompletas', 'warn'], error: ['Error del proveedor', 'idle'], sin_contrastar: ['Sin contrastar todavía', 'idle']};
+const cifrasAutonomia = v => Object.entries(AUTONOMIA).map(([k, [label, tono]]) => ({label, texto: String(v[k] ?? 0), tono: v[k] ? tono : ''}));
+// Lo que pesa Atalaya en el nodo. Los datos son de bot/impacto.py.
+const HIZO = {parado: ['bad', 'Se paró la prueba'], frenado: ['warn', 'Se bajó la velocidad'], observado: ['idle', 'Se dejó terminar']};
+const DE_QUE = {disco: 'el disco', memoria: 'la memoria', procesador: 'el procesador'};
+const proveedor = ia => ia.no_antes || ia.vuelve ? ['warn', `En pausa hasta ${fecha(ia.no_antes || ia.vuelve)}`] : ia.queda == null ? ['', 'Disponible, cuota sin leer'] : [ia.queda < 25 ? 'warn' : 'good', `Queda un ${ia.queda} % (${ia.como})`];
+const cifrasImpacto = i => {
+  const [tono, ia] = proveedor(i.ia || {}), a = i.ahora || {}, espera = v => v == null ? 'Sin medir' : `${h.num(v)} %`;
+  return [
+    {label: 'Esperando al disco', texto: espera(a.disco), tono: a.disco >= 40 ? 'warn' : ''}, {label: 'Esperando memoria', texto: espera(a.memoria), tono: a.memoria >= 15 ? 'warn' : ''}, {label: 'Esperando procesador', texto: espera(a.procesador), tono: a.procesador >= 70 ? 'warn' : ''},
+    {label: 'Clones activos', texto: String(i.clones)}, {label: 'Ensayo medio', texto: i.ensayo ? dura(i.ensayo) : '—'}, {label: 'Investigación media', texto: i.investigacion ? dura(i.investigacion) : '—'},
+    {label: 'Trabajos aplazados', texto: String(i.aplazados)}, {label: 'Frenados o parados', texto: String(i.frenados + i.parados), tono: i.parados ? 'warn' : ''}, {label: 'Servidor de IA', texto: ia, tono}];
+};
+const incidentesImpacto = i => i.incidentes.map(x => {
+  const [tono, dicho] = HIZO[x.hizo] || HIZO.observado, que = Object.entries(x.pico).sort((p, q) => q[1] - p[1])[0] || ['disco', 0];
+  return {tono, titulo: `${x.que} · ${x.equipo}`, texto: `${fecha(x.hora)} · ${x.vecinos} esperaba por ${DE_QUE[que[0]]} el ${h.num(que[1])} % del tiempo · ${dicho}`};
+});
+const sinImpacto = i => i.medidos ? `Nadie lo ha notado en ${varios(i.medidos, 'trabajo medido', 'trabajos medidos')}.` : 'Todavía no se ha medido ningún trabajo.';
 const CUENTAS = {
   hoy: v => [
     {label: 'Fallos eliminados y verificados', v: v.eliminadas, tono: v.eliminadas ? 'good' : '', nota: 'en 30 días', icon: 'shield', va: 'Autorreparación'},
@@ -94,12 +114,12 @@ const CUENTAS = {
     {label: 'Esperan tu botón', v: v.aprobacion, tono: v.aprobacion ? 'warn' : '', nota: 'en Telegram', icon: 'bolt'},
     {label: 'Bloqueados', v: v.bloqueados, tono: v.bloqueados ? 'warn' : '', nota: 'sin salida por ahora', icon: 'alert', va: 'Investigaciones'}],
   hoy2: v => [
-    {label: 'Resueltas sin intervención', texto: porSiSola(v), tono: v.solas ? 'good' : ''}, {label: 'Problemas resueltos', v: v.resueltos}, {label: 'Investigaciones completadas', v: v.completadas}, {label: 'Pendientes de verificar', v: v.verificar, tono: v.verificar ? 'viola' : ''},
+    {label: 'Resueltas sin intervención', texto: porSiSola(v), tono: v.sola ? 'good' : ''}, {label: 'Problemas resueltos', v: v.resueltos}, {label: 'Investigaciones completadas', v: v.completadas}, {label: 'Pendientes de verificar', v: v.verificar, tono: v.verificar ? 'viola' : ''},
     {label: 'Reversiones', v: v.reversiones, tono: v.reversiones ? 'viejo' : ''}, {label: 'Guardián', texto: (GUARDIAN[v.guardian] || [])[1] || 'Sin instalar', tono: (GUARDIAN[v.guardian] || ['idle'])[0]},
     {label: 'Última revisión', texto: v.revision ? fecha(v.revision) : 'Todavía ninguna'}],
   investigaciones: v => [
     {label: 'Abiertas', v: v.abiertas}, {label: 'En curso ahora', v: v.en_curso, tono: v.en_curso ? 'viola' : ''}, {label: 'Bloqueadas', v: v.bloqueados, tono: v.bloqueados ? 'warn' : ''},
-    {label: 'Completadas', v: v.completadas}, {label: 'Sin intervención, 30 días', texto: porSiSola(v), tono: v.solas ? 'good' : ''}, {label: 'Demostrado que no nos afecta', v: v.no_afectan ?? 0}, {label: 'Resueltas y verificadas', v: v.resueltas, tono: v.resueltas ? 'good' : ''}],
+    {label: 'Completadas', v: v.completadas}, {label: 'Correctas por sí misma', texto: porSiSola(v), tono: v.sola ? 'good' : ''}, {label: 'Demostrado que no nos afecta', v: v.no_afectan ?? 0}, {label: 'Resueltas y verificadas', v: v.resueltas, tono: v.resueltas ? 'good' : ''}],
   reparacion: v => [
     {label: 'Cambios correctos', v: v.bien, tono: v.bien ? 'good' : ''}, {label: 'Fallidos', v: v.mal, tono: v.mal ? 'bad' : ''}, {label: 'Tiempo medio de resolución', texto: dura(v.tiempo)},
     {label: 'Pendientes de verificar', v: v.verificar, tono: v.verificar ? 'viola' : ''}, {label: 'Reaparecidas', v: v.reaparecidas, tono: v.reaparecidas ? 'bad' : ''}, {label: 'Revertidas', v: v.revertidas, tono: v.revertidas ? 'viejo' : ''},

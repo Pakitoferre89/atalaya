@@ -18,6 +18,9 @@ const coberturaPc = c => !c || !c.total ? '' : `<section class="card bloque cobe
   <ul class="tira">${cifrasCobertura(c).map(x => `<li class="${x.tono || ''}"><span>${h.esc(x.label)}</span><b>${h.esc(x.texto)}</b><small>${h.esc(x.nota)}</small></li>`).join('')}</ul>
   <details><summary>Qué falta y desde cuándo</summary><dl>${ficheta(detalleCobertura(c))}</dl></details></section>`;
 
+const autonomiaPc = v => `<section class="card bloque cobertura"><header>${h.icon('spark')}<span>Cómo ha llegado a la solución, 30 días</span></header>${tira(cifrasAutonomia(v))}</section>`;
+const impactoPc = i => !i ? '' : `<section class="card bloque cobertura"><header>${h.icon('pulse')}<span>Impacto de Atalaya en el nodo</span>${i.ahora.hora ? `<small>${fecha(i.ahora.hora)}</small>` : ''}</header>${tira(cifrasImpacto(i))}
+  <div class="incidentes">${lineas_(incidentesImpacto(i).map(x => [`<b>${h.esc(x.titulo)}</b> <span>${h.esc(x.texto)}</span>`, x.tono]), x => x[1]) || `<p class="muted">${sinImpacto(i)}</p>`}</div></section>`;
 const PARTES = {
   hoy: v => {
     const r = repaso(v);
@@ -26,14 +29,14 @@ const PARTES = {
       <section class="card bloque"><header>${h.icon('check')}<span>${r.titulo}</span><small>${r.cuando}</small></header>${r.nada ? `<p class="muted">${r.nada}</p>` : `<p class="frases">${r.frases.map(([t, tono]) => `<span class="pill ${tono}">${h.esc(t)}</span>`).join('')}</p>
         ${r.pendientes.length ? `<ul class="list">${r.pendientes.map(p => `<li class="${TONO_CASO[p.estado] || 'warn'}"><i></i><div title="${h.esc(p.motivo)}"><b>${h.esc(p.que)}</b><span>${h.esc([p.estado, p.cambio].filter(Boolean).join(' · '))}</span></div></li>`).join('')}</ul>` : `<p class="muted">${enEstudio(v)}</p>`}`}</section></div>`;
   },
-  investigaciones: v => `<section class="card">${tira(CUENTAS.investigaciones(v))}</section>${coberturaPc(v.cobertura)}${listaPc('investigaciones', v, v.actua ? 'Investigaciones' : 'Investigaciones · solo observa, todavía no actúa')}`,
+  investigaciones: v => `<section class="card">${tira(CUENTAS.investigaciones(v))}</section>${coberturaPc(v.cobertura)}${autonomiaPc(v)}${listaPc('investigaciones', v, v.actua ? 'Investigaciones' : 'Investigaciones · solo observa, todavía no actúa')}`,
   reparacion: v => `<div class="tres"><section class="card grande good"><header>${h.icon('shield')}<span>Fallos eliminados y verificados</span></header><p><b>${h.esc(v.eliminadas)}</b></p>
       <span>${varios(v.criticas, 'crítico', 'críticos')} · ${varios(v.altas, 'alto', 'altos')} · en 30 días</span><span>${h.esc(varios(v.solas, 'quitado', 'quitados'))} sin que tocaras nada</span>
       <a class="more" href="/d/infra-seguridad">Ver los que quedan en Seguridad</a></section>
       <section class="card bloque"><header>${h.icon('pulse')}<span>Por día, 30 días</span></header>${columnasDias(v.dias)}</section>
       <section class="card">${tira(CUENTAS.reparacion(v))}</section></div>
     ${v.vueltas.length ? `<section class="card aviso bad"><b>${varios(v.vueltas.length, 'fallo ha vuelto', 'fallos han vuelto')}</b><span>${v.vueltas.map(x => `${h.esc(x.que)} (${h.esc(x.paquete)}), ${fecha(x.hora)}`).join(' · ')}</span></section>` : ''}
-    ${listaPc('reparacion', v, 'Correcciones realizadas')}`,
+    ${listaPc('reparacion', v, 'Correcciones realizadas')}${impactoPc(v.impacto)}`,
   aprendizaje: v => `<section class="card">${tira(CUENTAS.aprendizaje(v))}</section><div class="mejoras">${Object.entries(TITULO_MEJORA).map(([k, [titulo, nada]]) => {
       const filas = MEJORAS[k](v);
       return `<section class="card bloque"><header>${h.icon('spark')}<span>${titulo}</span>${filas.length ? `<small>${filas.length}</small>` : ''}</header>${lineas_(filas) || `<p class="muted">${nada}</p>`}</section>`;

@@ -52,6 +52,16 @@ class Condiciones(unittest.TestCase):
         for name, about in (('opcion', 'sshd/usepam'), ('en_uso', 'x'), ('escucha', 'sshd'), ('enlaza', 'sshd'), ('modulo', 'x'), ('fichero', '/usr/bin/x')):
             self.assertIsNone(checks.observe(SITE, name, about), name)
 
+    def test_every_order_can_be_launched(self):
+        """Una llevaba un byte nulo: el sistema la rechazaba antes de empezar y parecía que «no se sabe»."""
+        orders = []
+        node = types.SimpleNamespace(run=lambda ct, *args, **_: orders.append(args) or 'si', host=lambda *args: orders.append(args) or 'si')
+        checks = a.Comprobador(types.SimpleNamespace(node=node))
+        for name in a.HELP:
+            checks.observe(SITE, name, 'sshd/usepam' if name == 'opcion' else 'x')
+        self.assertGreater(len(orders), 5)
+        self.assertNotIn('\0', ''.join(''.join(args) for args in orders))
+
     def test_what_the_model_writes_is_an_argument_not_an_order(self):
         orders = []
         node = types.SimpleNamespace(run=lambda ct, *args, **_: orders.append(args) or 'si')

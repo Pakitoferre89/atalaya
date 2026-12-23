@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import ajustes  # noqa: E402
-from bot import cerebro  # noqa: E402
+from bot import cerebro, impacto  # noqa: E402
 
 ME = 111
 subprocess_run = subprocess.run          # antes de que ninguna prueba lo sustituya
@@ -38,6 +38,7 @@ jaula_de_verdad, cerebro.cage = cerebro.cage, sin_jaula
 *rest, _, step = ajustes.calm.__defaults__
 ajustes.load5 = lambda *_: 0.0          # la carga de quien prueba no cuenta
 ajustes.calm.__defaults__ = (*rest, ajustes.load5, step)
+impacto.pressure = lambda *_: None      # ni la presión de su disco
 
 
 def sitio(args, used=20):

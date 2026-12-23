@@ -33,6 +33,7 @@ DEFAULTS = dict(
     verificar_copias=None,        # restaurarlas cada domingo en un clon; sin decirlo, como «sandbox»
     copias_segundo_disco='',    # otro disco montado en el nodo para repetir las copias de las bases
     carga={'maxima': 5.0},        # el trabajo pesado espera si el load de 5 min pasa de esto
+    impacto={'disco': 40, 'memoria': 15, 'procesador': 70},     # % del tiempo esperando con el que se frena
     acortar=[],                   # trozos que sobran en los nombres de los paneles
     piezas=[],                    # lo que se marcó al instalar
 )

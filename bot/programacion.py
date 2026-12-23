@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 import politicas
-from . import comprobacion
+from . import comprobacion, impacto, tandas
 from .comun import (
     AGENTS, APPS, DEPLOY, KEEP, MONITOR, PLANNED, PUSH, REMIND, VALID, WAIT, automatic, keyboard, market, newer)
 from .telegram import DONE, REPLACED
@@ -144,8 +144,9 @@ class Programacion:
         """Primero lo que depende del mercado, para acabar antes de que abra. Monitoring, lo último:
         mientras cambia no hay paneles ni tarjetas con imagen. La imagen fijada, antes que el código de
         su proyecto: solo tiene un día a la semana, y el código la obligaría a probarse otra vez."""
-        return sorted(offers.items(), key=lambda item: 3 if item[1]['kind'] in ('plataforma', 'propias') else
-                      (0 if market(self.offer_ct(item[1])) else 2) - (item[1]['kind'] == 'etiqueta'))
+        return sorted(offers.items(), key=lambda item: (3 if item[1]['kind'] in ('plataforma', 'propias') else
+                      (0 if market(self.offer_ct(item[1])) else 2) - (item[1]['kind'] == 'etiqueta'),
+                      self.weight(self.offer_ct(item[1])) if item[1]['kind'] in tandas.ALIKE else 0))
 
     def run_due(self, now):
         """Aplica una de las programadas a las que les ha llegado la hora (una por vuelta,
@@ -183,7 +184,18 @@ class Programacion:
                 self.notify(f'🟠 <b>{title}: no se aplica sola</b>\n{html.escape(why)}')
                 continue
             if no:                              # se vuelve a mirar en la próxima vuelta
+                if no.code == 'carga':
+                    impacto.postponed(f"{offer['kind']} {offer['target']}", now)
                 offer['waits'] = no.text
+                self.save()
+                continue
+            failed = self.batch_failed(offer, now)
+            if failed:
+                self.stop_batch(offer, failed, now)
+                return
+            waits = self.batch_waits(offer, now)
+            if waits:                           # mientras, puede ir otra cosa
+                offer['waits'] = waits
                 self.save()
                 continue
             changed = self.changed(offer)

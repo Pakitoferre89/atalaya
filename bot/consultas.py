@@ -16,7 +16,7 @@ from pathlib import Path
 import politicas
 from historial import redact
 
-from . import aplicabilidad, fallos, fuentes, lector
+from . import aplicabilidad, autonomia, fallos, fuentes, lector
 from .comun import APPS, CFG, DEPLOY
 from .mecanico import tool
 
@@ -82,6 +82,7 @@ def own_names(machines):
 class Consultas:
     def __init__(self, bot, read=None, home=HOME, case=None):
         self.bot, self.home, self.sites = bot, home, (case or {}).get('sitios') or []
+        self.case, self.by_hand = case or {}, set()
         self.sources = fuentes.Fuentes(read or lector.Lector(fuentes.SITES, sound=lambda: lector.escapes(self.inner_places())).read, own_names(bot.machines()), known_attacked)
         self.checks, self.fetch = aplicabilidad.Comprobador(bot), self.sources.data
 
@@ -136,10 +137,16 @@ class Consultas:
         inside = self.bot.node.run(ct, 'sh', '-c', '. /etc/os-release; echo "sistema: $PRETTY_NAME"; uptime; df -h / /var/lib/docker 2>/dev/null')
         return '\n'.join([f'CT {ct}', *kept, inside])
 
+    def notice(self, op):
+        """Ver lo que ya hizo una persona con esto mismo es una pista, y así se contará."""
+        if autonomia.by_hand(op, self.case.get('firma', '')):
+            self.by_hand.add(op['id'])
+
     def q_historial(self, equipo):
         ct = None if equipo.lower() == 'todos' else self.machine(equipo)
         rows = []
         for op in self.bot.policy.journal.operations(ct)[-25:]:
+            self.notice(op)
             took = f" · {round((op['fin'] - op['inicio']) / 60)} min" if 'fin' in op else ''
             rows.append(f"{op['id']} · {when(op['inicio'])} · CT {op.get('ct')} · {op.get('tipo')} · {op.get('resultado', 'en marcha')}{took}"
                         + (f" · {op['motivo']}" if op.get('motivo') else '') + (f" · {op['texto'][:240]}" if op.get('texto') else ''))
@@ -149,6 +156,7 @@ class Consultas:
         op = next((op for op in self.bot.policy.journal.operations() if op['id'] == ident), None)
         if not op:
             raise Unknown('Ese identificador no existe.')
+        self.notice(op)
         steps = [f"{when(at)} {step}" for step, at in op['pasos']]
         rest = {k: v for k, v in op.items() if k not in ('pasos', 'inicio', 'fin', 'id')}
         return '\n'.join([f"empieza {when(op['inicio'])}", *steps, f"acaba {when(op['fin'])}" if 'fin' in op else 'sin acabar',

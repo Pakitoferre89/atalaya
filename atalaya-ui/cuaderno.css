@@ -43,5 +43,7 @@
 @container (max-width:1000px){.at.cuad .dos,.at.cuad .tres,.at.cuad .mejoras{grid-template-columns:1fr}.at.cuad .kpis{grid-template-columns:1fr 1fr}.at.cuad summary{grid-template-columns:.6em minmax(0,1fr) auto 1.1em}.at.cuad summary :is(em,time){display:none}.at.cuad .abierto{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.at.cuad *{transition:none!important}}
 .at.cuad .cobertura .tira{padding:.2em 1.1em .4em}.at.cuad .cobertura .tira small{display:block;color:var(--soft);font-size:.8em}
-.at.cuad .cobertura summary{padding:.3em 1.1em .7em;color:var(--soft);cursor:pointer}.at.cuad .cobertura dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(19em,1fr));gap:.2em 1.6em;margin:0;padding:0 1.1em .9em}
+.at.cuad .cobertura summary{display:list-item;list-style:inside disclosure-closed;padding:.3em 1.1em .7em;color:var(--soft);cursor:pointer}.at.cuad .cobertura dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(19em,1fr));gap:.2em 1.6em;margin:0;padding:0 1.1em .9em}
+.at.cuad .cobertura details[open] summary{list-style-type:disclosure-open}
 .at.cuad .cobertura dt{grid-row:1;color:var(--soft)}.at.cuad .cobertura dd{grid-row:2;margin:0}
+.at.cuad .cobertura .incidentes{padding:.2em 1.1em .9em}

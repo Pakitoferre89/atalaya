@@ -72,6 +72,34 @@ class Integration(base.DeployBase):
         return 'at' in offer
 
 
+class Stopped(Integration):
+    """Una prueba que se paró porque molestaba se repite sola más tarde. Ni se da por fallida ni se olvida una semana."""
+    def setUp(self):
+        super().setUp()
+        self.bother, probe = True, self.box.probe
+        self.box.probe = lambda ct, plan, note=None: dict(ok=False, tested=False, parada=True, minutes=1, notes=['Se ha parado']) if self.bother else probe(ct, plan, note)
+        self.tries = lambda: len([o for o in self.service.policy.journal.operations() if o.get('tipo') == 'prueba'])
+
+    def look(self, now=NOW):
+        self.service.clock = lambda: now
+        return super().look(now)
+
+    def test_it_waits_and_tries_again_without_a_card(self):
+        self.assertIsNone(self.look())
+        self.assertIsNone(self.look(NOW + 600))
+        self.assertEqual((self.tries(), self.bot.texts()), (1, []))
+        self.bother = False
+        self.assertIn('at', self.look(NOW + 7 * 3600))
+        self.assertEqual(self.state.get('paradas'), {})
+
+    def test_the_third_time_it_says_it_could_not_be_tried(self):
+        for turn in range(3):
+            offer = self.look(NOW + turn * 7 * 3600)
+        self.assertEqual(self.tries(), 3)
+        self.assertNotIn('at', offer)
+        self.assertIn('Sin probar', self.bot.texts()[-1])
+
+
 class Alone(Integration):
     def test_new_versions_that_pass_are_scheduled_and_can_be_stopped(self):
         offer = self.look()

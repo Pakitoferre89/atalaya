@@ -178,11 +178,12 @@ class Comprobador:
         return 'si' if re.search(rf'^{re.escape(name)}\s', self.bot.node.host('lsmod'), re.M) else 'no'
 
     def c_codigo(self, site, package):
-        """«no» solo si todos sus ficheros son cabeceras o documentación y ninguno es un programa disfrazado."""
-        out = self.inside(site, 'f=$(cat "$R"/var/lib/dpkg/info/"$2".list "$R"/var/lib/dpkg/info/"$2":*.list 2>/dev/null); [ -n "$f" ] || exit 3; '
-                                'echo "$f" | while read -r x; do if [ -L "$R$x" ]; then echo "$x"; elif [ -d "$R$x" ]; then :; elif [ ! -f "$R$x" ]; then echo "$x"; else '
-                                'case "$x" in /usr/share/doc/*) ;; *.h) [ -x "$R$x" ] && echo "$x"; case "$(head -c 4 "$R$x" | tr -d "\0")" in ?ELF*|"#!"*|"!<ar"*) echo "$x";; esac;; *) echo "$x";; esac; fi; done '
-                                '| grep -q . && echo si || echo no', package)
+        """«no» solo si todos sus ficheros son cabeceras (o enlaces entre ellas) o documentación y ninguno es un programa disfrazado."""
+        # De una vez, no fichero a fichero: son miles, y con un proceso por cada uno tarda demasiado.
+        out = self.inside(site, 'f=$(cat "$R"/var/lib/dpkg/info/"$2".list "$R"/var/lib/dpkg/info/"$2":*.list 2>/dev/null | sed "s|^|$R|"); [ -n "$f" ] || exit 3; '
+                                r'{ echo "$f" | xargs -d "\n" sh -c '
+                                r"""'find "$@" -maxdepth 0 ! -type d ! \( -type f \( -path "*/usr/share/doc/*" -o -name "*.h" ! -perm /111 \) \) ! \( -type l -name "*.h" -lname "*.h" ! -lname "/*" \)' sh 2>&1; """
+                                r'echo "$f" | grep "[.]h$" | xargs -r -d "\n" head -qc 4 2>&1 | tr -d "\000" | grep -aoE "ELF|#!|!<ar"; } | grep -q . && echo si || echo no', package)
         return out if out in ('si', 'no') else None
 
     def c_fichero(self, site, path):

@@ -110,5 +110,35 @@
   "prueba": "test_lecciones.Lecciones.test_the_panel_and_the_count_read_the_real_file",
   "casos": [],
   "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Un ensayo saturó el disco que comparten varios equipos y los dejó sin contestar",
+  "falta": "prueba",
+  "faltaba": "Se miraba la carga antes de empezar, pero nadie vigilaba lo que les pasaba a los demás mientras duraba el trabajo.",
+  "mejora": "Durante cada clon, análisis y copia se mide cuánto esperan los vecinos. Primero se baja la velocidad y, si sigue, el clon se para y se borra. Un cambio de verdad nunca se corta.",
+  "prueba": "test_impacto.Clon.test_a_saturated_disk_stops_the_clone_and_it_is_not_a_failed_test",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Se contaban como hechas decisiones que no hacían nada, o que se apoyaban en pruebas a medias",
+  "falta": "prueba",
+  "faltaba": "El ejecutor no comprobaba si la decisión seguía valiendo ni si otra tarjeta ya se encargaba.",
+  "mejora": "Decidir y hacer van separados: antes de actuar se vuelve a comprobar todo, y la simulación usa el mismo código.",
+  "prueba": "test_ejecutor.Obedecer.test_it_does_not_ask_again_for_what_is_already_on_a_card",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Una comprobación nunca llegaba a ejecutarse en los equipos y parecía que «no se sabe»",
+  "falta": "prueba",
+  "faltaba": "Las pruebas sustituían la comprobación por una de mentira y nadie lanzaba la orden de verdad.",
+  "mejora": "Se comprueba que todas las órdenes se puedan lanzar, y la regla se midió en equipos reales antes de darla por buena.",
+  "prueba": "test_aplicabilidad.Condiciones.test_every_order_can_be_launched",
+  "casos": [],
+  "estado": "cerrada"
  }
 ]

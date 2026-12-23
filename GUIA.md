@@ -387,8 +387,25 @@ En el panel **08 · Agentes** se ve todo:
 | Autorreparación | cada corrección y si un análisis posterior la confirma; lo que ha vuelto y lo deshecho |
 | Aprendizaje | soluciones verificadas, reutilizadas y las que ya no valen; qué le falta para resolver más, fuentes que propone y lo que tuvo que arreglar una persona |
 
-«Sin intervención» cuenta solo las que acaban con la solución verificada sin que nadie pulse ni arregle nada. Lo que
-no nos afecta va aparte.
+**Cuánto resuelve sola.** Cada investigación de los últimos 30 días cae en un solo grupo: correcta por sí misma, con
+pistas del historial, con tu ayuda, incorrecta, incompleta, error del proveedor o sin contrastar. «Correcta» exige que lo
+confirme algo que no sea la IA, como un análisis posterior. Lo que no nos afecta va aparte.
+
+### Que Atalaya no moleste a los demás
+
+Los clones, los análisis y las copias comparten disco con todo lo demás. Mientras duran:
+
+- **Se mide** cada 5 segundos cuánto esperan los otros equipos por disco, memoria y procesador, comparado con justo antes
+  de empezar.
+- **Primero, más despacio.** Si alguien lo nota, baja la velocidad y no empieza nada nuevo.
+- **Después, parar la prueba.** Si sigue igual o un servicio deja de contestar, el clon se para y se borra. Se repite
+  otro día y no cuenta como prueba fallida.
+- **Un cambio en un equipo de verdad no se corta nunca a medias.** Se mide y se apunta.
+- Cada incidente dice qué se hacía, quién lo notó y qué se hizo. Está en **Autorreparación**, en «Impacto de Atalaya en el nodo».
+
+**Uno primero.** Cuando la misma limpieza toca en varios equipos, empieza por el que menos lleva, espera a que un análisis lo
+confirme y sigue de uno en uno. Si uno sale mal, los demás no se tocan: su tarjeta conserva el botón y se investiga la
+causa. Los parches de la madrugada hacen lo mismo: el que se deshace en un equipo no se instala esa noche en los demás.
 
 Si los datos tienen más de siete horas, la pestaña lo dice en vez de parecer al día. Los casos están en
 `/var/lib/atalaya/investigaciones.json` y lo aprendido en `memoria.json`.
@@ -1031,6 +1048,7 @@ algo a medias.
 | `sandbox` | apagado | `activo`: probar en un clon; `automatico`: aplicar solo lo que pase la prueba |
 | `horario` | `{"hora": "04:30", "minutos": 150}` | a qué hora se aplica solo y cuántos minutos puede esperar |
 | `carga` | `{"maxima": 5.0}` | carga del nodo a partir de la cual lo pesado espera |
+| `impacto` | `{"disco": 40, "memoria": 15, "procesador": 70}` | % del tiempo que otro equipo pasa esperando a partir del cual Atalaya frena |
 | `recursos_actualizar` | 4 núcleos, 6 GB, 2 GB | máquina prestada mientras algo se actualiza o se construye |
 | `apps_recursos` | Vaultwarden | lo mismo, para una aplicación concreta |
 | `copias_segundo_disco` | vacío | carpeta de otro disco donde repetir las copias |

@@ -28,6 +28,7 @@ import ajustes
 import historial
 import politicas
 import recuperacion
+from bot import impacto
 from bot.comprobacion import Comprobacion
 from bot.comun import AGENTS, APPS, CARRY_EVERY, CFG, DEPLOY, RELAY_EVERY, SCAN_EVERY, github, now_or_never, shared_lock
 from bot.actividad import Actividad
@@ -55,6 +56,7 @@ from bot.rutas import Rutas
 from bot.sincronia import Sincronia
 from bot.telegram import Telegram, bot, illustrated, render_in_monitoring
 from bot.textos import reason
+from bot.tandas import Tandas
 from bot.vigencia import Vigencia
 
 CONFIG = Path('/root/.aprobaciones.json')
@@ -62,7 +64,7 @@ STATE = Path('/var/lib/aprobaciones/estado.json')
 UNIT = Path('/etc/systemd/system/aprobaciones.service')
 
 
-class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Retroportes, Programacion, Propuestas, Rutas, Diagnostico, Mandos, Copias, Sincronia, Actividad, Investigador, Comprobacion, Dependencias, Reversion, Ejecutor, Vigencia, Cuotas, Cobertura, Cuaderno, Guardia, Autocorreccion):
+class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Retroportes, Programacion, Tandas, Propuestas, Rutas, Diagnostico, Mandos, Copias, Sincronia, Actividad, Investigador, Comprobacion, Dependencias, Reversion, Ejecutor, Vigencia, Cuotas, Cobertura, Cuaderno, Guardia, Autocorreccion):
     """El bot: sus piezas están en bot/ y aquí queda lo que las une."""
     order = dict(who='boton')         # quién ha pedido lo que se está haciendo
     giving = None                     # la tarjeta que se está aplicando
@@ -74,7 +76,7 @@ class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Ret
         self.state, self.latest, self.lock, self.sleep, self.save = state, latest, lock, sleep, save
         self.hub, self.token, self.box = hub, token, box
         # con el nodo cargado, lo que necesita un clon espera al siguiente turno
-        self.quiet = quiet or (lambda: ajustes.calm(CFG['carga']['maxima'], 0))
+        self.quiet = quiet or (lambda: ajustes.calm(CFG['carga']['maxima'], 0) and not impacto.pressed())
         self.said = []
         self.pushed = 0
         self.policy, self.outbox = central.rules(node), historial.Outbox()

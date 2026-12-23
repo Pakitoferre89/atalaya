@@ -9,7 +9,7 @@ from test_sincronia import WEB, GOOD
 from test_regresiones import central
 
 import historial
-from bot import cuaderno, fallos, investigador, sincronia
+from bot import autonomia, cuaderno, fallos, impacto, investigador, sincronia
 from bot.autocorreccion import Correcciones
 from bot.investigador import Casos
 
@@ -68,26 +68,45 @@ def closed(state='resuelta', at=TODAY - 3600, action='actualizar', **more):
 
 
 class SinAyuda(unittest.TestCase):
-    """El % de investigaciones que acaban resueltas sin que nadie toque nada. No se infla."""
-    def rate(self, cases, operations=(), lessons=()):
-        found = cuaderno.unaided(cases, operations, lessons, TODAY)
-        return found['solas'], found['terminadas'], found['no_afectan']
+    """Cuánto resuelve por sí misma, sin inflarlo: con pistas, con ayuda, mal, a medias y por culpa del proveedor van aparte."""
+    def rate(self, cases, operations=(), lessons=(), memory=None, actions=None):
+        found = autonomia.measure(cases, operations, lessons, memory or {}, actions or {}, TODAY)
+        return {name: found[name] for name in autonomia.KINDS if found[name]}
 
-    def test_only_a_proven_fix_counts(self):
-        self.assertEqual(self.rate(dict(a=closed(), b=closed('decidida'), c=closed('estancada'), d=closed('pendiente'))), (1, 3, 0))
+    def test_a_right_answer_needs_a_check_that_is_not_the_ai(self):
+        self.assertEqual(self.rate(dict(a=closed(), b=closed('decidida'))), dict(sola=1, sin_contrastar=1))
+
+    def test_a_hint_from_before_is_told_apart(self):
+        self.assertEqual(self.rate(dict(a=closed(ayuda=dict(pistas=2)), b=closed(ayuda=dict(pistas=0, vio=['b2c3'])), c=closed(ayuda=dict(pistas=0, vio=[])))), dict(sola=1, pistas=2))
 
     def test_a_button_or_a_person_is_help(self):
         pressed = operation(quien='boton', inicio=int(TODAY - 5000), fin=int(TODAY - 4000))
-        self.assertEqual(self.rate(dict(a=closed()), [pressed]), (0, 1, 0))
-        self.assertEqual(self.rate(dict(a=closed()), [dict(pressed, ct=103)]), (1, 1, 0))
-        self.assertEqual(self.rate(dict(a=closed()), [operation(inicio=int(TODAY - 5000), fin=int(TODAY - 4000))]), (1, 1, 0))
-        self.assertEqual(self.rate(dict(a=closed()), lessons=[dict(casos=['a'])]), (0, 1, 0))
+        self.assertEqual(self.rate(dict(a=closed()), [pressed]), dict(persona=1))
+        self.assertEqual(self.rate(dict(a=closed()), [dict(pressed, quien='consola')]), dict(persona=1))
+        self.assertEqual(self.rate(dict(a=closed()), [dict(pressed, ct=103)]), dict(sola=1))
+        self.assertEqual(self.rate(dict(a=closed()), [operation(inicio=int(TODAY - 5000), fin=int(TODAY - 4000))]), dict(sola=1))
+        self.assertEqual(self.rate(dict(a=closed()), lessons=[dict(casos=['a'])]), dict(persona=1))
+
+    def test_what_did_not_work_is_wrong(self):
+        self.assertEqual(self.rate(dict(a=closed('decidida')), memory=dict(a=dict(estado='fallida'))), dict(incorrecta=1))
+        self.assertEqual(self.rate(dict(a=closed('decidida')), actions=dict(a=dict(estado='fallo'))), dict(incorrecta=1))
+
+    def test_what_is_left_halfway_and_what_the_provider_broke(self):
+        half = closed('decidida')
+        half['decision']['quedan'] = 3
+        self.assertEqual(self.rate(dict(a=closed('estancada'), b=half, c=dict(closed('aplazada'), fallos_ia=2), d=closed('aplazada'))), dict(incompleta=2, error=1))
 
     def test_not_being_affected_is_told_apart_and_trivy_withdrawing_it_is_nobodys_merit(self):
-        self.assertEqual(self.rate(dict(a=closed(), b=closed('decidida', action='documentar'), c=closed('sin objeto'))), (1, 1, 1))
+        found = autonomia.measure(dict(a=closed(), b=closed('decidida', action='documentar'), c=closed('sin objeto')), [], [], {}, {}, TODAY)
+        self.assertEqual((found['sola'], found['no_afectan'], found['contrastadas'], found['sin_contrastar']), (1, 1, 1, 0))
+
+    def test_the_share_leaves_out_what_nobody_has_checked_and_what_the_provider_broke(self):
+        cases = dict(a=closed(), b=closed(ayuda=dict(pistas=1)), c=closed('decidida'), d=dict(closed('aplazada'), fallos_ia=1))
+        found = autonomia.measure(cases, [], [], {}, {}, TODAY)
+        self.assertEqual((found['sola'], found['contrastadas']), (1, 2))
 
     def test_last_month_only(self):
-        self.assertEqual(self.rate(dict(a=closed(at=TODAY - 40 * 86400))), (0, 0, 0))
+        self.assertEqual(self.rate(dict(a=closed(at=TODAY - 40 * 86400))), {})
 
 
 class Evidencias(unittest.TestCase):
@@ -127,7 +146,10 @@ class Panel(Manos):
 
     def publish(self, later=60):
         self.house.now += later
-        self.bot.publish_notebook(self.house.now)
+        with mock.patch.object(impacto, 'pressure', lambda *_: {'nodo': dict(disco=3., memoria=0., procesador=1.), 112: dict(disco=9., memoria=0., procesador=1.)}):
+            self.bot.publish_notebook(self.house.now)
+        weight = self.bot.sheets['reparacion']['impacto']
+        self.assertEqual((weight['ahora']['disco'], weight['ahora']['peor'], weight['peor'][1:]), (3., [112, 'disco', 9.], ['disco', 9.]))
 
     def test_it_says_what_since_when_why_what_it_waits_for_and_what_comes_next(self):
         self.decide('esperar')

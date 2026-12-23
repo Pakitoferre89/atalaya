@@ -213,7 +213,7 @@ class Quitar(Limpieza):
         self.house.trap = slow
         self.bot_until(FOUR + 5 * 3600)
         late = next(t for t in self.house.texts() if 'no se ha aplicado hoy' in t)
-        self.assertIn('Quitar lo que sobra · archivos', late)
+        self.assertIn('Quitar lo que sobra · adguard', late)          # archivos no lleva nada tuyo: va antes
         self.assertIn('No ha dado tiempo', late)
 
     def test_a_no_stops_it(self):

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import ajustes
 import historial
+from bot import impacto
 
 WARN, STOP = 85, 92             # % de almacenamiento: se avisa / no se cambia nada
 AUTOMATIC = ('noche', 'programada')      # quién lo lanza sin que nadie pulse
@@ -124,6 +125,8 @@ class Policy:
                 return No('horario', 'Está fuera de su horario.')
             if ajustes.load5() > (self.cfg.get('carga') or {}).get('maxima', 5.0):
                 return No('carga', 'El nodo está cargado.')
+            if impacto.pressed():
+                return No('carga', 'El disco o la memoria del nodo van muy justos.')
         return None
 
     def require(self, ct, kind, who='boton', **facts):
@@ -141,7 +144,9 @@ class Policy:
         tuerce a medias sin que nadie lo resuelva, lo deja bloqueado."""
         self.require(ct, kind, who, now=now, at=at)
         op = self.journal.begin(ct, kind, who, reason, **data)
-        with grant(ct):
+        # Una prueba la vigila sandbox.py, que sí puede pararla. Aquí solo se mide: un cambio no se corta a medias.
+        watching = contextlib.nullcontext() if kind == 'prueba' or not isinstance(ct, int) else impacto.Vigia(ct, kind, own=(ct,))
+        with watching, grant(ct):
             try:
                 yield op
             except Exception as exc:

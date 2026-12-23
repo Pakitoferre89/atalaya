@@ -10,7 +10,7 @@ from pathlib import Path
 
 import historial
 
-from . import afectados, cobertura, fallos, sincronia
+from . import afectados, autonomia, cobertura, fallos, impacto, sincronia
 from .actividad import OWN, title
 from .comun import AGENTS, DEPLOY
 from .cuota import Cuota
@@ -21,6 +21,7 @@ from .mecanico import GAPS
 from .memoria import STATES, Memoria
 
 DAY, MONTH = 86400, 30 * 86400
+PULSE = 900                             # cada cuánto se apunta cómo va el nodo
 OFTEN, REFRESH = 15, 6 * 3600           # como mucho cada tantos segundos; y otra vez aunque nada cambie
 SHOWN, SHOWN_OPS = 60, 40
 REVIEW_AT = (8, 30)
@@ -90,25 +91,6 @@ def evidence(found, names):
     return dict(nivel=found.get('confianza', ''), justifica=short(found.get('justifica'), 240), cita=short(found.get('cita'), 320), fuentes=read[:12], leidas=len(read),
                 aplica=answers(found, names), confirmar=short(found.get('por_confirmar'), 300), verificar=short(found.get('verificar'), 300), volver=short(found.get('volver'), 300),
                 quedan=found.get('quedan', 0), falto=f"{GAPS[gap[0]]}. {short(gap[1], 200)}" if gap and gap[0] in GAPS else '')
-
-
-def unaided(cases, operations, lessons, now):
-    """De las investigaciones terminadas en 30 días, las que acabaron con la solución demostrada sin que nadie tocara nada.
-
-    Un botón cuenta como intervención, y que alguien arreglara Atalaya para conseguirlo, también. Lo que «no nos afecta»
-    va aparte, y lo que retira la base de Trivy no es mérito de nadie."""
-    helped, done, good, apart = {name for row in lessons for name in row.get('casos', ())}, 0, 0, 0
-    for name, case in cases.items():
-        if not case.get('decision') or case['estado'] not in ('resuelta', *SETTLED) or now - case.get('fin', 0) > MONTH:
-            continue
-        if case['estado'] != 'resuelta' and case['decision']['accion'] == 'documentar':
-            apart += 1
-            continue
-        done += 1
-        pressed = any(op.get('quien') == 'boton' and op.get('ct') in case.get('cts', ()) and case['desde'] <= op.get('fin', 0) <= case['fin'] + DAY
-                      and op.get('resultado') == 'hecho' for op in operations)
-        good += case['estado'] == 'resuelta' and not pressed and name not in helped
-    return dict(terminadas=done, solas=good, no_afectan=apart)
 
 
 def investigations(cases, actions, now, acting=False, names=str):
@@ -227,7 +209,7 @@ def lessons():
 
 
 class Cuaderno:
-    sheets, marks, worked = {}, {}, 0
+    sheets, marks, worked, weighed = {}, {}, 0, 0
 
     # --- para el panel ------------------------------------------------------------------
     def books(self):
@@ -242,8 +224,8 @@ class Cuaderno:
         cases, seen = ('investigaciones.json', 'acciones.json'), sorted(f.name for f in (home / 'analisis').glob('*-fichas.json')) \
             if (home / 'analisis').is_dir() else []
         asking = sum('at' not in offer for offer in list(self.state.get('offers', {}).values()))
-        for name, mark in (('investigaciones', stamp(*cases, 'cobertura.json', 'cuota.json')), ('aprendizaje', stamp('memoria.json', cases[0])),
-                           ('reparacion', [day(now), *stamp('historial.jsonl', 'cola.json', 'autocorreccion.json', *(f'analisis/{f}' for f in seen))]),
+        for name, mark in (('investigaciones', stamp(*cases, 'cobertura.json', 'cuota.json', 'memoria.json')), ('aprendizaje', stamp('memoria.json', cases[0])),
+                           ('reparacion', [day(now), *stamp('historial.jsonl', 'cola.json', 'autocorreccion.json', 'impacto.json', *(f'analisis/{f}' for f in seen))]),
                            ('aplicables', [stamp(*(f'analisis/{f}' for f in seen)), sorted(self.exploited())]),
                            ('hoy', None)):
             mark = [mark, int(now // REFRESH)]
@@ -258,7 +240,8 @@ class Cuaderno:
     def write_investigaciones(self, now):
         mode = limits()
         rows = Casos().rows
-        return dict(investigations(rows, Acciones().rows, now, mode['actua'], self.machine), **unaided(rows, self.told_operations(), lessons(), now),
+        return dict(investigations(rows, Acciones().rows, now, mode['actua'], self.machine), 
+                    **autonomia.measure(rows, self.told_operations(), lessons(), Memoria().entries, Acciones().rows, now),
                     activa=bool(mode['activa']), actua=bool(mode['actua']), cobertura=cobertura.Libro().data.get('cifras') or {}, cuota=Cuota().told(now))
 
     def write_aprendizaje(self, now):
@@ -272,7 +255,20 @@ class Cuaderno:
 
     def write_reparacion(self, now):
         found, own = repairs(self.told_operations(), self.books(), sincronia.Cola().pending(), self.machine, now), own_repairs(Correcciones().rows, now)
-        return dict(found, filas=sorted(found['filas'] + own, key=lambda row: -row['hora'])[:SHOWN_OPS])
+        return dict(found, filas=sorted(found['filas'] + own, key=lambda row: -row['hora'])[:SHOWN_OPS], impacto=self.footprint(now))
+
+    def footprint(self, now):
+        """Lo que pesa Atalaya en el nodo: lo medido, lo que ha durado y cómo está la IA."""
+        average = lambda rows: round(sum(rows) / len(rows)) if rows else 0
+        trials = [op for op in self.told_operations() if op.get('tipo') == 'prueba' and now - op['inicio'] < MONTH]
+        cases, seen = Casos(), impacto.told(now)
+        names = lambda cts: ', '.join(self.machine(ct) for ct in cts)
+        return dict(seen, clones=sum('fin' not in op and any(step == 'clon' for step, _ in op['pasos']) for op in trials),
+                    ensayos=len(trials), ensayo=average([op['fin'] - op['inicio'] for op in trials if 'fin' in op]),
+                    investigacion=average([c['fin'] - c['inicio'] for c in cases.rows.values() if 0 < c.get('inicio', 0) < c.get('fin', 0) and now - c['fin'] < MONTH]),
+                    ia=dict(Cuota().told(now), no_antes=max(0, cases.data.get('ia_no_antes', 0)) if cases.data.get('ia_no_antes', 0) > now else 0),
+                    incidentes=[dict(row, equipo=self.machine(row['ct']), vecinos=names(row['vecinos'])) for row in seen['incidentes']],
+                    peor=[self.machine(seen['ahora']['peor'][0]), *seen['ahora']['peor'][1:]] if (seen['ahora'] or {}).get('peor') else [])
 
     def write_hoy(self, now):
         cases, fixed = self.sheets['investigaciones'], self.sheets['reparacion']
@@ -281,11 +277,14 @@ class Cuaderno:
             activas=cases['en_curso'], abiertas=cases['abiertas'], completadas=cases['completadas'], resueltos=cases['resueltas'],
             eliminadas=fixed['eliminadas'], verificar=fixed['verificar'], bloqueados=cases['bloqueados'],
             aprobacion=sum('at' not in offer for offer in list(self.state.get('offers', {}).values())), reversiones=fixed['revertidas'],
-            solas=cases['solas'], terminadas=cases['terminadas'], no_afectan=cases['no_afectan'], aplicables=self.sheets['aplicables']['totales'],
+            sola=cases['sola'], contrastadas=cases['contrastadas'], no_afectan=cases['no_afectan'], aplicables=self.sheets['aplicables']['totales'],
             dias=fixed['dias'][-14:], guardian=(fallos.load(historial.folder() / 'guardian.json') or {}).get('estado', ''),
             revision=review.get('hora', 0), repaso=review, investiga=limits()['activa'], actua=limits()['actua'])
 
     def publish_notebook(self, now):
+        if now - self.weighed >= PULSE:
+            self.weighed = now
+            impacto.measured(now)
         for name, part in self.notebook(now).items():
             lines = afectados.pieces(part) if name == 'aplicables' else [line(part)]
             self.push([dict(one, tipo=name, hora=int(now)) for one in lines], int(now * 10 ** 9), job='infra_atalaya', tipo=name)
@@ -316,7 +315,7 @@ class Cuaderno:
         if (here.tm_hour, here.tm_min) < REVIEW_AT or before.get('hora') and day(before['hora']) == day(now):
             return False
         since = max(before.get('hora', 0), now - 2 * DAY)
-        ops = [op for op in self.policy.journal.operations() if op.get('fin', 0) > since and op.get('tipo')
+        ops = [op for op in self.told_operations() if op.get('fin', 0) > since and op.get('tipo')
                and op.get('resultado') not in ('impedida', 'sin cambios')]
         bad = [op for op in ops if op.get('resultado') not in ('hecho', 'probado')]
         solved = [r for book in self.books().values() for r in fallos.once(r for r in book.values() if r['estado'] in fallos.SOLVED and r['verificado'] > since)]
