@@ -15,18 +15,18 @@ function gruposAplicables(v) {
 function cuentaAplicables(grupos) {
   const suma = vale => grupos.reduce((n, g) => n + (vale(g) ? g.cves.length : 0), 0);
   return {total: suma(() => true), si: suma(g => g.estado === 0), no: suma(g => g.estado === 1), pendientes: suma(g => g.estado === 2), si_arreglo: suma(g => g.estado === 0 && g.arreglo),
-    si_sin: suma(g => g.estado === 0 && !g.arreglo), si_kev: suma(g => g.estado === 0 && g.kev), kev_pendientes: suma(g => g.estado === 2 && g.kev), contradicen: suma(g => g.choca)};
+    si_sin: suma(g => g.estado === 0 && !g.arreglo), si_kev: suma(g => g.estado === 0 && g.kev), kev_pendientes: suma(g => g.estado === 2 && g.kev), contradicen: suma(g => g.choca), documentados: suma(g => g.estado === 2 && g.prueba && g.prueba[1] === 'documentado')};
 }
 // Las tres primeras suman la de «detectados». Las otras son partes de ellas.
 const cifrasAplicables = c => [
   {label: 'Detectados', v: mil(c.total), tono: '', nota: 'todos, sin quitar ninguno', icon: 'shield'},
-  {label: 'Nos afectan', v: mil(c.si), tono: c.si ? 'bad' : '', nota: 'confirmado con pruebas', icon: 'alert'},
+  {label: 'Nos afectan', v: mil(c.si), tono: c.si ? 'bad' : '', nota: 'verificado en el equipo', icon: 'alert'},
   {label: 'No nos afectan', v: mil(c.no), tono: c.no ? 'good' : '', nota: 'verificado en el equipo', icon: 'check'},
   {label: 'Por determinar', v: mil(c.pendientes), tono: c.pendientes ? 'warn' : '', nota: 'no se da nada por hecho', icon: 'pulse'}];
 const detalleAplicables = c => [
   {label: 'Nos afectan y tienen corrección', v: mil(c.si_arreglo)}, {label: 'Nos afectan y no la tienen', v: mil(c.si_sin), tono: c.si_sin ? 'warn' : ''},
   {label: 'Nos afectan y se explotan (CISA)', v: mil(c.si_kev), tono: c.si_kev ? 'bad' : ''}, {label: 'Se explotan y están por determinar', v: mil(c.kev_pendientes), tono: c.kev_pendientes ? 'bad' : ''},
-  {label: 'Con pruebas que se contradicen', v: mil(c.contradicen), tono: c.contradicen ? 'viejo' : ''}];
+  {label: 'Con documentación, falta comprobar en el equipo', v: mil(c.documentados)}, {label: 'Con pruebas que se contradicen', v: mil(c.contradicen), tono: c.contradicen ? 'viejo' : ''}];
 
 const enlacesCve = cves => cves.map(c => `<a href="https://osv.dev/vulnerability/${encodeURIComponent(c)}" target="_blank" rel="noopener">${h.esc(c)}</a>`).join(' ');
 function filaAplicable(g) {

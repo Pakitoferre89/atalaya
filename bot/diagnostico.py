@@ -182,9 +182,8 @@ class Diagnostico:
                     continue
                 spent['n'] += 1
                 project, ct = found
-                answer = self.node.run(agents, 'python3', '/opt/agente/propuesta.py', 'diagnosticar',
-                                       input=self.evidence(item['web'], project, {'ct': ct}),
-                                       timeout=180).strip()
+                answer = self.ask_agent('diagnosticar', input=self.evidence(item['web'], project, {'ct': ct}),
+                                        timeout=180).strip()
             except errors as exc:
                 print(f'Diagnóstico de {item.get("web")}: {str(exc)[-200:]}', file=sys.stderr,
                       flush=True)
@@ -283,11 +282,7 @@ class Diagnostico:
 
     def ask_fix(self, project, text, *how):
         """El agente prepara el cambio y abre un PR: no se integra ni se despliega nada."""
-        agents = next((ct for ct, name in self.node.eligible() if name == AGENTS), None)
-        if agents is None:
-            raise RuntimeError('No encuentro el equipo de agentes.')
-        out = self.node.run(agents, 'python3', '/opt/agente/propuesta.py', 'arreglar',
-                            DEPLOY[project]['repo'], *how, input=text, timeout=900)
+        out = self.ask_agent('arreglar', DEPLOY[project]['repo'], *how, input=text, timeout=900)
         try:
             return json.loads(out.strip().splitlines()[-1])
         except (ValueError, IndexError) as exc:

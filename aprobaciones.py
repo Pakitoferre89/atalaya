@@ -37,6 +37,8 @@ from bot.dependencias import Dependencias
 from bot.despliegues import Despliegues
 from bot.diagnostico import Diagnostico
 from bot.cuaderno import Cuaderno
+from bot.cobertura import Cobertura
+from bot.cuota import Cuotas
 from bot.ejecutor import Ejecutor
 from bot.guardia import Guardia
 from bot.investigador import Investigador
@@ -53,13 +55,14 @@ from bot.rutas import Rutas
 from bot.sincronia import Sincronia
 from bot.telegram import Telegram, bot, illustrated, render_in_monitoring
 from bot.textos import reason
+from bot.vigencia import Vigencia
 
 CONFIG = Path('/root/.aprobaciones.json')
 STATE = Path('/var/lib/aprobaciones/estado.json')
 UNIT = Path('/etc/systemd/system/aprobaciones.service')
 
 
-class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Retroportes, Programacion, Propuestas, Rutas, Diagnostico, Mandos, Copias, Sincronia, Actividad, Investigador, Comprobacion, Dependencias, Reversion, Ejecutor, Cuaderno, Guardia, Autocorreccion):
+class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Retroportes, Programacion, Propuestas, Rutas, Diagnostico, Mandos, Copias, Sincronia, Actividad, Investigador, Comprobacion, Dependencias, Reversion, Ejecutor, Vigencia, Cuotas, Cobertura, Cuaderno, Guardia, Autocorreccion):
     """El bot: sus piezas están en bot/ y aquí queda lo que las une."""
     order = dict(who='boton')         # quién ha pedido lo que se está haciendo
     giving = None                     # la tarjeta que se está aplicando

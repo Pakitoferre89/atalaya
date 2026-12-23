@@ -471,7 +471,7 @@ class Fuentes:
         try:
             page = self.fetch(url, accept=entry[2] if entry else '')
             parse = entry and (wolfi(about) if entry is CATALOG['wolfi'] else entry[3])
-            return self.docs[self.keep(page, entry[0] if entry else '', *(parse(page['texto']) if entry else ()), about=about)]
+            return self.docs[self.keep(page, entry[0] if entry else '', *(parse(page['texto']) if entry else ()), about=about if entry else '')]
         except (Fallo, ValueError, KeyError, TypeError, AttributeError, IndexError):
             return None
 

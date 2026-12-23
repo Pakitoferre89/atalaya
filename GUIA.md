@@ -332,9 +332,19 @@ intentar al minuto, a los 5, a los 15 y después cada hora, también tras reinic
 ### Investigar por qué algo no se arregla
 
 Con `investigacion` activa, Atalaya junta lo que sigue mal y se lo pregunta a tu IA: pruebas que no pasan,
-cambios deshechos, errores que se repiten y fallos graves que siguen ahí, también los que esperan a que
+cambios deshechos, errores que se repiten y fallos de seguridad que siguen ahí, también los que esperan a que
 Debian publique una corrección. Empieza por lo que se está explotando, aunque Debian lo llame «bajo»; sigue
 por lo que puede tener arreglo y, a igualdad, por lo que afecta a más equipos.
+
+- **Se miran todas las gravedades.** Lo medio, bajo y sin gravedad conocida se junta por paquete de origen y
+  distribución. Una de cada cuatro investigaciones es para lo menos grave que más lleva esperando, aunque sigan
+  llegando críticos.
+- **Primero, sin gastar IA.** Se lee poco a poco la ficha de cada CVE en la página de quien mantiene el paquete. Solo se
+  cierra algo así si la cita está en su página y la condición se ha comprobado en ese equipo. Hoy lo cumple
+  `linux-libc-dev`: son ficheros de cabecera del núcleo, no el núcleo que se ejecuta, que es el del nodo.
+- **Cuánto falta se ve** en Investigaciones y en `/estado`: determinados por reglas y por la IA, investigados sin poder
+  determinarlo y por qué, sin investigar por gravedad y desde cuándo, paquetes y cola de cada día. La fecha de la
+  primera pasada solo sale con siete días de datos y si la cola baja.
 
 - **Mientras investiga, solo mira.** La IA elige entre una lista cerrada de consultas de lectura y las
   respuestas salen sin claves, IP ni correos.
@@ -342,6 +352,10 @@ por lo que puede tener arreglo y, a igualdad, por lo que afecta a más equipos.
   lo lleva por los caminos de siempre: vuelve a probar en un clon, reconstruye la imagen, pide el cambio en un
   PR u ofrece quitar un paquete que sobra. Pasa por las mismas pruebas, horas y botones que lo demás; la IA no
   puede saltarse ninguno. Un mismo remedio se intenta dos veces como mucho.
+- **Antes de hacer algo, vuelve a mirarlo.** Versiones instaladas, configuración, estado del fallo, página oficial,
+  propuestas abiertas, bloqueos y sitio en disco. Si algo ha cambiado, la decisión queda obsoleta y se investiga otra
+  vez. Si algo no se deja leer, no se ejecuta y se mira más tarde.
+- **Encender `actua` no suelta lo acumulado.** Lo decidido antes pasa entero por esa comprobación y va de uno en uno.
 - **Lee las fuentes oficiales.** Qué dice de cada CVE quien mantiene el paquete (Debian, Ubuntu, Alpine, Red
   Hat…), NVD, CISA, OSV, avisos de GitHub, notas de versión y documentación. Es una lista cerrada, se lee desde un
   proceso que no llega a tu red y fuera solo salen nombres públicos: CVE, paquete, versión y repositorio.
@@ -355,8 +369,11 @@ por lo que puede tener arreglo y, a igualdad, por lo que afecta a más equipos.
   no encuentre el fallo, o que la misma prueba salga bien después.
 - **Aprende.** Lo averiguado se guarda como hipótesis y pasa a verificado cuando se demuestra. Si cambia la
   versión o el equipo, deja de valer y se vuelve a mirar.
-- Si la IA no contesta, el caso espera 15 minutos, 1 hora y 6 horas, o lo que diga ella si ha llegado a su límite de
-  uso. Lo demás sigue igual.
+- Si la IA no contesta, el caso espera 15 minutos, 1 hora y 6 horas. Si ha llegado a su límite de uso, espera hasta la
+  hora que ella diga y **sigue la conversación donde estaba**, salvo que mientras tanto se haya resuelto o haya cambiado.
+- **Lo urgente va antes.** Averías y cambios programados; después lo explotado, crítico y alto; después lo menos grave,
+  y al final los exámenes. Se guarda una parte de la cuota (`reserva`, 25 %) para lo primero, y de madrugada la IA se
+  deja libre para los cambios de las 07:00.
 
 **Cada día a las 08:30** repasa la noche: qué cambió, qué falló, qué sigue pendiente y qué tarea no se ha
 ejecutado, y puede investigar tres casos más de su límite diario. El informe de las 09:00 en Telegram lo resume.
@@ -383,11 +400,12 @@ pestaña **Nos afecta** reparte los mismos fallos en tres, que siempre suman el 
 
 | Grupo | Qué hace falta |
 |---|---|
-| Nos afectan | lo dice quien mantiene el paquete |
+| Nos afectan | lo dice quien mantiene el paquete **y** se ha comprobado en ese equipo |
 | No nos afectan | lo dice quien mantiene el paquete **y** se ha comprobado en ese equipo |
-| Por determinar | todo lo demás, también si las fuentes se contradicen |
+| Por determinar | todo lo demás: lo que solo está documentado, lo que se contradice y lo que nadie ha mirado |
 
 - Se filtra por equipo, contenedor, imagen, proyecto, paquete y CVE. En el móvil, con el buscador.
+- «Con documentación, falta comprobar en el equipo» son los que ya tienen fuente oficial y solo esperan esa comprobación.
 - Las demás pestañas siguen contando todo. «No nos afecta» no quita el fallo ni baja su gravedad.
 - La etiqueta se retira sola si cambia la versión, lo que dice la fuente, la configuración o el catálogo de CISA.
 - Al principio casi todo está por determinar. Va bajando según se investiga.
@@ -504,6 +522,14 @@ instala**. Ten a mano:
 
 Solo se piden la dirección y la clave: el modelo se configura en el servidor. El contenedor
 de agentes debe poder llegar a esa dirección.
+
+**Que diga cuánta cuota queda (opcional).** Sin esto, Atalaya lo estima con los límites a los que ya ha llegado. En OmniRoute:
+
+1. Activa `QUOTA_SELF_PANEL` en su configuración y reinícialo.
+2. Añade el proveedor a sus cuotas compartidas.
+3. Da a la clave de Atalaya los permisos `self:usage` y `self:account-quota`. Solo dejan leer su propio uso.
+
+Atalaya lo nota solo en unas horas y el panel pasa de «estimación» a «dato».
 
 ### Instalar los agentes
 
@@ -1013,7 +1039,7 @@ algo a medias.
 | `ips_propias` | vacío | tus IP públicas: sus accesos fallidos no avisan |
 | `ia_diagnostico` | `true` | la IA investiga los errores 5xx |
 | `ia_arreglo_automatico` | `true` | y abre el PR sin preguntar si la causa está en el código |
-| `investigacion` | apagada | `activa`: la IA busca [por qué algo no se arregla](#investigar-por-qué-algo-no-se-arregla). Límites: `al_dia` (10 problemas), `a_ciegas` (40; los ya concluidos se repiten una vez si cambia la manera de investigar), `turnos` (30 preguntas, y hasta `maximo` 120 si sigue averiguando cosas), `repaso` (3 de más tras la revisión de las 08:30). `actua`: además, [lleva a cabo lo que decide](#investigar-por-qué-algo-no-se-arregla). `corrige`: además, [se corrige a sí misma](#cuando-atalaya-se-corrige-a-sí-misma) |
+| `investigacion` | apagada | `activa`: la IA busca [por qué algo no se arregla](#investigar-por-qué-algo-no-se-arregla). Límites: `al_dia` (60 problemas, un tope de seguridad), `reserva` (25: parte de la cuota de la IA, en %, que se guarda para averías y cambios programados), `a_ciegas` (40; los ya concluidos se repiten una vez si cambia la manera de investigar), `turnos` (30 preguntas, y hasta `maximo` 120 si sigue averiguando cosas), `repaso` (3 de más tras la revisión de las 08:30). `actua`: además, [lleva a cabo lo que decide](#investigar-por-qué-algo-no-se-arregla). `corrige`: además, [se corrige a sí misma](#cuando-atalaya-se-corrige-a-sí-misma) |
 | `acortar` | vacío | trozos que sobran en los nombres de los paneles |
 
 ## 12. Si algo falla

@@ -14,7 +14,7 @@ import time
 
 import historial
 import politicas
-from . import afectados, fallos
+from . import afectados, cobertura, fallos
 from .comun import APPS, PLANNED, VALID
 from .textos import short
 
@@ -222,7 +222,7 @@ class Mandos:
         doing = [f"⚙️ Ahora: {KINDS.get(op.get('tipo'), op.get('tipo'))} · {self.place(op.get('ct'), names)}, "
                  f"desde hace {max(1, round((now - op['inicio']) / 60))} min" for op in self.under_way(now)]
         lines += doing or ['⚙️ Ahora mismo no hace nada']
-        lines += filter(None, [afectados.told(afectados.tally([row for ct in names for row in afectados.census(fallos.records(ct))]))])
+        lines += filter(None, [afectados.told(afectados.tally([row for ct in names for row in afectados.census(fallos.records(ct))])), cobertura.told(cobertura.Libro().data.get('cifras'))])
         lines += ['', '<b>Últimos cambios</b>'] + (self.latest_changes(names) or ['Ninguno todavía'])
         tone = '🟠' if hold or locks or not names else '🟢'
         return f'{tone} <b>Estado de Atalaya</b>\n' + '\n'.join(lines)

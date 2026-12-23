@@ -13,7 +13,7 @@ import urllib.parse
 import politicas
 from historial import redact
 from . import comprobacion
-from .comun import AGENTS, DATABASES, DEPLOY, WAIT, automatic
+from .comun import DATABASES, DEPLOY, WAIT, automatic
 from .dependencias import names
 from .sincronia import levels
 from .telegram import REPLACED
@@ -253,11 +253,7 @@ class Propuestas:
                      {'body': 'No ha superado la prueba en un clon. El detalle está en Telegram.'})
 
     def corrected(self, spec, pull, log):
-        agents = next((ct for ct, machine in self.node.eligible() if machine == AGENTS), None)
-        if agents is None:
-            raise RuntimeError('No encuentro el equipo de agentes.')
-        out = self.node.run(agents, 'python3', '/opt/agente/propuesta.py', 'corregir', spec['repo'],
-                            str(pull['number']), input=redact(log), timeout=1800)
+        out = self.ask_agent('corregir', spec['repo'], str(pull['number']), input=redact(log), timeout=1800)
         return json.loads(out.strip().splitlines()[-1])
 
     # --- a su hora ------------------------------------------------------------------

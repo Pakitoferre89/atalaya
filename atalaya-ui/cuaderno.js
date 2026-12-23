@@ -108,6 +108,27 @@ const CUENTAS = {
     {label: 'Soluciones verificadas', v: v.verificadas, tono: v.verificadas ? 'good' : ''}, {label: 'Soluciones reutilizadas', v: v.reutilizadas}, {label: 'Problemas que se repiten', v: v.recurrentes, tono: v.recurrentes ? 'warn' : ''},
     {label: 'Sin solución todavía', v: v.sin_solucion, tono: v.sin_solucion ? 'viejo' : ''}, {label: 'Ya no valen', v: v.invalidadas}, {label: 'Por volver a mirar', v: v.revisar}]
 };
+// Cuánto se ha mirado de todo lo que hay, en hallazgos y en CVE únicas. Los datos son de bot/cobertura.py.
+const NOMBRE_GRAVEDAD = {critica: 'Críticos', alta: 'Altos', media: 'Medios', baja: 'Bajos', desconocida: 'Sin gravedad conocida'};
+const enMiles = n => String(Math.round(n || 0)).replace(/\B(?=(\d{3})+$)/g, '.');
+const parCobertura = ([hallazgos, unicas]) => `${enMiles(unicas)} CVE únicas`;
+const cifrasCobertura = c => [
+  {label: 'Hallazgos', texto: enMiles(c.total[0]), nota: parCobertura(c.total)},
+  {label: 'Determinados por reglas', texto: enMiles(c.reglas[0]), nota: parCobertura(c.reglas), tono: c.reglas[0] ? 'good' : ''},
+  {label: 'Determinados por la IA', texto: enMiles(c.ia[0]), nota: parCobertura(c.ia), tono: c.ia[0] ? 'good' : ''},
+  {label: 'Investigados sin determinar', texto: enMiles(c.sin_determinar[0]), nota: parCobertura(c.sin_determinar), tono: c.sin_determinar[0] ? 'warn' : ''},
+  {label: 'Sin investigar', texto: enMiles(c.sin_investigar[0]), nota: parCobertura(c.sin_investigar)},
+  {label: 'Paquetes investigados', texto: `${enMiles(c.grupos[1])} de ${enMiles(c.grupos[0])}`, nota: `${enMiles(c.grupos[2])} pendientes`},
+  {label: 'Investigados al día', texto: h.num(c.velocidad, 1), nota: 'media de 7 días'},
+  {label: 'Fin de la primera pasada', texto: c.fin ? fecha(c.fin).slice(0, 5) : 'Sin fecha', nota: c.fin ? 'estimación' : ''}];
+const detalleCobertura = c => {
+  const [dia, quedan, entran, salen] = c.dias[c.dias.length - 1] || ['', 0, 0, 0];
+  return [
+    ...apartado('Sin investigar, por gravedad', lineas_(c.gravedades.map(([g, n, viejo]) => [`<b>${NOMBRE_GRAVEDAD[g] || h.esc(g)}: ${enMiles(n)}</b> <em>el más antiguo, del ${fecha(viejo)}</em>`]))),
+    ...apartado('Qué falta en los investigados sin determinar', lineas_(c.falta.map(([que, n]) => [`<b>${enMiles(n)}</b> <em>${h.esc(que)}</em>`]))),
+    ...apartado('Cola de hoy', `Entran ${enMiles(entran)}, salen ${enMiles(salen)} y quedan ${enMiles(quedan)}.${c.dias.length > 1 ? ` Días anteriores: ${c.dias.slice(-7, -1).map(d => `${d[0].slice(8)}/${d[0].slice(5, 7)}, ${enMiles(d[1])}`).join(' · ')}.` : ''}`),
+    ...(c.sin_fecha ? apartado('Por qué no hay fecha', h.esc(c.sin_fecha)) : [])];
+};
 const GRUPOS = {investigaciones: ['En curso', 'Bloqueadas', 'Abiertas', 'Cerradas'], reparacion: ['Correctas', 'Sin verificar', 'Fallidas o deshechas'], aprendizaje: ['Verificadas', 'Hipótesis', 'Descartadas']};
 const NADA = {investigaciones: 'No hay nada que investigar', reparacion: 'Sin cambios en los últimos 30 días', aprendizaje: 'Todavía no ha aprendido nada'};
 const DIBUJOS = {tira: 'Atalaya no ha enviado esta parte todavía', apagada: 'La investigación con IA está apagada en los ajustes'};

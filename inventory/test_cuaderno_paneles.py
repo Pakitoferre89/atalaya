@@ -15,6 +15,9 @@ from test_grafana_estilo import Tabs
 from bot import afectados
 
 NOW = int(time.time())
+COBERTURA = dict(hora=NOW, total=[8848, 2464], reglas=[2514, 1200], ia=[9, 9], sin_determinar=[29, 20], sin_investigar=[6296, 1300], falta=[['Está documentado, pero falta <i>', 29]],
+                 gravedades=[['alta', 1200, NOW - 90000], ['desconocida', 7, NOW]], grupos=[339, 13, 326], velocidad=41.5, fin=0, sin_fecha='Hacen falta 7 días de datos.',
+                 dias=[['2026-12-22', 6400, 0, 0, 0], ['2026-12-23', 6296, 12, 116, 90]])
 CASO = dict(que='zlib sin corrección <b>', equipo='archivos', clase='cve', estado='Sin solución segura', espera='Que se publique zlib 2', siguiente='Volver a mirar',
             desde=NOW - 90000, inicio=NOW - 900, fin=NOW - 600, urgencia=9, veces=2, por='14 fallos', causa='No hay versión nueva', nivel='documentado', justifica='Lo dice Debian.', cita='<b>musl</b> only',
             fuentes=[['Debian', 'https://security-tracker.debian.org/tracker/CVE-2026-0001', NOW - 700, True, 'only affects musl <script>'], ['Un foro', 'javascript:alert(2)', NOW - 700, False, '']],
@@ -94,6 +97,14 @@ class Paneles(unittest.TestCase):
             self.assertIn('71 problemas en estudio', out)
             self.assertNotIn('Nada pendiente', out)
             self.assertIn('Nada pendiente', self.dibuja('hoy', movil=movil, repaso=repaso, revision=NOW, abiertas=0))
+
+    def test_what_has_been_looked_at_is_the_same_on_both_and_absent_without_data(self):
+        for movil in (False, True):
+            out = self.dibuja('investigaciones', movil=movil, cobertura=COBERTURA)
+            for text in ('8.848', '2.464 CVE únicas', '6.296', '13 de 339', 'Sin fecha', 'Hacen falta 7 días', 'Entran 12, salen 116 y quedan 6.296', 'Altos: 1.200'):
+                self.assertIn(text, out)
+            self.assertNotIn('falta <i>', out)
+            self.assertNotIn('Cuánto se ha investigado', self.dibuja('investigaciones', movil=movil, cobertura={}))
 
     def test_a_list_that_is_cut_says_so(self):
         for movil in (False, True):

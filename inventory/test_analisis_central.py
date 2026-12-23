@@ -1116,6 +1116,13 @@ class Databases(unittest.TestCase):
             self.assertEqual(central.running(monitor=True),
                              [(central.MONITOR, 'vigia'), (108, 'club')])
 
+    def test_a_clone_of_a_trial_is_not_a_machine(self):
+        """El 113 de una prueba salió en el inventario y en los avisos como si fuera un equipo más."""
+        listing = 'VMID Status Lock Name\n108 running club\n113 running sandbox-108\n114 running sandbox-mio\n'
+        configs = {'113': 'hostname: sandbox-108\ndescription: atalaya-sandbox abc%0A\n', '114': 'hostname: sandbox-mio\n'}
+        with mock.patch.object(central.subprocess, 'check_output', lambda argv, **_: listing if argv[1] == 'list' else configs[argv[2]]):
+            self.assertEqual(central.running(), [(108, 'club'), (114, 'sandbox-mio')])
+
     def mirrored(self, mounted=True, runs=1):
         node = self.node(self.FOUND)
 

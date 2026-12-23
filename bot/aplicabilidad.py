@@ -31,6 +31,7 @@ HELP = {
     'escucha': 'si un programa acepta conexiones: red | local | no. Ejemplo: escucha:sshd=red',
     'opcion': 'el valor real de una opción de sshd, ssh, samba o sysctl. Ejemplo: opcion:sshd/permittunnel=yes',
     'modulo': 'si el núcleo del nodo tiene cargado un módulo: si | no. Ejemplo: modulo:nf_tables=si',
+    'codigo': 'si un paquete de Debian o Ubuntu trae algo que se pueda ejecutar, aparte de documentación y ficheros de cabecera: si | no. Ejemplo: codigo:linux-libc-dev=si',
     'fichero': 'si un fichero del sistema existe: si | no. Ejemplo: fichero:/usr/lib/x.so=si'}
 # Esto es lo que ya mira Trivy: por sí solo no demuestra que nos afecte.
 SAME_AS_TRIVY = ('version', 'instalado', 'distribucion', 'fichero')
@@ -176,6 +177,14 @@ class Comprobador:
     def c_modulo(self, site, name):
         return 'si' if re.search(rf'^{re.escape(name)}\s', self.bot.node.host('lsmod'), re.M) else 'no'
 
+    def c_codigo(self, site, package):
+        """«no» solo si todos sus ficheros son cabeceras o documentación y ninguno es un programa disfrazado."""
+        out = self.inside(site, 'f=$(cat "$R"/var/lib/dpkg/info/"$2".list "$R"/var/lib/dpkg/info/"$2":*.list 2>/dev/null); [ -n "$f" ] || exit 3; '
+                                'echo "$f" | while read -r x; do if [ -L "$R$x" ]; then echo "$x"; elif [ -d "$R$x" ]; then :; elif [ ! -f "$R$x" ]; then echo "$x"; else '
+                                'case "$x" in /usr/share/doc/*) ;; *.h) [ -x "$R$x" ] && echo "$x"; case "$(head -c 4 "$R$x" | tr -d "\0")" in ?ELF*|"#!"*|"!<ar"*) echo "$x";; esac;; *) echo "$x";; esac; fi; done '
+                                '| grep -q . && echo si || echo no', package)
+        return out if out in ('si', 'no') else None
+
     def c_fichero(self, site, path):
         return self.inside(site, '[ -e "$R$2" ] && echo si || echo no', path) or None
 
@@ -237,6 +246,14 @@ def judge(claim, site, sources, checks):
     return level('verificado', f"{row['quien']} lo dice y en el equipo se cumple todo lo que hace falta.")
 
 
+def proven(label):
+    """«afecta» o «no afecta» solo si está verificado en el equipo; si no, vacío.
+
+    Es la única regla: la usan el panel, Telegram, los backports y quien ejecuta. Que lo documente quien mantiene
+    el paquete no basta: sigue pendiente de comprobar aquí."""
+    return label['dictamen'] if label and label['nivel'] == 'verificado' and label['dictamen'] in SAID[:2] else ''
+
+
 def digest(doc):
     """Lo que dice la fuente, sin lo que cambia cada vez que se abre."""
     return hashlib.sha256((doc.get('resumen') or doc.get('texto', '')).encode()).hexdigest()[:24]
@@ -291,21 +308,30 @@ def put(rows, attacked, now):
 
 def stale(record, site, sources, checks, attacked, now):
     """Por qué esa etiqueta ya no vale, o vacío. Lo que hoy no se puede leer no la quita, pero caduca igual."""
-    label = record['aplica']
+    how, why = standing(record, site, sources, checks, attacked, now)
+    return why if how == 'obsoleta' else ''
+
+
+def standing(record, site, sources, checks, attacked, now):
+    """(cómo está, por qué): vacío si vale, «obsoleta» si algo ha cambiado, «ilegible» si algo no se deja leer."""
+    label, blind = record['aplica'], ''
     if now - label['hora'] > LASTS:
-        return f'Han pasado {LASTS // 86400} días'
+        return 'obsoleta', f'Han pasado {LASTS // 86400} días'
     if (record['cve'] in attacked) != label['kev']:
-        return 'Ha cambiado en CISA KEV'
+        return 'obsoleta', 'Ha cambiado en CISA KEV'
     for one in label['condiciones']:
         name, about, value = conditions(one['que'])[0]
         good = meets(name, value, checks.observe(site, name, about), checks.compare(site))
         if good is not None and one['cumple'] is not None and good != one['cumple']:
-            return f"Ha cambiado en el equipo: {one['que']}"
+            return 'obsoleta', f"Ha cambiado en el equipo: {one['que']}"
+        if good is None and one['cumple'] is not None:
+            blind = f"no se puede comprobar {one['que']}"
     if label['fuente']:
         doc = sources.again(label['fuente'], record['cve'])
         if doc and digest(doc) != label['huella']:
-            return f"Ha cambiado lo que dice {label['quien']}"
-    return ''
+            return 'obsoleta', f"Ha cambiado lo que dice {label['quien']}"
+        blind = blind or ('' if doc else f"no se puede leer lo que dice {label['quien']}")
+    return ('ilegible', blind) if blind else ('', '')
 
 
 def recheck(cts, sources, checks, attacked, now):

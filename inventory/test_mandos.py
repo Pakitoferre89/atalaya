@@ -184,8 +184,10 @@ class Preguntar(Mandos):
         from bot import mandos
         with mock.patch.object(mandos.fallos, 'records', lambda ct: rows if ct == 112 else []), \
                 mock.patch.object(mandos.afectados, 'census', lambda book, attacked=(): book), \
-                mock.patch.object(mandos.afectados, 'tally', lambda found: dict(total=len(found), si=1, no=0, pendientes=2, contradicen=0)):
-            self.assertIn('1 nos afecta, 0 no, y 2 por determinar', self.order('/estado'))
+                mock.patch.object(mandos.afectados, 'tally', lambda found: dict(total=len(found), si=1, no=0, pendientes=2, contradicen=0, documentados=2)):
+            text = self.order('/estado')
+            self.assertIn('1 nos afecta, 0 no, y 2 por determinar', text)
+            self.assertIn('2 con documentación, falta comprobar en el equipo', text)
 
     def test_state_when_the_node_does_not_answer(self):
         self.house.trap = lambda argv: 'falla' if argv[0] in ('pct', 'pvesm', 'lvs') else None

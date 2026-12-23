@@ -203,15 +203,24 @@ class Outside(consultas.Consultas):
 
 # Corre en el nodo: una pregunta por línea, varias a la vez, y cada respuesta con su número.
 RELAY = """
-import base64, json, subprocess, sys, threading, zlib
+import base64, json, subprocess, sys, threading, time, zlib
+sys.path.insert(0, '/root')
+from bot.cuota import BACK, EXAM, Cuota
 door = threading.Lock()
 def ask(line):
     row = json.loads(zlib.decompress(base64.b64decode(line)))
+    why = Cuota().may(EXAM, time.time())           # un examen nunca pasa por delante de lo que hace falta
+    if why:
+        with door:
+            print(json.dumps(dict(numero=row['numero'], error=why)), flush=True)
+        return
     done = subprocess.run(['pct', 'exec', sys.argv[1], '--', 'python3', '/opt/agente/propuesta.py', 'pensar'],
                           input=json.dumps(row['pregunta']), capture_output=True, text=True)
     out = dict(numero=row['numero'], error=done.stderr.strip()[-300:] or 'sin respuesta') if done.returncode else dict(
         numero=row['numero'], respuesta=done.stdout.strip().splitlines()[-1])
     with door:
+        found = BACK.search(out.get('error', ''))
+        Cuota().hit(time.time(), int(found[1])) if found else Cuota().turn(time.time())
         print(json.dumps(out), flush=True)
 for line in sys.stdin:
     threading.Thread(target=ask, args=(line,)).start()

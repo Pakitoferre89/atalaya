@@ -23,14 +23,14 @@ class Manos(Vigia):
         self.enterContext(mock.patch.dict(investigador.CFG, investigacion=self.settings))
         self.asked_agent = []
 
-    def decide(self, action, target='zlib', name='cve|x', kind='cve', cts=(112,), sure='verificado', state='decidida', **more):
+    def decide(self, action, target='zlib', name='cve|x', kind='cve', cts=(112,), sure='verificado', state='decidida', hechos_=(), via='', **more):
         cases = Casos()
         keys = [[112, f'{WEB}|zlib|CVE-1']]
         cases.rows[name] = dict(
             firma=name, clase=kind, cts=list(cts), equipo='112 (archivos)', que='1 fallo grave de zlib', datos='CVE-1', prueba='x', claves=keys,
-            urgencia=10, desde=1, visto=int(self.house.now), veces=1, estado=state, fin=int(self.house.now), hechos={}, vias=[],
+            urgencia=10, desde=1, visto=int(self.house.now), veces=1, estado=state, fin=int(self.house.now), hechos=dict(hechos_), vias=[],
             decision=dict(accion=action, objetivo=target, causa='La versión es vieja.', confianza=sure, explicacion='Hay que cambiarla.',
-                          condicion='Que salga la versión 3.', opinion='convencida', metodo=METHOD, pruebas=['fallos 112'], vias=[], via='', consultas=3), **more)
+                          condicion='Que salga la versión 3.', opinion='convencida', metodo=METHOD, pruebas=['fallos 112'], vias=[], via=via, consultas=3), **more)
         cases.save()
 
     def act(self, times=1):
@@ -104,6 +104,7 @@ class Obedecer(Manos):
 
     def test_the_same_remedy_is_not_tried_for_ever(self):
         for n in range(3):
+            self.state['seen'] = {'sobra-112': ['x', 1]}
             self.decide('repetir')
             self.act()
             self.house.now += 86400
@@ -126,7 +127,8 @@ class Sinceridad(Manos):
         self.assertEqual(self.did()['estado'], 'persona')
         self.assertIn('no cambiaría nada', self.did()['que'])
         self.flaw('actualizar', 'openssh', dict(sistema=True, corregida=True), via='paquete')
-        self.assertEqual(self.did()['estado'], 'hecho')
+        self.assertEqual(self.did()['estado'], 'espera')            # lo pone el trabajo de las 04:00: aquí no se ha hecho nada
+        self.assertIn('esta noche', self.did()['que'])
 
     def test_what_a_card_already_removes_is_not_offered_twice(self):
         self.state.setdefault('offers', {})['a'] = dict(kind='sobra', target='112', pin='zlib #abc', at=self.house.now + 9, made=self.house.now, text='x')
@@ -255,6 +257,7 @@ class Contar(Manos):
         self.assertEqual((len(self.house.messages), self.did()['estado']), (before, 'espera'))
 
     def test_solved_and_proven_is_told_once_only_if_atalaya_did_something(self):
+        self.state['seen'] = {'sobra-112': ['x', 1]}
         self.decide('repetir')
         self.act()
         cases = Casos()

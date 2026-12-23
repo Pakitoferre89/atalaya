@@ -102,13 +102,18 @@ class ConBoton(Manos):
         self.enterContext(mock.patch.object(consultas.lector, 'Lector', lambda *_, **__: mock.Mock(read=reader())))
         self.swap(retroportes.fallos, 'load_inventory', lambda ct: {'Paquetes del CT': dict(Results=[dict(Packages=[dict(Name=p, SrcName='openssh', Version='1') for p in OLD])])})
 
-    def flaw(self, said='afecta', level='verificado', cve=ID):
+    def flaw(self, said='afecta', level='verificado', cve=ID, now=None):
         self.decide('actualizar', 'openssh', name='cve|equipos|openssh')
         cases = Casos()
         cases.rows['cve|equipos|openssh']['hechos'] = dict(sistema=True)
         cases.rows['cve|equipos|openssh']['decision'].update(via='retroporte', aplica=[dict(ct=112, componente='Paquetes del CT', cve=cve, dictamen=said, nivel=level)],
                                                              vias=[dict(via='paquete', que='Actualizar', estado='no sirve', motivo='Debian no lo ha corregido', pruebas=[])])
         cases.save()
+        book = fallos.records(112)
+        book['Paquetes del CT|openssh-server|' + cve] = dict(
+            componente='Paquetes del CT', paquete='openssh-server', cve=cve, estado='sin_correccion', prioridad='alta', corregida='—', versiones=[OLD['openssh-server']],
+            tipo='debian', sistema=True, desde=1, visto=int(self.house.now), aplica=dict(dictamen=said, nivel=level) if now is None else now)
+        historial.write_atomic(fallos.path(112, '-fichas'), json.dumps(dict(hora=1, fichas=book)))
         self.act()
 
     def card(self):
@@ -124,8 +129,12 @@ class ConBoton(Manos):
         self.press('Confirmar', 'backport')
         return next(op for op in reversed(historial.Journal().operations(112)) if op.get('tipo') == 'retroporte')
 
+    def test_an_old_decision_does_not_count_if_today_it_is_not_verified(self):
+        self.flaw(now=dict(dictamen='afecta', nivel='documentado'))
+        self.assertIsNone(self.card())
+
     def test_only_where_it_really_affects(self):
-        for said, level in (('no afecta', 'verificado'), ('afecta', 'probable'), ('afecta', 'contradictorio'), ('no se sabe', 'indeterminado')):
+        for said, level in (('no afecta', 'verificado'), ('afecta', 'documentado'), ('afecta', 'probable'), ('afecta', 'contradictorio'), ('no se sabe', 'indeterminado')):
             self.flaw(said, level)
             self.assertIsNone(self.card())
             self.assertEqual(self.did('cve|equipos|openssh')['estado'], 'persona')

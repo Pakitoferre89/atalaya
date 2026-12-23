@@ -14,6 +14,10 @@ function listaPc(parte, v, titulo) {
     `<button type="button" data-filtro="${h.esc(g)}" aria-pressed="${!g}">${h.esc(t)} <s>${n}</s></button>`).join('')}</div><input type="search" placeholder="Buscar" aria-label="Buscar en la lista">` : ''}</header>${cuerpo}${filas.length && cortada(v) ? `<p class="muted">${cortada(v)}</p>` : ''}</section>`;
 }
 
+const coberturaPc = c => !c || !c.total ? '' : `<section class="card bloque cobertura"><header>${h.icon('shield')}<span>Cuánto se ha investigado</span><small>${fecha(c.hora)}</small></header>
+  <ul class="tira">${cifrasCobertura(c).map(x => `<li class="${x.tono || ''}"><span>${h.esc(x.label)}</span><b>${h.esc(x.texto)}</b><small>${h.esc(x.nota)}</small></li>`).join('')}</ul>
+  <details><summary>Qué falta y desde cuándo</summary><dl>${ficheta(detalleCobertura(c))}</dl></details></section>`;
+
 const PARTES = {
   hoy: v => {
     const r = repaso(v);
@@ -22,7 +26,7 @@ const PARTES = {
       <section class="card bloque"><header>${h.icon('check')}<span>${r.titulo}</span><small>${r.cuando}</small></header>${r.nada ? `<p class="muted">${r.nada}</p>` : `<p class="frases">${r.frases.map(([t, tono]) => `<span class="pill ${tono}">${h.esc(t)}</span>`).join('')}</p>
         ${r.pendientes.length ? `<ul class="list">${r.pendientes.map(p => `<li class="${TONO_CASO[p.estado] || 'warn'}"><i></i><div title="${h.esc(p.motivo)}"><b>${h.esc(p.que)}</b><span>${h.esc([p.estado, p.cambio].filter(Boolean).join(' · '))}</span></div></li>`).join('')}</ul>` : `<p class="muted">${enEstudio(v)}</p>`}`}</section></div>`;
   },
-  investigaciones: v => `<section class="card">${tira(CUENTAS.investigaciones(v))}</section>${listaPc('investigaciones', v, v.actua ? 'Investigaciones' : 'Investigaciones · solo observa, todavía no actúa')}`,
+  investigaciones: v => `<section class="card">${tira(CUENTAS.investigaciones(v))}</section>${coberturaPc(v.cobertura)}${listaPc('investigaciones', v, v.actua ? 'Investigaciones' : 'Investigaciones · solo observa, todavía no actúa')}`,
   reparacion: v => `<div class="tres"><section class="card grande good"><header>${h.icon('shield')}<span>Fallos eliminados y verificados</span></header><p><b>${h.esc(v.eliminadas)}</b></p>
       <span>${varios(v.criticas, 'crítico', 'críticos')} · ${varios(v.altas, 'alto', 'altos')} · en 30 días</span><span>${h.esc(varios(v.solas, 'quitado', 'quitados'))} sin que tocaras nada</span>
       <a class="more" href="/d/infra-seguridad">Ver los que quedan en Seguridad</a></section>

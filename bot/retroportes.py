@@ -13,7 +13,7 @@ import subprocess
 
 import politicas
 
-from . import fallos
+from . import aplicabilidad, fallos
 from .comun import WAIT, Untouched
 from .consultas import Consultas
 
@@ -65,9 +65,9 @@ class Retroportes:
         return {name: v for name, v in self.package_versions(ct).items() if name in names}
 
     def reasons_for(self, case, ct):
-        """Los CVE del caso que en ese equipo nos afectan con prueba. Lo de uno no vale para los demás."""
-        return sorted({r['cve'] for r in case['decision'].get('aplica', []) if r['ct'] == ct and r['componente'] == 'Paquetes del CT'
-                       and r['dictamen'] == 'afecta' and r['nivel'] in ('verificado', 'documentado')})
+        """Los CVE del caso que en ese equipo está verificado que nos afectan, cuando se decidió y también ahora. Lo de uno no vale para los demás."""
+        then = {r['cve'] for r in case['decision'].get('aplica', []) if r['ct'] == ct and r['componente'] == 'Paquetes del CT' and aplicabilidad.proven(r) == 'afecta'}
+        return sorted(then & {r['cve'] for r in fallos.active(ct) if r['componente'] == 'Paquetes del CT' and aplicabilidad.proven(r.get('aplica')) == 'afecta'})
 
     def already_fixes(self, source, cves, version, menu):
         """De esos CVE, los que Debian da por corregidos en la versión de la que sale el backport."""

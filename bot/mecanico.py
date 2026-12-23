@@ -178,6 +178,7 @@ class Investigacion:
         self.ways, self.answers, self.rejected, self.new = {}, {}, 0, False
         self.sites, self.rows, self.heard, self.waiting = case.get('sitios') or [], {}, [], False
         self.sources, self.checks, self.over = getattr(menu, 'sources', None), getattr(menu, 'checks', None), False
+        self.talk = None
 
     def opening(self):
         """(las instrucciones, el primer mensaje). El cerebro plantea; las reglas y qué lo da por resuelto, no."""
@@ -190,23 +191,27 @@ class Investigacion:
     def run(self):
         """Hasta que concluye o el freno la corta. Devuelve lo que ha decidido, ya comprobado."""
         system, first = self.opening()
-        messages, tools = [{'role': 'user', 'content': first}], self.menu.tools() + self.closing()
-        silent, last, grace = 0, '', GRACE
+        tools = self.menu.tools() + self.closing()
+        talk = self.talk = self.talk or dict(messages=[{'role': 'user', 'content': first}], silent=0, last='', grace=GRACE)
+        messages = talk['messages']
+        if self.over:
+            tools = self.closing()
         while True:
-            if last and not grace:
-                return self.gave_up(last)
-            grace -= bool(last)
-            if not last and (last := self.brake.stop()):       # se le deja concluir con lo que ya sabe
+            if talk['last'] and not talk['grace']:
+                return self.gave_up(talk['last'])
+            if not talk['last'] and (why := self.brake.stop()):       # se le deja concluir con lo que ya sabe
+                talk['last'] = why
                 tools, self.over = self.closing(), True
                 self.say(messages, 'No hay más consultas. Termina ahora con «concluir» y lo que has averiguado.')
             content = [b for b in self.model(system, messages, tools)
                        if b.get('type') == 'tool_use' or b.get('type') == 'text' and b.get('text')]
+            talk['grace'] -= bool(talk['last'])
             self.new = False
             calls = [b for b in content if b['type'] == 'tool_use']
             if not calls:
-                silent += 1
+                talk['silent'] += 1
                 self.brake.turn(False)
-                if silent > 2:
+                if talk['silent'] > 2:
                     return self.gave_up('La IA no ha llegado a una conclusión.')
                 if content:             # dos mensajes seguidos del mismo lado no se admiten
                     messages += [{'role': 'assistant', 'content': content},
@@ -218,11 +223,32 @@ class Investigacion:
                 inputs = call.get('input') if isinstance(call.get('input'), dict) else {}
                 answer, done = ('Ya has terminado.', done) if done else self.handle(call.get('name'), inputs)
                 results.append({'type': 'tool_result', 'tool_use_id': call['id'], 'content': answer})
-            self.watch(self.case)
             if done:
+                self.watch(self.case)
                 return done
             self.brake.turn(self.new)
             messages.append({'role': 'user', 'content': results})
+            self.watch(self.case)
+
+    # --- dejarla a medias y seguir ------------------------------------------------------
+    def state(self):
+        """Todo lo que hace falta para seguir otro día donde estaba."""
+        brake, sources = self.brake, self.sources
+        return dict(talk=self.talk, vias=self.ways, respuestas=self.answers, rechazadas=self.rejected, filas=list(self.rows.values()), oido=self.heard, espera=self.waiting, fin=self.over,
+                    freno=dict(seen=sorted(brake.seen), asked=sorted(brake.asked), idle=brake.idle, used=brake.used),
+                    caso={k: self.case[k] for k in ('consultas', 'ultima', 'vias', 'aplica', 'faltan') if k in self.case},
+                    fuentes=dict(docs=sources.docs, links=sources.links, offered=sorted(sources.offered), sent=sources.sent, tried=sources.tried) if sources else None)
+
+    def resume(self, saved):
+        self.talk, self.ways, self.answers, self.rejected = saved['talk'], saved['vias'], saved['respuestas'], saved['rechazadas']
+        self.rows = {(row['cve'], row['ct'], row['componente']): row for row in saved['filas']}
+        self.heard, self.waiting, self.over = saved['oido'], saved['espera'], saved['fin']
+        self.brake.seen, self.brake.asked = set(saved['freno']['seen']), set(saved['freno']['asked'])
+        self.brake.idle, self.brake.used = saved['freno']['idle'], saved['freno']['used']
+        self.case.update(saved['caso'])
+        if self.sources and saved['fuentes']:
+            for name, value in saved['fuentes'].items():
+                setattr(self.sources, name, set(value) if name == 'offered' else value)
 
     def closing(self):
         return CLOSING + ([APPLIES] if self.sites and self.sources else []) + ([LACKS] if self.sources else [])
@@ -343,8 +369,10 @@ class Investigacion:
         if action == 'documentar' and (doubt or self.left()):
             return 'para «documentar» tiene que estar verificado que no afecta, todos y en todos los equipos. ' + (
                 f"{doubt['cve']} en {doubt['ct']}: {doubt['dictamen']}, {doubt['nivel']}. {doubt['motivo']}" if doubt else f'Quedan {len(self.left())} de {len(whole)} por contestar.')
-        if way == 'retroporte' and not any(r['dictamen'] == 'afecta' and r['nivel'] in ('verificado', 'documentado') for r in rows):
-            return 'un backport solo se propone si está documentado que alguno de esos fallos nos afecta.'
+        if way == 'retroporte' and not any(aplicabilidad.proven(r) == 'afecta' for r in rows):
+            near = next((r for r in rows if r['dictamen'] == 'afecta' and r['nivel'] == 'documentado'), None)
+            return 'un backport solo se propone si está verificado en el equipo que alguno de esos fallos nos afecta. ' + (
+                f"{near['cve']} en {near['ct']} solo está documentado. {near['motivo']} Compruébalo con «comprobar» y di «aplicabilidad» otra vez." if near else '')
         return ''
 
     def flaws(self):

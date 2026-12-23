@@ -30,6 +30,7 @@ import ajustes
 import historial
 import politicas
 import recuperacion
+import sandbox
 from bot import fallos, sincronia
 from recuperacion import settled, worse
 try:
@@ -758,9 +759,20 @@ def analyze_all(node, ct, say):
 
 
 def running(monitor=False):
+    """Los encendidos. Los clones de las pruebas no cuentan: ni se inventarían, ni se investigan, ni se avisa de ellos."""
     listing = subprocess.check_output(['pct', 'list'], text=True).splitlines()[1:]
     return [(int(parts[0]), parts[-1]) for parts in (line.split() for line in listing)
-            if parts[1] == 'running' and (monitor or int(parts[0]) != MONITOR)]
+            if parts[1] == 'running' and (monitor or int(parts[0]) != MONITOR) and not a_clone(parts[0], parts[-1])]
+
+
+def a_clone(ct, name):
+    """Lo dice su marca, no solo el nombre. Si no se puede leer y se llama así, se deja fuera."""
+    if not name.startswith(sandbox.PREFIX):
+        return False
+    try:
+        return sandbox.owned(subprocess.check_output(['pct', 'config', ct], text=True))
+    except (OSError, subprocess.CalledProcessError):
+        return True
 
 
 def load_installer(path):

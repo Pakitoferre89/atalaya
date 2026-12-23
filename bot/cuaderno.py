@@ -10,9 +10,10 @@ from pathlib import Path
 
 import historial
 
-from . import afectados, fallos, sincronia
+from . import afectados, cobertura, fallos, sincronia
 from .actividad import OWN, title
 from .comun import AGENTS, DEPLOY
+from .cuota import Cuota
 from .autocorreccion import Correcciones
 from .ejecutor import Acciones
 from .investigador import CLOSED, SETTLED, Casos, limits
@@ -25,7 +26,8 @@ SHOWN, SHOWN_OPS = 60, 40
 REVIEW_AT = (8, 30)
 LATE = dict(analisis=30 * 3600, agentes=30 * 3600)
 TIMERS = ('analisis-cve.timer', 'analisis-cve-parches.timer', 'analisis-cve-nuevos.timer')
-WAITING = {'persona': 'Te necesita', 'espera': 'Esperando', 'agotada': 'Sin solución segura', 'fallo': 'No funcionó', 'hecho': 'En marcha', 'documentado': 'No nos afecta'}
+WAITING = {'persona': 'Te necesita', 'espera': 'Esperando', 'agotada': 'Sin solución segura', 'fallo': 'No funcionó', 'hecho': 'En marcha', 'documentado': 'No nos afecta',
+           'obsoleta': 'Ha cambiado', 'ilegible': 'Esperando'}
 LESSONS = Path(__file__).resolve().parent.parent / 'inventory/lecciones.json'       # lo que hizo falta que arreglara una persona
 STOPPED = ('Te necesita', 'Sin solución segura', 'Esperando', 'No funcionó')
 
@@ -52,7 +54,7 @@ def situation(case, act, acting):
     if state == 'resuelta':
         return 'Resuelta y verificada', '', short(case.get('resultado'), 200)
     if state == 'sin objeto':
-        return 'Ya no aplica', '', 'La base de Trivy ya no lo da por vulnerable.'
+        return 'Ya no aplica', '', short(case.get('resultado') or 'La base de Trivy ya no lo da por vulnerable', 200) + '.'
     if state == 'pendiente':
         return 'En cola', 'Su turno', 'Buscar la causa'
     if state == 'investigando':
@@ -240,7 +242,7 @@ class Cuaderno:
         cases, seen = ('investigaciones.json', 'acciones.json'), sorted(f.name for f in (home / 'analisis').glob('*-fichas.json')) \
             if (home / 'analisis').is_dir() else []
         asking = sum('at' not in offer for offer in list(self.state.get('offers', {}).values()))
-        for name, mark in (('investigaciones', stamp(*cases)), ('aprendizaje', stamp('memoria.json', cases[0])),
+        for name, mark in (('investigaciones', stamp(*cases, 'cobertura.json', 'cuota.json')), ('aprendizaje', stamp('memoria.json', cases[0])),
                            ('reparacion', [day(now), *stamp('historial.jsonl', 'cola.json', 'autocorreccion.json', *(f'analisis/{f}' for f in seen))]),
                            ('aplicables', [stamp(*(f'analisis/{f}' for f in seen)), sorted(self.exploited())]),
                            ('hoy', None)):
@@ -257,7 +259,7 @@ class Cuaderno:
         mode = limits()
         rows = Casos().rows
         return dict(investigations(rows, Acciones().rows, now, mode['actua'], self.machine), **unaided(rows, self.told_operations(), lessons(), now),
-                    activa=bool(mode['activa']), actua=bool(mode['actua']))
+                    activa=bool(mode['activa']), actua=bool(mode['actua']), cobertura=cobertura.Libro().data.get('cifras') or {}, cuota=Cuota().told(now))
 
     def write_aprendizaje(self, now):
         return dict(learning(Memoria().entries, Casos().rows), lecciones=lessons())

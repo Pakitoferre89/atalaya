@@ -28,13 +28,13 @@ class Contar(unittest.TestCase):
         found, before = afectados.tally(afectados.census(book(*rows))), afectados.tally(afectados.census(bare))
         self.assertEqual(found['total'], before['total'])
         self.assertEqual(found['si'] + found['no'] + found['pendientes'], found['total'])
-        self.assertEqual((found['si'], found['no'], found['contradicen']), (2, 1, 3))
+        self.assertEqual((found['si'], found['no'], found['contradicen'], found['documentados']), (1, 1, 3, 3))
         self.assertEqual(before['pendientes'], before['total'])
 
     def test_only_a_verified_no_counts_as_not_affected(self):
         for level, wanted in (('verificado', 'no'), ('documentado', '?'), ('probable', '?'), ('contradictorio', '?'), ('indeterminado', '?')):
             self.assertEqual(afectados.standing([row(aplica=label('no afecta', level))])[0], wanted)
-        for level, wanted in (('verificado', 'si'), ('documentado', 'si'), ('probable', '?')):
+        for level, wanted in (('verificado', 'si'), ('documentado', '?'), ('probable', '?')):
             self.assertEqual(afectados.standing([row(aplica=label('afecta', level))])[0], wanted)
 
     def test_a_package_without_an_answer_leaves_it_open(self):

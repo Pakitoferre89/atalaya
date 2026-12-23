@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -369,6 +370,38 @@ def think(text, ai):
     body = dict({name: asked[name] for name in ('system', 'messages', 'tools') if asked.get(name) or name == 'messages'},
                 max_tokens=8000)
     return json.dumps({'content': ask(body, ai, 600).get('content', [])}, ensure_ascii=False)
+
+
+def quota(ai):
+    """Cuánto queda de la cuota de la IA, en tanto por uno, y cuándo vuelve. Solo si su servidor lo enseña a esta clave."""
+    def read(path):
+        request = urllib.request.Request(ai['url'].rstrip('/') + path, headers={'authorization': 'Bearer ' + ai['key']})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.load(response)
+    try:
+        used = read('/v1/me/usage?range=1d')['byProvider']
+        name = ai.get('proveedor') or max(used, key=lambda row: row['requests'])['provider']
+        pools = read('/v1/me/quota/' + urllib.parse.quote(name, safe=''))['pools']
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return dict(motivo=f'El servidor de IA no enseña su cuota: {str(exc)[:120]}')
+    left = []
+    for window in (w for pool in pools for w in (*pool.get('dimensions', []), *(d for one in pool.get('accounts', []) for d in one['dimensions']))):
+        whole, share = window.get('total') or window.get('account') or {}, window.get('yourShare') or {}
+        back = whole.get('resetAt')
+        if whole.get('status') == 'ok' and whole.get('used') is not None and window.get('limit'):
+            left.append((1 - whole['used'] / window['limit'], back))
+        if share.get('status') == 'ok' and share.get('remaining') is not None and share.get('fairShare'):
+            left.append((share['remaining'] / share['fairShare'], back))
+    if not left:
+        return dict(motivo='El servidor de IA no tiene ninguna lectura de cuota al día.')
+    part, back = min(left, key=lambda pair: pair[0])
+    return dict(queda=round(min(1, max(0, part)), 3), vuelve=int(dt.datetime.fromisoformat(back.replace('Z', '+00:00')).timestamp()) if back else 0)
+
+
+def no_longer_than(seconds):
+    """Una respuesta que llega gota a gota no tiene fin: si quien la pidió ya se ha ido, el proceso se quedaría para siempre."""
+    if hasattr(signal, 'alarm'):
+        signal.alarm(seconds)
 
 
 def explain(io, changes, level):
@@ -1644,7 +1677,7 @@ def save(events):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('accion', choices=('instalar', 'probar', 'proponer', 'anadir', 'unidades',
-                                           'diagnosticar', 'pensar', 'arreglar', 'corregir', 'lenguajes', 'tecnologias'))
+                                           'diagnosticar', 'pensar', 'cuota', 'arreglar', 'corregir', 'lenguajes', 'tecnologias'))
     parser.add_argument('repos', nargs='*')
     args = parser.parse_args()
     agente.local_first()
@@ -1659,10 +1692,15 @@ def main():
     if action == 'unidades':
         return refresh_units((agente.HOME / 'propuesta.py').as_posix())
     config = json.loads(agente.CONFIG.read_text(encoding='utf-8'))
+    if action == 'cuota':
+        print(json.dumps(quota(dict(config['ia'], key=KEY.read_text().strip())), ensure_ascii=False))
+        return 0
     if action == 'diagnosticar':        # la evidencia llega por la entrada; la clave no sale de aquí
+        no_longer_than(180)
         print(diagnose(sys.stdin.read(), dict(config['ia'], key=KEY.read_text().strip())))
         return 0
     if action == 'pensar':
+        no_longer_than(660)
         print(think(sys.stdin.read(), dict(config['ia'], key=KEY.read_text().strip())))
         return 0
     io = Real(TOKEN.read_text().strip(), dict(config['ia'], key=KEY.read_text().strip()))

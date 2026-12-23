@@ -6,6 +6,7 @@ confirmados + no aplicables verificados + por determinar. Sin prueba, un fallo e
 import json
 
 from . import fallos
+from .aplicabilidad import proven
 
 YES, NO, OPEN = 'si', 'no', '?'
 STATES = (YES, NO, OPEN)
@@ -14,15 +15,15 @@ PIECE = 180_000                 # Loki no guarda líneas de más de 256 KB: lo q
 
 
 def standing(rows):
-    """Lo demostrado de un CVE en un sitio. «No» exige verificarlo; «sí», que lo diga quien mantiene el paquete."""
+    """Lo demostrado de un CVE en un sitio. Tanto el «sí» como el «no» exigen haberlo verificado en el equipo."""
     labels = [row.get('aplica') for row in rows]
     if not all(labels):
         return OPEN, False
     if any(label['nivel'] == 'contradictorio' for label in labels):
         return OPEN, True
-    if any(label['dictamen'] == 'afecta' and label['nivel'] in ('verificado', 'documentado') for label in labels):
+    if any(proven(label) == 'afecta' for label in labels):
         return YES, False
-    return (NO if all(label['dictamen'] == 'no afecta' and label['nivel'] == 'verificado' for label in labels) else OPEN), False
+    return (NO if all(proven(label) == 'no afecta' for label in labels) else OPEN), False
 
 
 def census(book, attacked=()):
@@ -35,9 +36,10 @@ def census(book, attacked=()):
     for (part, cve), rows in groups.items():
         state, clash = standing(rows)
         worst = min(rows, key=lambda row: fallos.ORDER.get(row['prioridad'], 4))
-        out.append(dict(componente=part, cve=cve, estado=state, contradice=clash, prioridad=worst['prioridad'] if worst['prioridad'] in LEVELS else 'desconocida',
+        labels = [row['aplica'] for row in rows if row.get('aplica')]
+        out.append(dict(componente=part, cve=cve, estado=state, contradice=clash, documentado=state == OPEN and any(label['nivel'] == 'documentado' for label in labels), prioridad=worst['prioridad'] if worst['prioridad'] in LEVELS else 'desconocida',
                         paquete=', '.join(sorted({row['paquete'] for row in rows})), arreglo=any(row['corregida'] != '—' for row in rows), kev=cve in attacked,
-                        imagen=worst.get('imagen') or '', prueba=next((row['aplica'] for row in rows if row.get('aplica')), None)))
+                        imagen=worst.get('imagen') or '', prueba=next(iter(labels), None)))
     return out
 
 
@@ -45,7 +47,8 @@ def tally(rows):
     """Las cifras de unas filas. Las tres primeras suman siempre el total."""
     yes, no, unsure = ([row for row in rows if row['estado'] == state] for state in STATES)
     return dict(total=len(rows), si=len(yes), no=len(no), pendientes=len(unsure), si_arreglo=sum(r['arreglo'] for r in yes), si_sin=sum(not r['arreglo'] for r in yes),
-                si_kev=sum(r['kev'] for r in yes), kev_pendientes=sum(r['kev'] for r in unsure), contradicen=sum(r['contradice'] for r in unsure))
+                si_kev=sum(r['kev'] for r in yes), kev_pendientes=sum(r['kev'] for r in unsure), contradicen=sum(r['contradice'] for r in unsure),
+                documentados=sum(r['documentado'] for r in unsure))
 
 
 def told(count):
@@ -53,8 +56,10 @@ def told(count):
     if not count['total']:
         return ''
     flaws = lambda n: f'{n:,}'.replace(',', '.')
+    known = [f"{flaws(count['documentados'])} con documentación, falta comprobar en el equipo" if count['documentados'] else '',
+             f"{count['contradicen']} con pruebas que se contradicen" if count['contradicen'] else '']
     return (f"Comprobado con fuentes oficiales: {flaws(count['si'])} nos {'afecta' if count['si'] == 1 else 'afectan'}, {flaws(count['no'])} no, "
-            f"y {flaws(count['pendientes'])} por determinar" + (f" ({count['contradicen']} con pruebas que se contradicen)" if count['contradicen'] else '') + '.')
+            f"y {flaws(count['pendientes'])} por determinar" + (f" ({'; '.join(filter(None, known))})" if any(known) else '') + '.')
 
 
 def sheet(books, names, projects, attacked=()):

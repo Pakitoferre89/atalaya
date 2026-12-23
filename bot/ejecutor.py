@@ -4,9 +4,11 @@ La IA elige una acción de una lista cerrada y aquí se traduce a algo que Atala
 probar en un clon, reconstruir, pedir un cambio de código en un PR u ofrecer quitar un paquete. Nada de esto
 toca un equipo de verdad: lo que salga pasa por las mismas pruebas, reglas, horas y botones que lo demás.
 """
+import dataclasses
 import html
 import json
 import re
+import typing
 
 import historial
 import politicas
@@ -15,7 +17,8 @@ from . import cerebro, fallos
 from .comun import AGENTS, DEPLOY, PANEL
 from .investigador import SETTLED, Casos, limits
 from .limpieza import KEEP, OWN
-from .mecanico import REASONS
+from .mecanico import ACTIONS, REASONS
+from .vigencia import GOOD, OLD
 
 TWICE = 2               # veces que se intenta el mismo remedio para el mismo problema
 DETAIL = 'Investigaciones'
@@ -51,11 +54,40 @@ def told(text):
     return html.escape(historial.redact(str(text or ''), names=True))
 
 
+GROUPS = {'sola': 'La ejecutaría sola', 'clon': 'Solo la probaría en un clon', 'programada': 'Ya está en su camino', 'aprobacion': 'Necesita tu aprobación',
+          'bloqueada': 'Bloqueada', 'obsoleta': 'Obsoleta', 'investigar': 'Requiere otra investigación', 'no_puede': 'No puede ejecutarla todavía'}
+WAIT_BLIND = 1800       # lo que hoy no se deja leer se vuelve a mirar pasado un rato
+CLONE = 'Un clon sin red, con las comprobaciones de siempre'
+SAFE = 'Ninguno: el equipo real no se toca'
+BACK = 'Snapshot y copia antes de tocar nada; si algo no queda igual, vuelve solo'
+
+
+@dataclasses.dataclass
+class Paso:
+    """Lo que se haría con una decisión. «hacer» es lo único que cambia algo: simular es no llamarlo."""
+    grupo: str
+    que: str
+    estado: str = 'espera'
+    hacer: typing.Callable = None
+    cambios: str = 'Ninguno'
+    pruebas: str = 'No hacen falta: no cambia nada'
+    riesgo: str = 'Ninguno'
+    vuelta: str = 'No hace falta'
+    falla: str = 'No hay nada que pueda fallar'
+    recupera: str = 'No hace falta'
+    otros: str = 'Ninguno'
+    url: str = ''
+
+
 class Ejecutor:
     def carry_out(self, now):
         """Una decisión por vuelta. Con el nodo ocupado, en pausa o bloqueado, espera."""
         limit = limits()
-        if not (limit['activa'] and limit['actua']) or self.policy.paused(now):
+        acting = bool(limit['activa'] and limit['actua'])
+        if acting != ('actua_desde' in self.state):         # lo decidido antes de activarlo es historia: no sale todo de golpe
+            self.state.update(actua_desde=int(now)) if acting else self.state.pop('actua_desde')
+            self.save()
+        if not acting or self.policy.paused(now) or self.state.get('running'):
             return
         cases, book = Casos().rows, Acciones()
         for name, case in cases.items():
@@ -64,28 +96,54 @@ class Ejecutor:
                 mine['contada'] = True
                 book.save()
                 return self.tell_solved(case, mine)
-        ready = [c for c in cases.values() if c['estado'] in SETTLED and book.rows.get(c['firma'], {}).get('investigacion') != c['fin']
-                 and not any(self.locked(ct) for ct in c['cts'])]
+        ready = [c for c in cases.values() if self.to_carry_out(c, book, now) and not any(self.locked(ct) for ct in c['cts'])]
         if not ready or not self.quiet():
             return
-        case = max(ready, key=lambda c: c['urgencia'])
-        self.obey(case, book, now)
+        self.obey(max(ready, key=lambda c: c['urgencia']), book, now)
 
+    @staticmethod
+    def to_carry_out(case, book, now):
+        """¿Está decidida y sin hacer? Lo que no se pudo leer espera un poco para no parar a las demás."""
+        mine = book.rows.get(case['firma'], {})
+        return case['estado'] in SETTLED and mine.get('investigacion') != case['fin'] and mine.get('no_antes', 0) <= now
+
+    # --- decidir: solo lee --------------------------------------------------------------
+    def plan(self, case, book, now):
+        """Qué se haría ahora mismo con esa decisión. Lo usan igual quien la ejecuta y quien la simula."""
+        found, tried = case['decision'], book.rows.get(case['firma'], {}).get('intentos', [])
+        action, remedy = found['accion'], [found['accion'], found['objetivo']]
+        how, why = self.still_good(case, now)
+        if how != GOOD:
+            return self.set_aside(how, why)
+        if case['estado'] == 'estancada' or action in ('mitigar', 'persona'):
+            return Paso('aprobacion' if found.get('motivo') in ('autorizacion', 'riesgo') else 'no_puede', found['explicacion'], 'persona')
+        if action in ('esperar', 'esperar_propuesta'):
+            return Paso('no_puede' if action == 'esperar' else 'programada', found['condicion'], 'agotada' if action == 'esperar' else 'espera')
+        if tried.count(remedy) >= TWICE:
+            return Paso('no_puede', f'Ya se ha intentado {TWICE} veces lo mismo y el problema sigue.', 'persona')
+        how, why = self.evidence_moved(case, now)
+        if how != GOOD:
+            return self.set_aside(how, why)
+        try:
+            return self.WAYS[action](self, case, now)
+        except Unable as exc:
+            return Paso('no_puede', str(exc), 'persona')
+
+    @staticmethod
+    def set_aside(how, why):
+        return Paso('obsoleta', f'{why}. Se investiga otra vez.', 'obsoleta') if how == OLD else Paso('bloqueada', why, 'ilegible')
+
+    # --- hacer --------------------------------------------------------------------------
     def obey(self, case, book, now):
         found, before = case['decision'], book.rows.get(case['firma'], {})
-        action, remedy = found['accion'], [found['accion'], found['objetivo']]
-        tried = before.get('intentos', [])
-        row = dict(hora=int(now), accion=action, objetivo=found['objetivo'], url='', intentos=tried, dicho=before.get('dicho', ''))
+        row = dict(hora=int(now), accion=found['accion'], objetivo=found['objetivo'], url='', intentos=before.get('intentos', []), dicho=before.get('dicho', ''),
+                   **({'historica': True} if case['fin'] < self.state.get('actua_desde', 0) else {}))
         try:
-            if case['estado'] == 'estancada' or action in ('mitigar', 'persona'):
-                raise Unable(found['explicacion'])
-            if action in ('esperar', 'esperar_propuesta'):
-                row.update(estado='agotada' if action == 'esperar' else 'espera', que=found['condicion'])
-            elif tried.count(remedy) >= TWICE:
-                raise Unable(f'Ya se ha intentado {TWICE} veces lo mismo y el problema sigue.')
-            else:
-                row['intentos'] = (tried + [remedy])[-10:]
-                row.update({'estado': 'hecho', **self.WAYS[action](self, case, now)})
+            step = self.plan(case, book, now)
+            row.update(estado=step.estado, que=step.que, url=step.url)
+            if step.hacer:
+                row['intentos'] = (row['intentos'] + [[found['accion'], found['objetivo']]])[-10:]
+                row.update({'estado': 'hecho', **step.hacer()})
         except Unable as exc:
             row.update(estado='persona', que=str(exc))
         except politicas.ERRORS as exc:
@@ -94,24 +152,55 @@ class Ejecutor:
             with self.lock():               # que no se cruce con un análisis que esté guardando las fichas
                 for ct in case['cts']:
                     fallos.attempted(ct, [key for where, key in case.get('claves', []) if where == ct], row['que'], now)
+        if row['estado'] == 'ilegible':     # no se ha hecho nada: sigue pendiente
+            book.rows[case['firma']] = dict(row, no_antes=int(now + WAIT_BLIND))
+            return book.save()
         book.rows[case['firma']] = dict(row, investigacion=case['fin'])
         book.save()
         self.tell_decision(case, book, row)
 
+    # --- simular ------------------------------------------------------------------------
+    def simulate(self, now):
+        """Qué haría con cada decisión si se activara ahora. No escribe nada ni avisa de nada."""
+        book, out = Acciones(), []
+        for case in sorted((c for c in Casos().rows.values() if c['estado'] in SETTLED), key=lambda c: -c['urgencia']):
+            try:
+                step = self.plan(case, book, now)
+            except politicas.ERRORS as exc:
+                step = Paso('bloqueada', f'No se ha podido decidir: {str(exc)[-200:]}', 'ilegible')
+            found = case['decision']
+            out.append(dict(
+                grupo=step.grupo, equipo=case['equipo'], problema=case['que'], accion=ACTIONS[found['accion']], resultado=step.que, motivo=found['causa'] or found['explicacion'],
+                evidencias=f"{found.get('confianza') or 'sin nivel'}: {'; '.join(found['pruebas'][:4]) or 'ninguna'}", cambios=step.cambios, pruebas=step.pruebas, riesgo=step.riesgo,
+                vuelta=step.vuelta, aprobacion='Sí' if step.grupo == 'aprobacion' or step.estado == 'persona' else 'No', falla=step.falla, recupera=step.recupera, otros=step.otros,
+                historica=True, url=step.url))
+        return out
+
     # --- cada acción, por su camino -----------------------------------------------------
-    def retry(self, case, now):
-        """Que la próxima ronda lo vuelva a probar, como si fuera nuevo. Lo que ya está en una tarjeta, no."""
+    def to_repeat(self, case):
+        """Lo que la próxima ronda volvería a probar de esos equipos. Lo que ya está en una tarjeta, no."""
         live = {self.SEEN.get(o['kind'], '') + str(o['target']) for o in self.state.get('offers', {}).values()}
-        seen = self.state.setdefault('seen', {})
-        for kind, prefix in self.SEEN.items():
-            if kind in ('parches', 'desplegar'):            # no pasan por un clon: repetir la tarjeta no aporta nada
-                continue
-            for key in [k for k in seen if k.startswith(prefix) and k not in live]:
-                if self.offer_ct(dict(kind=kind, target=key[len(prefix):])) in case['cts']:
-                    del seen[key]
-        self.state['scanned'] = 0
-        self.save()
-        return dict(que='Se vuelve a probar en la próxima ronda.')
+        return [key for kind, prefix in self.SEEN.items() if kind not in ('parches', 'desplegar')       # no pasan por un clon
+                for key in self.state.get('seen', {}) if key.startswith(prefix) and key not in live
+                and self.offer_ct(dict(kind=kind, target=key[len(prefix):])) in case['cts']]
+
+    def retry(self, case, now, also=()):
+        """Que la próxima ronda lo vuelva a probar, como si fuera nuevo."""
+        keys = self.to_repeat(case)
+        if not keys and not also:
+            return Paso('programada', 'No hay ninguna prueba que repetir: se probará sola en cuanto salga algo nuevo.')
+
+        def do():
+            for key in keys:
+                self.state['seen'].pop(key, None)
+            for name in also:
+                self.state.get('rebuilt', {}).pop(name, None)
+            self.state['scanned'] = 0
+            self.save()
+            return dict(que='Se vuelve a probar en la próxima ronda.')
+        return Paso('clon', 'Se vuelve a probar en la próxima ronda.', hacer=do, cambios=SAFE, pruebas=CLONE, riesgo='Bajo: ocupa disco y procesador un rato',
+                    vuelta='Se borra el clon', falla='No se ofrece nada y queda apuntado para la próxima investigación', recupera='No hace falta: no se ha tocado nada real',
+                    otros='Los del mismo disco, solo en velocidad y mientras dura')
 
     def project_of(self, case):
         """El proyecto tuyo al que se refiere, si solo hay uno."""
@@ -121,39 +210,62 @@ class Ejecutor:
         return mine[0]
 
     def rebuild_again(self, case, now):
-        name = self.project_of(case)
-        self.state.get('rebuilt', {}).pop(name, None)
-        self.retry(case, now)
-        return dict(que=f'{name}: se reconstruye en un clon en la próxima ronda.')
+        return self.retry(case, now, also=[self.project_of(case)])
 
     def update_it(self, case, now):
         """Lo que se actualiza por su camino, se vuelve a probar; si hay que tocar tu repositorio, es un PR."""
-        facts = case.get('hechos', {})
-        if case['decision'].get('via') == 'retroporte':
+        facts, found = case.get('hechos', {}), case['decision']
+        if found.get('via') == 'retroporte':
+            return self.backport_step(case, now)
+        pull = self.pull_now(case)
+        if pull:
+            return self.follow(pull)
+        if facts.get('sistema') and not facts.get('imagen'):
+            if not facts.get('corregida'):
+                raise Unable('La versión normal de la distribución todavía no trae la corrección: repetir la actualización no cambiaría nada.')
+            return Paso('programada', 'El parche se instala solo esta noche, con copia y snapshot.', cambios='Los parches de seguridad de la distribución', pruebas='Que todo siga en marcha después',
+                        riesgo='Bajo', vuelta=BACK, falla='El equipo vuelve a su snapshot y te avisa', recupera='Con el snapshot de antes')
+        return self.change_code(case, now) if facts.get('repo') and not facts.get('sistema') else self.retry(case, now)
+
+    @staticmethod
+    def follow(pull):
+        """Una propuesta ya abierta tiene su camino: se prueba, se programa o espera tu botón. Aquí no se toca."""
+        return Paso('programada', f"Lo resuelve la propuesta {pull['number']}, que ya sigue su camino: se prueba en un clon y entra a su hora, o espera tu botón.", url=pull.get('html_url', ''),
+                    cambios='Los de esa propuesta', pruebas=CLONE, riesgo='El de cualquier despliegue', vuelta=BACK, falla='El equipo vuelve a su snapshot', recupera='Con el snapshot de antes')
+
+    def backport_step(self, case, now):
+        """Solo si en algún equipo está verificado que nos afecta, con las etiquetas de ahora."""
+        if not any(self.reasons_for(case, ct) for ct in case['cts']):
+            raise Unable('No se propone ningún backport: en ningún equipo está verificado que esos fallos nos afecten.')
+
+        def do():
             done, left = self.offer_backport(case, now)
             why = '; '.join(f'CT {ct}: {text}' for ct, text in left.items())
             if not done:
                 raise Unable(f'No se propone ningún backport. {why}'[:600])
             return dict(que=f"Backport probado en un clon. Espera tu botón (CT {', '.join(map(str, done))}).{' Sin él: ' + why if why else ''}"[:600])
-        if facts.get('sistema') and not facts.get('imagen') and not facts.get('corregida'):
-            raise Unable('La versión normal de la distribución todavía no trae la corrección: repetir la actualización no cambiaría nada.')
-        return self.change_code(case, now) if facts.get('repo') and not facts.get('sistema') else self.retry(case, now)
+        return Paso('aprobacion', 'Lo probaría en un clon y te daría el botón.', hacer=do, cambios='Una versión más nueva de ese paquete, de los backports oficiales', pruebas=CLONE + ' y un reinicio',
+                    riesgo='Medio: menos cobertura de seguridad que la versión normal', vuelta='Repone las versiones y quita el repositorio', falla='No se ofrece', recupera='Con el snapshot de antes')
 
     def change_code(self, case, now):
         name, found = self.project_of(case), case['decision']
-        text = '\n'.join((f"Problema: {case['que']}", f"Datos: {case['datos'][:1200]}", f"Causa ({found['confianza']}): {found['causa']}",
-                          f"Qué hacer, sobre «{found['objetivo']}»: {found['explicacion']}"))
-        event = self.ask_fix(name, historial.redact(text, names=True), 'investigacion')
-        if event.get('estado') == 'pr':
-            return dict(que='Cambio propuesto en un PR' + (', en borrador y sin comprobar.' if event.get('borrador') else '.'), url=event.get('url', ''))
-        if event.get('estado') == 'pendiente':
-            return dict(estado='espera', que='Ya hay otra propuesta abierta en ese repositorio.', url=event.get('url', ''))
-        raise RuntimeError(event.get('motivo') or 'La IA no ha propuesto ningún cambio.')
+
+        def do():
+            text = '\n'.join((f"Problema: {case['que']}", f"Datos: {case['datos'][:1200]}", f"Causa ({found['confianza']}): {found['causa']}",
+                              f"Qué hacer, sobre «{found['objetivo']}»: {found['explicacion']}"))
+            event = self.ask_fix(name, historial.redact(text, names=True), 'investigacion')
+            if event.get('estado') == 'pr':
+                return dict(que='Cambio propuesto en un PR' + (', en borrador y sin comprobar.' if event.get('borrador') else '.'), url=event.get('url', ''))
+            if event.get('estado') == 'pendiente':
+                return dict(estado='espera', que='Ya hay otra propuesta abierta en ese repositorio.', url=event.get('url', ''))
+            raise RuntimeError(event.get('motivo') or 'La IA no ha propuesto ningún cambio.')
+        return Paso('sola', f'Abriría una propuesta en {name}. Integrarla sigue necesitando tu botón.', hacer=do, cambios='Una propuesta en tu repositorio, sin integrar',
+                    pruebas='Las de tu repositorio y, antes de ofrecerla, un clon', riesgo='Ninguno hasta que la integres', vuelta='Cerrar la propuesta',
+                    falla='No se abre ninguna propuesta', recupera='No hace falta: no se ha desplegado nada')
 
     def remove_it(self, case, now):
         """Quitar un paquete con fallos, si nada de lo que se usa depende de él. Siempre con tu botón."""
-        asked_for, done, why = set(re.findall(r'[a-z0-9][a-z0-9.+_-]+', case['decision']['objetivo'].lower())), [], ''
-        waiting = []
+        asked_for, ready, waiting, why = set(re.findall(r'[a-z0-9][a-z0-9.+_-]+', case['decision']['objetivo'].lower())), [], [], ''
         for ct in case['cts']:
             rows = [row for row in self.listed(ct) or [] if row.get('fuente') == OWN or row.get('componente') in self.parts(case, ct)]
             with self.lock():
@@ -163,25 +275,30 @@ class Ejecutor:
                 kept = {p for p in gone if KEEP.match(p)} | (gone & self.manual_packages(ct) - set(asked)) if gone else set()
             if self.coming_off(ct, asked):
                 waiting.append(str(ct))
-                continue
-            if not gone or kept:
+            elif not gone or kept:
                 why = f"Se llevaría por delante {', '.join(sorted(kept))[:150]}." if kept else 'Eso no se puede quitar: no está instalado o hace falta.'
-                continue
-            self.offer_removal(ct, case, asked, gone, [r for r in rows if str(r['paquete']).split(' (')[0] in gone], now)
-            done.append(str(ct))
-        if waiting and not done:
-            return dict(estado='espera', que=f"Ya hay una limpieza preparada que lo quita (CT {', '.join(waiting)}).")
-        if not done:
+            else:
+                ready.append((ct, asked, gone, [r for r in rows if str(r['paquete']).split(' (')[0] in gone]))
+        if waiting and not ready:
+            return Paso('programada', f"Ya hay una limpieza preparada que lo quita (CT {', '.join(waiting)}).", cambios='Los de esa limpieza', pruebas='Ya superadas en un clon',
+                        riesgo='Bajo', vuelta=BACK, falla='El equipo vuelve a su snapshot', recupera='Con el snapshot de antes')
+        if not ready:
             raise Unable(why)
-        return dict(que=f"Probado en un clon. Espera tu botón (CT {', '.join(done)}).")
+
+        def do():
+            for ct, asked, gone, rows in ready:
+                self.offer_removal(ct, case, asked, gone, rows, now)
+            return dict(que=f"Probado en un clon. Espera tu botón (CT {', '.join(str(ct) for ct, *_ in ready)}).")
+        return Paso('aprobacion', 'Lo probaría en un clon y te daría el botón.', hacer=do, cambios='Quitar ' + '; '.join(f"{', '.join(sorted(gone))[:150]} (CT {ct})" for ct, _, gone, _ in ready),
+                    pruebas=CLONE, riesgo='Bajo: nada de lo que se usa depende de ellos', vuelta=BACK, falla='No se ofrece', recupera='Con el snapshot de antes')
 
     def coming_off(self, ct, asked):
-        """¿Lo quita ya otra tarjeta? Entonces no se hace otra."""
-        return bool(asked) and any(o['kind'] == 'sobra' and str(o['target']) == str(ct) and set(asked) <= set(str(o.get('pin', '')).partition(' #')[0].split())
-                                   for o in self.state.get('offers', {}).values())
+        """¿Lo quita ya otra tarjeta, porque se pide o porque se va detrás? Entonces no se hace otra."""
+        leaving = [set(str(o.get('pin', '')).partition(' #')[0].split()) for o in self.state.get('offers', {}).values() if o['kind'] == 'sobra' and str(o['target']) == str(ct)]
+        return bool(asked and leaving) and set(asked) <= set().union(*leaving, self.state.get('spares', {}).get(str(ct), ()))
 
     def leave_noted(self, case, now):
-        return dict(estado='documentado', que='Está demostrado que no nos afecta. Sigue abierto y se vuelve a mirar si algo cambia.')
+        return Paso('sola', 'Está demostrado que no nos afecta. Sigue abierto y se vuelve a mirar si algo cambia.', 'documentado', cambios='Solo una anotación: el fallo sigue contando como detectado')
 
     @staticmethod
     def parts(case, ct):
@@ -200,7 +317,9 @@ class Ejecutor:
     def mend_atalaya(self, case, now):
         if not limits()['corrige']:
             raise Unable(case['decision']['explicacion'])
-        return self.correct_itself(case, now)           # bot/autocorreccion.py
+        return Paso('sola', 'Prepararía una corrección y la probaría entera antes de ponerla.', hacer=lambda: self.correct_itself(case, now),       # bot/autocorreccion.py
+                    cambios='El código de Atalaya, menos lo protegido', pruebas='Todas las de Atalaya, en una jaula sin red', riesgo='Medio', vuelta='La versión anterior, sola si algo va mal',
+                    falla='No se pone', recupera='Vuelve a la versión anterior')
 
     WAYS = dict(repetir=retry, reconstruir=rebuild_again, actualizar=update_it, cambiar_codigo=change_code, quitar=remove_it, corregir_atalaya=mend_atalaya,
                 documentar=leave_noted)

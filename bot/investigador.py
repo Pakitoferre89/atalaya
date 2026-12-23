@@ -12,19 +12,20 @@ import time
 import historial
 import politicas
 
-from . import aplicabilidad, cerebro, fallos
-from .comun import AGENTS, CFG, DEPLOY
+from . import aplicabilidad, cerebro, cobertura, conversacion, fallos
+from .comun import CFG, DEPLOY
 from .consultas import Consultas
+from .cuota import BACK, EXAM, MINOR, SERIOUS, Cuota, level
 from .mecanico import METHOD, PROOF, Freno, Investigacion
 from .memoria import Memoria, changed
 
-DEFAULTS = dict(activa=False, actua=False, corrige=False, al_dia=10, a_ciegas=40, turnos=30, maximo=120, atascada=4, repaso=3)
+DEFAULTS = dict(activa=False, actua=False, corrige=False, al_dia=60, a_ciegas=40, turnos=30, maximo=120, atascada=4, repaso=3)
 EVERY, LOOK = 60, 900                       # segundos entre vueltas y entre búsquedas de problemas
 WEEK, AGAIN = 7 * 86400, 14 * 86400
 NIGHTS = 2 * 86400                          # lo que tiene parche se deja dos noches antes de preguntarse nada
 WAITS = (900, 3600, 6 * 3600)               # si la IA no contesta
-BACK, LONGEST = re.compile(r'vuelve en (\d+) s'), 12 * 3600      # si dice cuándo, se espera hasta entonces
-KEPT = range(2, 8)                          # horas en que no se repite lo de antes: la IA hace falta a las 07:00
+LONGEST = 12 * 3600                         # si dice cuándo vuelve, se espera hasta entonces
+MINOR_TURN = 4                              # una de cada tantas es para lo menos grave que más lleva esperando
 BAD = ('no la supera', 'sin pasar', 'sin probar', 'deshecho', 'revisar', 'fallo')
 GOOD = ('hecho', 'probado')
 BUILD = re.compile(r'failed to solve|exit code|npm (?:ci|install|err)|\bbuild\b|dockerfile|compil', re.I)
@@ -95,7 +96,7 @@ class Investigador:
     def problems(self, now):
         """{firma: caso} con todo lo que hoy está mal y nadie está arreglando."""
         found, failed = {}, []
-        for source in (self.bad_operations, self.standing_flaws, self.own_errors, self.missed_tasks):
+        for source in (self.bad_operations, self.standing_flaws, self.minor_flaws, self.own_errors, self.missed_tasks):
             try:
                 for case in source(now):
                     found.setdefault(case['firma'], case)
@@ -128,15 +129,11 @@ class Investigador:
         """Los fallos graves que siguen, juntos los que tienen el mismo origen, estén en los equipos que estén."""
         groups, kev = {}, set(self.exploited())
         for ct, name in self.machines():
-            sources = {}
-            for part, raw in fallos.load_inventory(ct).items():
-                for result in raw.get('Results') or []:
-                    for package in result.get('Packages') or []:
-                        sources[(part, package['Name'])] = package.get('SrcName') or package['Name']
+            sources = self.origins(ct)
             coming = any('at' in o and str(self.offer_ct(o)) == str(ct) for o in list(self.state.get('offers', {}).values()))
             for key, row in fallos.records(ct).items():
                 attacked = row['cve'] in kev                # Debian llama «baja» a algunos que se están explotando
-                if row['estado'] in fallos.CLOSED or not attacked and row['prioridad'] not in ('critica', 'alta'):
+                if row['estado'] in fallos.CLOSED or not attacked and row['prioridad'] not in cobertura.SERIOUS or cobertura.by_rules(row):
                     continue
                 part, origin = row['componente'], sources.get((row['componente'], row['paquete']), row['paquete'])
                 own, fixed = part == 'Paquetes del CT', row['corregida'] != '—'
@@ -223,11 +220,14 @@ class Investigador:
     @staticmethod
     def pointless(case):
         rows = [fallos.records(ct).get(key) for ct, key in case.get('claves', [])]
-        return bool(rows) and all(row is None or row['estado'] in fallos.CLOSED for row in rows)
+        if rows and all(row is None or row['estado'] in fallos.CLOSED for row in rows):
+            return 'La base de Trivy ya no lo da por vulnerable'
+        return 'Demostrado sin la IA que no nos afecta' if rows and all(row is None or row['estado'] in fallos.CLOSED or cobertura.by_rules(row) for row in rows) else ''
 
     def review(self, now):
         """Pone al día los casos: lo resuelto se cierra, lo nuevo entra y lo que ha cambiado se vuelve a mirar."""
         cases, memory, found = Casos(), Memoria(), self.problems(now)
+        acted = (fallos.load(historial.folder() / 'acciones.json') or {}).get('acciones', {})
         for name, fresh in found.items():
             case = cases.rows.get(name)
             if case is None or case['estado'] in CLOSED:
@@ -237,11 +237,14 @@ class Investigador:
                 case.update({k: v for k, v in fresh.items() if k != 'desde'}, visto=int(now))
         for name, case in cases.rows.items():
             if case['estado'] in CLOSED:
+                if case.pop('a_medias', None):
+                    conversacion.drop(case)
                 continue
             how = self.proven(case, now)
-            if not how and name not in found and self.pointless(case):
-                Casos.move(case, 'sin objeto', now, 'La base de Trivy ya no lo da por vulnerable')
-                case.update(fin=int(now))
+            why = '' if how or name in found else self.pointless(case)
+            if why:
+                Casos.move(case, 'sin objeto', now, why)
+                case.update(fin=int(now), resultado=why)
                 continue
             if how:
                 Casos.move(case, 'resuelta', now, how)
@@ -249,11 +252,13 @@ class Investigador:
                 memory.result(name, True, how, now)
             elif case['estado'] in SETTLED and case['decision'].get('metodo', 1) != METHOD:
                 fresh_look(case, now)
+            elif case['estado'] in SETTLED and (acted.get(name, {}).get('estado'), acted.get(name, {}).get('investigacion')) == ('obsoleta', case['fin']):
+                Casos.move(case, 'pendiente', now, acted[name]['que'])
             elif case['estado'] in SETTLED and case['decision'].get('quedan') and now - case['fin'] > DAY:
                 Casos.move(case, 'pendiente', now, f"Quedan {case['decision']['quedan']} CVE por mirar")
             elif case['estado'] in SETTLED:
                 gone = changed(case.get('circunstancias'), self.circumstances(case))
-                if gone or now - case['fin'] > AGAIN:
+                if gone or now - case['fin'] > AGAIN * (6 if case.get('menor') else 1):
                     memory.review(name, self.circumstances(case))
                     Casos.move(case, 'pendiente', now, 'Ha cambiado: ' + ', '.join(gone)[:150] if gone else 'Toca revisarlo')
             elif case['estado'] == 'investigando':
@@ -264,16 +269,23 @@ class Investigador:
     # --- investigar ---------------------------------------------------------------------
     def ask_ai(self, system, messages, tools):
         """Un turno del modelo. La clave está en el equipo de agentes y no sale de él."""
-        agents = next((ct for ct, name in self.machines() if name == AGENTS), None)
-        if agents is None:
-            raise RuntimeError('No encuentro el equipo de agentes.')
-        out = self.node.run(agents, 'python3', '/opt/agente/propuesta.py', 'pensar', timeout=660,
-                            input=json.dumps(dict(system=system, messages=messages, tools=tools), ensure_ascii=False))
+        out = self.ask_agent('pensar', timeout=660, input=json.dumps(dict(system=system, messages=messages, tools=tools), ensure_ascii=False))
         return json.loads(out.strip().splitlines()[-1])['content']
 
     def next_case(self, cases, now, room=lambda case: True):
-        """El orden lo pone el cerebro, menos lo que se está explotando y nadie ha mirado: eso va siempre primero."""
-        ready = {name: c for name, c in cases.rows.items() if c['estado'] in OPEN and c.get('no_antes', 0) <= now and room(c)}
+        """Primero lo que se cortó a medias; después lo grave, y una de cada cuatro, lo menos grave que más lleva esperando.
+
+        Los exámenes, siempre los últimos. El orden dentro de lo grave lo pone el cerebro, menos lo que se está
+        explotando y nadie ha mirado: eso va siempre delante."""
+        quota = Cuota()
+        open_ = {name: c for name, c in cases.rows.items() if c['estado'] in OPEN and c.get('no_antes', 0) <= now and room(c) and not quota.may(level(c), now)}
+        half = next((c for c in open_.values() if c.get('a_medias')), None)
+        if half:
+            return half
+        by = {wanted: {name: c for name, c in open_.items() if level(c) == wanted} for wanted in (SERIOUS, MINOR, EXAM)}
+        if by[MINOR] and (not by[SERIOUS] or cases.data.get('turno', 0) % MINOR_TURN == MINOR_TURN - 1):
+            return min(by[MINOR].values(), key=lambda c: (c['desde'] // DAY, -c.get('expuesto', 0), -c['urgencia'], c['desde']))
+        ready = by[SERIOUS] or by[EXAM]
         first = {name: c for name, c in ready.items() if c['urgencia'] >= EXPLOITED and not c.get('veces')} or ready
         if len(first) < 2:
             return next(iter(first.values()), None)
@@ -282,23 +294,28 @@ class Investigador:
 
     def investigate(self, cases, case, now):
         limit, memory = limits(), Memoria()
-        blind = case.get('a_ciegas')
-        case.update(inicio=int(now), consultas=0, ultima='', vias=[])
+        blind, before = case.get('a_ciegas'), self.circumstances(case)
+        saved = conversacion.take(case, before, now)
+        case.update(inicio=int(now), consultas=0, ultima='', vias=[], al_empezar=before, a_medias=True)
         Casos.move(case, 'investigando', now)
         cases.save()
         told = dict(case, sitios=aplicabilidad.sites(case), explotados=sorted(self.exploited()))
         if blind:
             told['datos'] = case['datos'].split(TRIED)[0]
         # Lo que va contando se guarda en el caso; lo que solo hace falta para investigar, no.
-        progress = lambda work: (case.update({k: work[k] for k in ('consultas', 'ultima', 'vias') if k in work}), cases.save())
+        progress = lambda told: (case.update({k: told[k] for k in ('consultas', 'ultima', 'vias') if k in told}), cases.save(), conversacion.keep(case, work.state(), self.clock()))
         work = Investigacion(told, Consultas(self, case=told), self.ask_ai, Freno(limit['turnos'], limit['maximo'], limit['atascada']),
                              [] if blind else memory.hints(case), progress)
+        if saved:
+            work.resume(saved)
         try:
             found = work.run()
         except (*politicas.ERRORS, TypeError, AttributeError, LookupError) as exc:
-            tries = case['fallos_ia'] = case.get('fallos_ia', 0) + 1
-            Casos.move(case, 'aplazada', self.clock(), 'La IA no contesta: ' + str(exc)[-120:])
             back = BACK.search(str(exc))
+            tries = case.get('fallos_ia', 0) + (not back)               # un límite de uso no es un fallo
+            if tries:
+                case['fallos_ia'] = tries
+            Casos.move(case, 'aplazada', self.clock(), 'Límite de uso de la IA: sigue donde estaba cuando vuelva.' if back else 'La IA no contesta: ' + str(exc)[-120:])
             case['no_antes'] = int(self.clock() + (min(int(back[1]) + 60, LONGEST) if back else WAITS[min(tries, len(WAITS)) - 1]))
             cases.data['ia_no_antes'] = case['no_antes']        # no es cosa de este caso: que esperen todos
             cases.save()
@@ -306,9 +323,11 @@ class Investigador:
         end = self.clock()
         cases.spent(end)
         cases.data['ciegas' if blind else 'hechas'] = cases.data.get('ciegas' if blind else 'hechas', 0) + 1
+        cases.data['turno'] = cases.data.get('turno', 0) + 1
         cases.data.pop('ia_no_antes', None)
-        case.pop('fallos_ia', None)
-        case.pop('a_ciegas', None)
+        for name in ('fallos_ia', 'a_ciegas', 'a_medias', 'al_empezar'):
+            case.pop(name, None)
+        conversacion.drop(case)
         if found['aplica']:
             with self.lock():
                 aplicabilidad.put(found['aplica'], set(self.exploited()), end)
@@ -347,15 +366,23 @@ class Investigador:
         if now - self.looked >= LOOK:
             self.looked = now
             self.recheck_labels(now)
+            self.read_quota(now)
+            self.first_pass(now)
             self.review(now)
+            self.coverage(now)
+        elif self.pending_pages:
+            self.first_pass(now)
         cases = Casos()
         self.review_day(cases, now)
         extra = cases.data.get('repaso', ['', 0])
         full = cases.spent(now) >= limit['al_dia'] + (extra[1] if extra[0] == cases.data['dia'] else 0)
         if cases.data.get('ia_no_antes', 0) > now:
             return False
-        blind = cases.data.get('ciegas', 0) < limit['a_ciegas'] and time.localtime(now).tm_hour not in KEPT         # repetir lo de antes tiene su propio límite
+        blind = cases.data.get('ciegas', 0) < limit['a_ciegas']         # repetir lo de antes tiene su propio límite
         case = self.next_case(cases, now, lambda c: blind if c.get('a_ciegas') else not full)
+        if case and case.get('a_medias'):       # mientras esperaba ha podido arreglarse
+            cases = self.review(now)
+            case = cases.rows[case['firma']] if cases.rows[case['firma']]['estado'] in OPEN else None
         if case:
             self.investigate(cases, case, now)
         return bool(case)
