@@ -307,7 +307,7 @@ class Atalaya:
 
     def create(self, spec, kind):
         listed = self.host('pveam', 'available', '--section', 'system', capture=True)
-        found = re.findall(r'debian-13-standard_\S+', listed)
+        found = re.findall(r'debian-13-standard_\S+_amd64\S*', listed)
         if not found:
             raise SystemExit('No hay plantilla de Debian 13 disponible (pveam update).')
         template, ct = sorted(found)[-1], str(spec['ct'])

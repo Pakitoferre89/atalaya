@@ -194,7 +194,7 @@ class Installing(Base):
     def test_from_scratch_creates_the_containers_and_runs_each_installer(self):
         self.host.answers = {'pct list': CTS, 'hostname -I': '10.0.0.9\n',
                              'pvesm status': 'Name Type Status\nlocal-lvm lvmthin active\n',
-                             'pveam available': 'system debian-13-standard_13.1-1_amd64.tar.zst\n'}
+                             'pveam available': 'system debian-13-standard_13.1-1_amd64.tar.zst amd64\nsystem debian-13-standard_13.1-1_arm64.tar.zst arm64\n'}
         app = self.app(['telegram', 'agentes'], 'avanzada',           # casillas y modo
                        '210', 'monitoring', 'local-lvm', 'vmbr0', 'dhcp',
                        '211', 'agentes', 'local-lvm', 'vmbr0', 'dhcp',
@@ -202,6 +202,7 @@ class Installing(Base):
         app.install()
         lines = self.host.lines()
         first = lambda part: next(i for i, line in enumerate(lines) if part in line)
+        self.assertFalse([line for line in lines if 'arm64' in line])       # Proxmox lista también la de otra arquitectura
         self.assertLess(first('pct create 210'), first('bash /opt/monitor-compose/install.sh'))
         self.assertLess(first('install.sh'), first('monitoring-71.py instalar 210'))
         self.assertLess(first('grafana-seguridad.py instalar'), first('grafana-elite.py instalar'))

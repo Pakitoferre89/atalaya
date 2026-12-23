@@ -1079,6 +1079,27 @@ Con un número detrás, solo ese equipo. Cada línea dice cuándo, qué, quién 
 acabó y, si hubo que recuperar, cómo. También sale lo que no se permitió y por qué. No contiene
 claves, correos ni direcciones IP.
 
+### El informe completo
+
+```bash
+python3 /opt/atalaya/inventory/informe.py informe.md
+```
+
+Vulnerabilidades por gravedad, aplicabilidad y equipo, cobertura, autonomía, investigaciones terminadas,
+propuestas abiertas y **qué haría la IA con cada decisión si activaras `actua` ahora**. Solo lee: usa el mismo
+código que decidiría de verdad, con todo lo que escribe desactivado. Contiene nombres de tus equipos, así que
+no lo publiques.
+
+### Examinar a la IA
+
+- `inventory/examen.py` repite fallos conocidos con nombres inventados. Sirve para saber si un cambio ha
+  empeorado algo.
+- `inventory/generalizacion.py` elige al azar problemas de tus equipos que nadie ha mirado. Escribes la
+  respuesta correcta a partir de las fuentes oficiales, la IA contesta sin verla y se comparan. No guarda
+  nada: esos problemas siguen en la cola.
+
+Los dos gastan cuota de la IA y van siempre los últimos.
+
 ### El almacenamiento del nodo
 
 Un thin pool lleno puede dañar todos los equipos a la vez. Al **85 %** de datos o de metadatos llega

@@ -13,7 +13,7 @@ INCLUDE = ('LICENSE', 'VERSION', 'README.md', 'GUIA.md', 'CHANGELOG.md', 'ROADMA
            'sandbox.py', 'verificacion.py', 'inteligencia.py', 'guardian.py', 'cerebro/*', 'lector/leer.py', 'telegram-elite.py', 'cloudflare-ip.py',
            'grafana-*.py', 'monitoring-71.py', 'inventory/analisis-central.py', 'upgrade/collector.py',
            'upgrade/instalador.py', 'upgrade/dashboards/agentes.json',
-           'inventory/config-pruebas.json', 'inventory/fuentes-grabadas.json', 'inventory/lecciones.json', 'inventory/test_*.py', 'inventory/simulador.py', 'inventory/examen.py', 'v7/root/**/*', 'ADRs/*.md', 'docs/*.svg', 'docs/*.png',
+           'inventory/config-pruebas.json', 'inventory/fuentes-grabadas.json', 'inventory/lecciones.json', 'inventory/test_*.py', 'inventory/simulador.py', 'inventory/examen.py', 'inventory/informe.py', 'inventory/generalizacion.py', 'v7/root/**/*', 'ADRs/*.md', 'docs/*.svg', 'docs/*.png',
            'tarjetas.py', 'atalaya-ui/*', 'inventory/certificados.txt', 'android/**/*')
 NEVER = {'v7/root/etc/machine-id'}
 OWNER = 'Pa' 'kitoferre89'          # la única mención: desde dónde se descarga
