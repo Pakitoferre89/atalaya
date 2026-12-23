@@ -2243,7 +2243,8 @@ class Rebuild(DeployBase):
         super().setUp()
         self.box = FakeBox()
         self.service.box = self.box
-        self.digests = '[]'
+        # Docker 29 da huella también a lo construido en casa: no sirve para distinguirlo.
+        self.services = dict(app=dict(build=dict(context='.')), db=dict(image='mysql:8'))
         self.left = []                  # fallos que siguen en la imagen reconstruida
         self.node.containers = lambda ct: [('tienda-app-1', 'sha256:nueva', 10)]
         self.node.scan_image = lambda ct, image, size: dict(Results=[dict(
@@ -2257,10 +2258,12 @@ class Rebuild(DeployBase):
 
         def run(ct, *args, **options):
             command = args[-1]
-            if '{{.Name}}' in command:
-                return '/tienda-app-1 tienda-app\n'
+            if 'compose config' in command:
+                return app.json.dumps(dict(services=self.services))
+            if 'com.docker.compose.service' in command:
+                return '/tienda-app-1 tienda-app app\n/tienda-bot-1 tienda-app bot\n/tienda-db-1 mysql:8 db\n'
             if 'RepoDigests' in command:
-                return self.digests
+                return '["tienda-app@sha256:propia"]'
             return plain(ct, *args, **options)
         self.node.run = run
 
@@ -2277,6 +2280,13 @@ class Rebuild(DeployBase):
         self.assertIn('Reconstruir', str(self.bot.calls))
         self.assertIn('Probado en un clon', self.bot.texts()[0])
 
+    def test_another_service_with_the_same_image_counts_and_the_database_does_not(self):
+        row = dict(paquete='zlib', version='1', corregida='2', prioridad='alta')
+        self.node.files[102] = app.json.dumps([
+            dict(row, fuente='Trivy / tienda-bot-1', cve='CVE-1'), dict(row, fuente='Trivy / tienda-db-1', cve='CVE-2')])
+        self.assertEqual(self.service.stale('tienda', app.DEPLOY['tienda'], NOW),
+                         ({'tienda-app-1', 'tienda-bot-1'}, {'CVE-1'}))
+
     def test_the_date_of_the_image_does_not_matter(self):
         """Un despliegue de hoy puede llevar la capa del sistema de hace meses: Docker la reutiliza."""
         self.assertEqual(len(self.offered()), 1)
@@ -2289,6 +2299,10 @@ class Rebuild(DeployBase):
         self.left = ['CVE-8']
         self.offered()
         self.assertIn('Quita 1 de los 2', self.bot.texts()[0])
+
+    def test_when_it_removes_them_all_it_says_so(self):
+        self.offered()
+        self.assertIn('Quita todos los fallos críticos o altos con corrección publicada (1).', self.bot.texts()[0])
 
     def test_if_the_trial_shows_it_removes_nothing_it_is_not_offered_nor_tried_again(self):
         self.left = ['CVE-9']
@@ -2316,7 +2330,7 @@ class Rebuild(DeployBase):
         self.assertIn('at', self.state['offers'][ident])
 
     def test_a_third_party_image_is_not_rebuilt(self):
-        self.digests = '["mysql@sha256:x"]'
+        self.services['app'] = dict(image='tienda-app')
         self.assertEqual(self.offered(), [])
 
     def test_without_a_fix_there_is_nothing_to_offer(self):

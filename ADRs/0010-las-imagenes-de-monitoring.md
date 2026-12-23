@@ -29,6 +29,8 @@ de hace meses, porque Docker la reutiliza; como solo se miraba la fecha de la im
 **Reconstruir las imágenes propias**
 
 - Cuenta que haya fallos con corrección, sea cual sea la fecha de la imagen.
+- Qué se construye en casa lo dice Compose (`build`). La huella de la imagen no sirve: desde Docker 29 la
+  llevan también las propias, y se tomaban por ajenas.
 - La imagen construida en el clon se analiza. Si no quita ninguno, no se ofrece ni se repite en 30 días.
 
 **El panel, al momento**

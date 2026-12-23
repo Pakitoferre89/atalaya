@@ -222,6 +222,19 @@ class Despliegues:
                                 f"'{{{{json .Manifest}}}}' '{image}'")
         return json.loads(remote)['digest']
 
+    def homemade(self, spec):
+        """Los contenedores del proyecto cuya imagen se construye en el propio CT.
+
+        Lo dice Compose. La huella de la imagen no sirve: desde Docker 29 también la llevan las
+        construidas en casa."""
+        services = json.loads(self.git(spec, 'docker compose config --format json'))['services']
+        lines = self.git(spec, "docker inspect --format '{{.Name}} {{.Config.Image}} "
+                               '{{index .Config.Labels "com.docker.compose.service"}}\' $(docker compose ps -q)')
+        rows = [line.strip().lstrip('/').split() for line in lines.split('\n')]
+        rows = [row for row in rows if len(row) == 3]
+        built = {image for _, image, service in rows if services.get(service, {}).get('build')}
+        return {name for name, image, _ in rows if image in built}
+
     @staticmethod
     def fixable(rows, containers):
         """Los CVE críticos o altos con corrección publicada que hay en esos contenedores."""
@@ -236,18 +249,7 @@ class Despliegues:
         have, published = self.heads(spec)
         if have != published:
             return None
-        running = self.git(spec, "docker inspect --format '{{.Name}} {{.Config.Image}}' "
-                                 f"$(docker compose ps -q {spec['service']})")
-        own = set()
-        for line in running.split('\n'):
-            container, _, image = line.strip().lstrip('/').partition(' ')
-            if not re.fullmatch(r'[\w./:-]+', image):
-                continue
-            digests = self.git(spec, "docker image inspect --format "
-                                     f"'{{{{json .RepoDigests}}}}' '{image}'")
-            if json.loads(digests):     # de terceros: la lleva new_images
-                continue
-            own.add(container)
+        own = self.homemade(spec)
         text = self.node.read(spec['ct'], self.central.FINDINGS)
         found, last = self.fixable(json.loads(text) if text else [], own), self.state.get('rebuilt', {}).get(name)
         if last and now - last['at'] < USELESS:

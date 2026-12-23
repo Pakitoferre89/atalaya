@@ -10,6 +10,7 @@ import concurrent.futures
 import contextlib
 import json
 import os
+import re
 import unittest
 from unittest import mock
 
@@ -36,6 +37,13 @@ class Noche(Escenario):
         house.bad.update({('libssl', '2'): 'bucle', ('postfix', '2'): 'servicio'})
         house.broken_rollback = {114}
         house.registry['mysql:8'] = 'sha256:nueva'
+        house.cts[102]['files'][central.FINDINGS] = json.dumps([dict(
+            fuente='Trivy / tienda-app-1', cve='CVE-5', paquete='zlib', version='1', corregida='2', prioridad='critica')])
+        for name, value in (('containers', lambda node, ct: [(n, n, 1) for n in house.cts[ct]['containers']]),
+                            ('scan_image', lambda node, ct, image, size: dict(Results=[dict(Vulnerabilities=[])]))):
+            patcher = mock.patch.object(central.Node, name, value)      # el análisis de lo construido en el clon
+            patcher.start()
+            self.addCleanup(patcher.stop)
         house.published['adguard'] = '0.108.0'
         self.mine = {ct: dict(machine.conf) for ct, machine in house.cts.items()}
 
@@ -103,9 +111,9 @@ class Noche(Escenario):
             if {k: machine.conf.get(k) for k in ('cores', 'memory', 'swap')} != \
                     {k: self.mine[ct].get(k) for k in ('cores', 'memory', 'swap')}:
                 found.append(f"CT {ct}: recursos sin devolver, {machine.conf['cores']} núcleos")
-        for ct, word in ((100, 'AdGuard'), (102, 'mysql:8')):
+        for ct, word in ((100, 'AdGuard'), (102, 'mysql:8|tienda: reconstruir')):
             changed = [when for when, who, what in house.touched if who == ct and what in ('app', 'imagen')]
-            told = [m['at'] for m in house.messages.values() if word in m['first'] and 'Se aplicará sola' in m['first']]
+            told = [m['at'] for m in house.messages.values() if re.search(word, m['first']) and 'Se aplicará sola' in m['first']]
             if changed and not any(at < changed[0] for at in told):
                 found.append(f'CT {ct}: aplicado sin aviso entregado')
         found += [f"actuación sin cerrar: {op['tipo']} del CT {op['ct']}" for op in historial.Journal().open()]

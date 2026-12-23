@@ -453,7 +453,8 @@ class Programacion:
                 self.tried(name, flaws, now)
                 self.due('reconstruir-' + name, None, now)
                 continue
-            effect = (f'Quita {gone} de los {len(flaws)} fallos críticos o altos con corrección publicada.'
+            effect = (f'Quita todos los fallos críticos o altos con corrección publicada ({gone}).'
+                      if gone == len(flaws) else f'Quita {gone} de los {len(flaws)} fallos críticos o altos con corrección publicada.'
                       if gone else f'Su imagen tiene {len(flaws)} fallos críticos o altos con corrección '
                       'publicada. Los que vengan dentro de la propia base pueden seguir.')
             card = (f'🔵 <b>{html.escape(short(name))}: reconstruir</b>\n\n{effect} '

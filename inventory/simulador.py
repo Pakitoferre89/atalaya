@@ -374,8 +374,12 @@ class Casa:
         if '.State.Status' in line:
             return ''.join(f"{c['state']} {c['health']}".strip() + '\n' for c in items.values())
         composed = {n: c for n, c in machine['containers'].items() if c.get('ref')}
+        if 'compose config' in line:
+            return json.dumps(dict(services={self.service(n): dict(build='.') if '/' not in self.tag(n) and ':' not in
+                                             self.tag(n) else dict(image=self.tag(n)) for n in items}))
         if 'com.docker.compose.service' in line:
-            return ''.join(f"/{n} {c['ref']} {c['service']}\n" for n, c in composed.items())
+            return ''.join(f"/{n} {c.get('ref') or self.tag(n)} {c.get('service') or self.service(n)}\n"
+                           for n, c in machine['containers'].items())
         if 'compose exec -T collector' in line:             # qué piezas de Monitoring contestan
             return ''.join(c['service'] + '\n' for n, c in composed.items()
                            if n in alive and self.bad.get(c['image']) != 'mudo')
@@ -405,11 +409,13 @@ class Casa:
             return ''
         if 'imagetools' in line:
             tag = re.search(r"'([\w./:-]+)'$", line)[1]
+            if tag not in self.registry:
+                raise Falla('no existe en el registro')
             return json.dumps(dict(digest=self.registry[tag]))
         if '.RepoDigests' in line:
             tag = re.search(r"'([\w./:-]+)'$", line)[1]
             used = [c['image'] for n, c in machine['containers'].items() if self.tag(n) == tag]
-            return json.dumps([f'{tag}@{used[0]}'] if used and tag in self.registry else [])
+            return json.dumps([f'{tag}@{used[0]}'] if used else [])         # Docker 29: también las propias
         if "'{{.Image}} {{.Config.Image}}'" in line:
             return ''.join(f'{c["image"]} {self.tag(n)}\n' for n, c in items.items())
         if "'{{.Name}} {{.Config.Image}}'" in line:
@@ -448,6 +454,10 @@ class Casa:
                     machine.inside['web'] = how != 'web'
             return ''
         raise AssertionError(f'docker sin simular: {line[:200]}')
+
+    @staticmethod
+    def service(name):
+        return name.split('-')[-2] if name.count('-') > 1 else name
 
     @staticmethod
     def tag(name):
