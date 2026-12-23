@@ -1,0 +1,34 @@
+// El cuaderno en el teléfono: los mismos datos que en el PC (cuaderno.js) con las piezas de esta vista.
+const tonoMovil = t => ({viola: 'info', viejo: 'warn'}[t] || t);
+const cifraMovil = c => ({titulo: c.label, texto: String(c.texto ?? c.v ?? '—'), tono: tonoMovil(c.tono || ''), nota: c.nota || '', vs: [], url: c.va ? `/d/infra-agentes?dtab=${encodeURIComponent(c.va)}` : ''});
+const icoCaso = {good: 'bien', bad: 'aviso', warn: 'aviso', viejo: 'aviso', viola: 'lupa', info: 'chispa', idle: 'info'};
+const listaCuaderno = (b, parte, v) => {
+  const filas = PREPARA[parte](v);
+  if (!filas.length) return bloque(b, `<p class="tranquilo">${ico('bien')}${NADA[parte]}</p>${v.activa === false ? `<p class="nada">${DIBUJOS.apagada}</p>` : ''}`);
+  return listado(b, 'filas', filas.map(f => `<li class="${tonoMovil(f.tono)}" data-fila="${h.esc(f.estado)}"><details data-k="${h.esc(parte + f.k)}"><summary>${
+    cara(icoCaso[f.tono] || 'chispa', tonoMovil(f.tono), f.titulo, `${h.esc([f.sub, f.estado].filter(Boolean).join(' · '))}${f.nota && parte === 'reparacion' && (f.quitados || f.estado === 'El fallo sigue') ? ` · <em class="${f.quitados ? 'good' : ''}">${h.esc(f.nota)}</em>` : ''}`)}</summary>
+    <div class="dentro"><dl class="ayuda">${[...f.detalle, ...f.lados].map(([t, d]) => `<dt>${h.esc(t)}</dt><dd>${d}</dd>`).join('')}</dl>${f.url ? ancla(f.url, 'abrir', h.esc(f.boton)) : ''}</div></details></li>`),
+    {estados: [...new Set(filas.map(f => f.estado))].slice(0, 8), cuenta: true});
+};
+const diasMovil = (v, titulo) => bloque({titulo}, columnasDias(v.dias));
+
+const CUADERNO = {
+  hoy: v => {
+    const r = repaso(v);
+    return cifras(CUENTAS.hoy(v).map(cifraMovil)) + `<section class="card cifras"><div class="rejilla">${CUENTAS.hoy2(v).map(c => dato({...cifraMovil(c), nota: ''})).join('')}</div></section>` + diasMovil(v, 'Eliminados y verificados · 14 días')
+      + bloque({titulo: `${r.titulo}${r.cuando ? ' · ' + r.cuando : ''}`}, (r.nada ? `<p class="nada">${r.nada}</p>` : `<dd class="placas izq">${r.frases.map(([t, tono]) => punto(tono, t)).join('')}</dd>`)
+        + (r.pendientes.length ? `<ul class="filas">${r.pendientes.map(p => `<li class="${tonoMovil(TONO_CASO[p.estado] || 'warn')}"><div class="ficha">${cara('aviso', tonoMovil(TONO_CASO[p.estado] || 'warn'), p.que, h.esc([p.estado, p.cambio].filter(Boolean).join(' · ')))}</div></li>`).join('')}</ul>` : ''));
+  },
+  investigaciones: (v, b) => cifras(CUENTAS.investigaciones(v).map(cifraMovil)) + listaCuaderno({...b, titulo: v.actua ? 'Investigaciones' : 'Investigaciones · solo observa'}, 'investigaciones', v),
+  reparacion: (v, b) => cifras([{titulo: 'Fallos eliminados y verificados', texto: String(v.eliminadas), tono: v.eliminadas ? 'good' : '', nota: `${varios(v.criticas, 'crítico', 'críticos')} · ${varios(v.altas, 'alto', 'altos')} · en 30 días`, vs: [], url: ''}])
+    + diasMovil(v, 'Por día · 30 días') + `<section class="card cifras"><div class="rejilla">${CUENTAS.reparacion(v).map(c => dato(cifraMovil(c))).join('')}</div>${ancla('/d/infra-seguridad', 'abrir', 'Ver los que quedan en Seguridad')}</section>`
+    + (v.vueltas.length ? bloque({titulo: 'Han vuelto'}, `<ul class="filas">${v.vueltas.map(x => `<li class="bad"><div class="ficha">${cara('aviso', 'bad', x.que, h.esc(`${x.paquete} · ${fecha(x.hora)}`))}</div></li>`).join('')}</ul>`) : '')
+    + listaCuaderno({...b, titulo: 'Correcciones realizadas'}, 'reparacion', v),
+  aprendizaje: (v, b) => cifras(CUENTAS.aprendizaje(v).map(cifraMovil)) + listaCuaderno({...b, titulo: 'Lo que recuerda'}, 'aprendizaje', v)
+};
+function cuadernoMovil(b, D) {
+  const v = leerHoja({[HOJA]: D[b.cfg.ref]}, b.cfg.parte);
+  if (!v) return bloque({titulo: 'Atalaya'}, `<p class="nada">${llegando ? 'Cargando…' : DIBUJOS.tira}</p>`);
+  const viejo = caduco(v, Date.now() / 1000);
+  return (viejo ? `<p class="card aviso">${ico('aviso')}${viejo}</p>` : '') + CUADERNO[b.cfg.parte](v, b);
+}

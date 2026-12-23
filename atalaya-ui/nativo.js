@@ -403,6 +403,7 @@ function listaPanorama(b, D) {
 function panorama(b, D) {
   const cfg = b.cfg;
   if (cfg.tipo === 'cifras') return cfg.cards.map(c => tarjeta(D, c));
+  if (cfg.tipo === 'cuaderno') return cuadernoMovil(b, D);
   if (llegando && !['ref', 'refs', 'series', 'items'].some(k => [cfg[k] || []].flat(2).some(ref => D[ref]))) return bloque(b, sinNada(b));
   if (cfg.tipo === 'lista') return listaPanorama(b, D);
   const llamar = s => (cfg.traduce || {})[nombrar(s, cfg.nombre)] || nombrar(s, cfg.nombre), pon = v => h.esc(cifraCorta(v) + (cfg.unit ? ' ' + cfg.unit : ''));

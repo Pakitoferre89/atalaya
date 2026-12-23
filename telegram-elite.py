@@ -377,7 +377,43 @@ def stamp(now):
     return local(now).strftime('%d/%m · %H:%M')
 
 
-def summary(prometheus, loki, patches, names, opened, now, hourly=(), cloudflare=True, proxy=True):
+def own_activity(get, now):
+    """Lo último que ha contado el agente del nodo, o None. Lo escribe bot/cuaderno.py."""
+    try:
+        found = get(LOKI + 'query_range?' + urllib.parse.urlencode(
+            {'query': '{job="infra_atalaya", tipo="hoy"}', 'limit': 1, 'start': int(now) - 86400, 'end': int(now) + 60}))['result']
+        return json.loads(found[0]['values'][0][1])
+    except (LookupError, ValueError, TypeError):
+        return None
+
+
+def many(number, one, more):
+    return f'{number} {one if number == 1 else more}'
+
+
+def alone(own, now):
+    """Lo que Atalaya ha hecho sin ti desde ayer: (texto, frase corta para la imagen)."""
+    review = own.get('repaso') or {}
+    if now - review.get('hora', 0) > 20 * 3600:
+        return '🤖 <b>Por su cuenta:</b> la revisión de hoy no ha llegado', ''
+    done = [many(review['cambios'], 'cambio correcto', 'cambios correctos') if review['cambios'] else '',
+            many(review['fallidos'], 'fallido', 'fallidos') if review['fallidos'] else '',
+            many(review['eliminadas'], 'fallo eliminado y verificado', 'fallos eliminados y verificados') if review['eliminadas'] else '']
+    lines = [', '.join(filter(None, done)) or 'sin cambios']
+    if review.get('investigadas'):
+        lines.append(many(review['investigadas'], 'problema investigado', 'problemas investigados')
+                     + (', ' + many(review['resueltas'], 'resuelto', 'resueltos') if review.get('resueltas') else ''))
+    left = [f"{review['total']} sin resolver" if review.get('total') else '',
+            many(own['aprobacion'], 'espera tu botón', 'esperan tu botón') if own.get('aprobacion') else '',
+            f"{own['verificar']} por verificar" if own.get('verificar') else '']
+    if any(left):
+        lines.append('Queda: ' + ' · '.join(filter(None, left)))
+    lines += ['⚠️ ' + str(text) for text in review.get('sin_ejecutar', [])[:4]]
+    short = many(review['eliminadas'], 'fallo eliminado', 'fallos eliminados') if review['eliminadas'] else ''
+    return '🤖 <b>Por su cuenta:</b> ' + '\n      '.join(html.escape(line, quote=False) for line in lines), short
+
+
+def summary(prometheus, loki, patches, names, opened, now, hourly=(), cloudflare=True, proxy=True, own=None):
     """La tarjeta de las 09:00. Lo que no se usa (webs, ataques) no se cuenta."""
     counted = 'Bloqueos 24 h' if cloudflare else 'Intentos 24 h'
     attacked = cloudflare or proxy
@@ -400,6 +436,8 @@ def summary(prometheus, loki, patches, names, opened, now, hourly=(), cloudflare
         '🔧 <b>Parches de ayer y hoy</b>\n'
         + (f"<blockquote>{esc(chr(10).join(patched))}</blockquote>" if patched else 'ninguno'),
         f"🔒 <b>Seguridad pendiente:</b> {esc(', '.join(pending) or 'nada')}"]
+    told, removed = alone(own, now) if own else ('', '')
+    parts.insert(-1, told)
     total = round(sum(v for _, v in blocks))
     up = sorted(((value, labels.get('web', '-')) for labels, value in
                  prometheus('avg by(web)(avg_over_time(probe_success[24h]))')))
@@ -410,6 +448,8 @@ def summary(prometheus, loki, patches, names, opened, now, hourly=(), cloudflare
     else:
         title, tone = 'Todo en orden', 'good'
     rows = [('good', line[2:], 'Parche de ayer u hoy') for line in patched[:3]]
+    if removed:
+        rows.append(('good', removed, 'Comprobado en un análisis posterior'))
     if pending:
         rows.append(('warn', 'Seguridad pendiente', ', '.join(pending)))
     art = dict(summary=True, tone=tone, title=title, subtitle='Resumen de las últimas 24 horas',
@@ -425,7 +465,8 @@ def summary(prometheus, loki, patches, names, opened, now, hourly=(), cloudflare
     if down:
         short += '\nCaídas: ' + esc(', '.join(down))
     return {'text': '📋 <b>Resumen diario</b>\n\n' + '\n\n'.join(filter(None, parts)), 'caption': short, 'art': art,
-            'buttons': [{'text': 'Abrir panel', 'url': f'{GRAFANA}/d/infra-inicio'}]}
+            'buttons': [{'text': 'Abrir panel', 'url': f'{GRAFANA}/d/infra-inicio'}]
+            + ([{'text': 'Ver las investigaciones', 'url': f'{GRAFANA}/d/infra-agentes?dtab=Investigaciones'}] if own else [])}
 
 
 # --- La tarjeta -----------------------------------------------------------
@@ -601,7 +642,7 @@ def run(path, get, send_card, now, lookup=None, cloudflare=True):
             except Exception:       # sin la curva, el resumen sale igual
                 hourly = []
             extra.append(summary(lambda expr: rows(PROMETHEUS, expr), loki, patches, names,
-                                 state.get('open', {}), now, hourly, cloudflare, proxy))
+                                 state.get('open', {}), now, hourly, cloudflare, proxy, own_activity(get, now)))
             state['summary'] = today
     except Exception as exc:
         print('Loki:', type(exc).__name__, getattr(exc, 'code', ''), file=sys.stderr)

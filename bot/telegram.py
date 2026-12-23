@@ -15,7 +15,8 @@ from pathlib import Path
 
 import politicas
 import recuperacion
-from .comun import APPS, CFG, DEPLOY, PLANNED, VALID, keyboard, market
+from .comun import APPS, CFG, DEPLOY, FIXES, PLANNED, VALID, keyboard, market
+from .sincronia import CHECKING, Cola
 from .textos import reason
 
 MARKS = {'🟢': 'good', '✅': 'good', '🟠': 'warn', '🟡': 'warn', '⚠': 'warn', '🔴': 'bad', '❌': 'bad',
@@ -139,10 +140,10 @@ class Telegram:
         sent = self.post('sendMessage', body)
         return sent.get('message_id') if isinstance(sent, dict) else None
 
-    def notify(self, text, markup=None):
+    def notify(self, text, markup=None, ct=None):
         """Un resultado: se guarda antes de enviarlo y, si Telegram no contesta, se repite."""
         self.said.append(text)
-        self.outbox.put(text, **({'botones': markup} if markup else {}))
+        self.outbox.put(text, **({'botones': markup} if markup else {}), **({'cola': ct} if ct else {}))
         self.deliver()
 
     def deliver(self, now=None):
@@ -166,7 +167,9 @@ class Telegram:
         else:
             body['disable_web_page_preview'] = True
         try:
-            self.post(method, body)
+            sent = self.post(method, body)
+            if item.get('cola') and isinstance(sent, dict) and CHECKING in item['texto']:
+                Cola().update(item['cola'], mensaje=sent.get('message_id'), texto=item['texto'], botones=item.get('botones'))
         except urllib.error.HTTPError as exc:
             if exc.code != 400:
                 raise
@@ -194,17 +197,17 @@ class Telegram:
             self.post('editMessageText', body)
         except OSError as exc:
             if sure and getattr(exc, 'code', None) != 400:
-                self.outbox.put(text, mensaje=message)
+                self.outbox.put(text, mensaje=message, **({'botones': markup} if markup else {}))
 
-    def offer(self, kind, target, text, now, button='Actualizar', link='', **extra):
+    def offer(self, kind, target, text, now, button='Actualizar', link='', sure=False, **extra):
         ident = secrets.token_urlsafe(9)
-        markup = keyboard((button, 'a:' + ident))
+        markup = keyboard((button, ('c:' if sure else 'a:') + ident), *([('Cancelar', 'x:' + ident)] if sure else []))
         if link:
             markup['inline_keyboard'].append([{'text': 'Ver cambios en GitHub', 'url': link}])
         message = self.say(text, markup)
         self.withdraw(kind, target, REPLACED)
         self.state.setdefault('offers', {})[ident] = dict(kind=kind, target=target, text=text, made=now,
-                                                          confirm=False, message=message, **extra)
+                                                          confirm=sure, message=message, **extra)
         self.save()
 
     def withdraw(self, kind, target, why=DONE):
@@ -255,6 +258,10 @@ class Telegram:
         if action == 'n':               # «Todavía no»: vuelve la tarjeta del bloqueo
             return self.edit(where, '🔴 <b>Sigue bloqueado</b>\nCuando lo hayas revisado, pulsa el botón.',
                              keyboard(('Ya lo he revisado', 'r:' + ident)))
+        if action == 'v':
+            return self.ask_back(ident, now)
+        if action in FIXES:
+            return self.fix_pressed(action, ident, where, now)
         if action in ('r', 'R'):
             return self.reviewed(ident, where, sure=action == 'R')
         if not offer or now - offer['made'] > (PLANNED if 'at' in offer else VALID):

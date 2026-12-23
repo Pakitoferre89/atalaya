@@ -49,8 +49,8 @@ class Integration(base.DeployBase):
         super().setUp()
         self.hub = self.service.hub = Hub(self.node)
         self.box = self.service.box = Box()
-        self.service.counted = lambda *args: 3
-        self.service.remaining = lambda clone, containers: set()
+        self.found = dict(fuera=[], claves=[], siguen=[], nuevos=[], ciegas=[])
+        self.service.examine = lambda ct, clone, parts: self.found
         for switch in (mock.patch.dict(app.CFG, sandbox=dict(activo=True, automatico=True)),
                        mock.patch.dict(central.CFG, no_parchear=[])):
             switch.start()
@@ -156,10 +156,17 @@ class ByHand(Integration):
         self.assertIn('sin desplegar', self.bot.texts()[-1])
 
     def test_when_it_leaves_more_flaws_or_nobody_knows(self):
-        self.service.remaining = lambda clone, containers: {'1', '2', '3', '4'}
+        self.found['nuevos'] = [dict(componente='tienda-app-1', paquete='x', cve='CVE-7', prioridad='alta')]
         self.assertFalse(self.alone())
-        self.service.remaining = lambda clone, containers: None
+        self.assertIn('CVE-7', self.bot.texts()[-1])
+        self.found = None
         self.assertFalse(self.alone())
+
+    def test_what_the_trial_removed_is_told_and_will_be_demanded(self):
+        self.found.update(fuera=[dict(componente='tienda-app-1', paquete='x', cve='CVE-7', prioridad='alta')],
+                          claves=['tienda-app-1|x|CVE-7'])
+        self.assertEqual(self.look()['esperado'], ['tienda-app-1|x|CVE-7'])
+        self.assertIn('Quita 1 alto', self.bot.texts()[-1])
 
     def test_without_a_trial(self):
         self.box.result['tested'] = False

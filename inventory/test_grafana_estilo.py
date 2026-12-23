@@ -48,6 +48,13 @@ class Tabs(unittest.TestCase):
             self.assertEqual(doc['spec']['title'], self.old[uid]['title'])
             self.assertEqual(doc['spec']['layout']['kind'], 'TabsLayout')
 
+    def test_applied_changes_are_marked_on_the_time_charts(self):
+        for uid in ('infra-pve', 'infra-seguridad', 'infra-servicios'):
+            note, = self.new[uid]['spec']['annotations']
+            self.assertEqual((note['kind'], note['spec']['query']['group']), ('AnnotationQuery', 'loki'))
+            self.assertIn('tipo="cambio"', note['spec']['legacyOptions']['expr'])
+        self.assertEqual(self.new['infra-inicio']['spec']['annotations'], [])
+
     def test_no_panel_or_query_is_lost(self):
         for uid, doc in self.new.items():
             before = sorted((p['title'], tuple(t['expr'] for t in p.get('targets', [])))

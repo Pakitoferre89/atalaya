@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 import politicas
+from . import comprobacion
 from .comun import (
     AGENTS, APPS, DEPLOY, KEEP, MONITOR, PLANNED, PUSH, REMIND, VALID, WAIT, automatic, keyboard, market, newer)
 from .telegram import DONE, REPLACED
@@ -36,7 +37,7 @@ class Programacion:
         if not automatic() or not passed or hand or no and no.code in ('excluido', 'monitoring') \
                 or self.state.get('vetoed', {}).get(key) == pin:
             more = dict(pin=pin) if kind in ('plataforma', 'sobra', 'propias') else {}        # hay que saber cuáles son
-            more.update({k: v for k, v in facts.items() if k in ('pull', 'sha')})
+            more.update({k: v for k, v in facts.items() if k in ('pull', 'sha', 'esperado', 'caso')})
             wait = f'\n\n👤 <b>Espera tu botón.</b> {html.escape(hand)}' if hand and passed and automatic() else ''
             return self.offer(kind, target, card + self.tested(trial) + wait, now, button, link, **more)
         at = self.slot(facts, now)
@@ -111,6 +112,8 @@ class Programacion:
             return int(offer['target'])
         if offer['kind'] in ('plataforma', 'propias'):
             return MONITOR
+        if offer['kind'] == 'reversion':
+            return offer['ct']
         known = DEPLOY if offer['kind'] in PROJECT else APPS
         return known.get(str(offer['target']).split('|')[0], {}).get('ct')
 
@@ -234,13 +237,14 @@ class Programacion:
         self.said = []
         self.order = dict(who='programada', at=offer['at'], base=now - self.clock()) if scheduled \
             else dict(who='boton')
+        self.giving = offer
         try:
             self.execute(offer, now)
         except politicas.Refused as no:         # ha dejado de poderse mientras esperaba su turno
             self.state.setdefault('offers', {})[scheduled] = dict(offer, waits=no.text)
             self.said = []
         finally:
-            self.order = dict(who='boton')
+            self.order, self.giving = dict(who='boton'), None
         self.state.pop('running', None)
         self.save()
         if where and scheduled in self.state.get('offers', {}):
@@ -424,13 +428,13 @@ class Programacion:
                     return dict(event, estado='integrado')
         return event
 
-    def push(self, events, start):
+    def push(self, events, start, **labels):
         values = [[str(start + i), json.dumps(event, ensure_ascii=False)]
                   for i, event in enumerate(events)]
         self.node.run(MONITOR, 'sh', '-c',
                       'cd /opt/monitor-compose && exec docker compose exec -T collector '
                       'python -c "$1"', 'sh', PUSH,
-                      input=json.dumps({'streams': [{'stream': {'job': 'infra_agente'},
+                      input=json.dumps({'streams': [{'stream': labels or {'job': 'infra_agente'},
                                                      'values': values}]}))
 
     def new_images(self, now):
@@ -492,7 +496,8 @@ class Programacion:
             trial = self.rehearse_rebuild(name, spec, now, own, left)
             if trial is WAIT:
                 continue
-            gone = len(flaws - left[0]) if left and left[0] is not None else None
+            result = left[0] if left else None
+            gone = len(flaws & {row['cve'] for row in result['fuera']}) if result else None
             if gone == 0:                   # reconstruir no los quita: no se molesta con eso
                 self.tried(name, flaws, now)
                 self.due('reconstruir-' + name, None, now)
@@ -506,7 +511,8 @@ class Programacion:
             if self.failed(trial):
                 self.refuse('reconstruir', name, card, trial)
             else:
-                self.propose('reconstruir', name, card, trial, now, 'Reconstruir', 'si')
+                self.propose('reconstruir', name, card, trial, now, 'Reconstruir', 'si', hand=self.why_not(result),
+                             esperado=comprobacion.promised(result))
             self.mark('reconstruir-' + name, 'si', now)
         self.save()
 
@@ -560,6 +566,8 @@ class Programacion:
                 self.strip(offer, now)
             elif offer['kind'] == 'sistema' and int(offer['target']) in cts:
                 self.raise_release(offer, now)
+            elif offer['kind'] == 'reversion' and offer['ct'] in cts:
+                self.go_back(offer, now)
             else:
                 self.notify('No se ha hecho nada: ese equipo no está disponible.')
         except politicas.Refused as no:

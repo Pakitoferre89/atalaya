@@ -11,6 +11,7 @@ import time
 
 import historial
 import politicas
+from bot import sincronia
 
 RECENT = 3600           # con más, volver al snapshot perdería demasiado
 PATIENCE = 300          # lo que se espera a que un CT se asiente tras un cambio
@@ -135,7 +136,7 @@ def _resolve(node, policy, op, sleep, now):
         return (f"🟡 {_title(node, op)}\nCT {ct} · {html.escape(str(op.get('tipo')))}\n"
                 'No se había cambiado nada. Se intentará otra vez.')
     recent = 0 <= now - changed[0] < RECENT
-    whole = op.get('tipo') in ('parches', 'app', 'plataforma', 'propias', 'sobra', 'sistema') \
+    whole = op.get('tipo') in ('parches', 'app', 'plataforma', 'propias', 'sobra', 'sistema', 'reversion') \
         or any(step == 'base de datos' for step, _ in op['pasos'])
     if not whole or not recent or not there:
         _resources(node, ct, op)
@@ -160,6 +161,7 @@ def _resolve(node, policy, op, sleep, now):
                                  fallidos=op.get('pedidos') if same else None))
         again = 'Es la segunda vez: no se repite hasta que haya otra versión.' if same \
             else 'Se intentará otra vez la próxima noche.'
+    sincronia.note(ct, op.get('tipo'), now, op['inicio'], op['id'])
     policy.journal.close(op['id'], ct, 'deshecho', 'Se cortó a medias.', cortada=True,
                          recuperacion='vuelta al snapshot, comprobado')
     with contextlib.suppress(*politicas.ERRORS):

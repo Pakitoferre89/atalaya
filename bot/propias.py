@@ -12,6 +12,7 @@ import sys
 import urllib.request
 
 import politicas
+from . import comprobacion
 from .comun import MONITOR, Untouched, WAIT, parts
 from .plataforma import CFG, HOME, REF, TIMERS, WHERE
 
@@ -67,7 +68,7 @@ class Propias:
     def new_homegrown(self, now):
         if MONITOR not in dict(self.machines()) or self.locked(MONITOR):
             return
-        rows = json.loads(self.node.read(MONITOR, self.central.FINDINGS) or '[]')
+        rows = self.listed(MONITOR) or []
         if not any(row.get('fuente') in [f'Trivy / infra-monitor-{service}-1' for service in OWN] for row in rows):
             return
         images = self.homegrown()
@@ -85,14 +86,16 @@ class Propias:
         trial = self.rehearse_homegrown(pin, images, flaws, left)
         if trial is WAIT:
             return
-        gone = len(flaws) - len(left[0]) if left and left[0] is not None else len(flaws)
+        result = left[0] if left else None
+        gone = len(flaws & {row['cve'] for row in result['fuera']}) if result else len(flaws)
         card = (f'🔵 <b>Monitoring: imágenes propias</b>\nCT {MONITOR}\n\n<blockquote>El recolector y la IA, reconstruidos\n'
                 f'{LIBRARY} {version}</blockquote>\nQuita {gone} fallo{"s" * (gone != 1)} grave{"s" * (gone != 1)}. Mientras se cambia, '
                 'un par de minutos sin medidas nuevas.')
         if self.failed(trial):
             self.refuse('propias', 'monitoring', card, trial)
         else:
-            self.propose('propias', 'monitoring', card, trial, now, 'Reconstruir', pin)
+            self.propose('propias', 'monitoring', card, trial, now, 'Reconstruir', pin, hand=self.why_not(result),
+                         esperado=comprobacion.promised(result))
         self.mark('propias-monitoring', pin, now)
         self.save()
 
@@ -104,21 +107,21 @@ class Propias:
         def check(clone):
             reasons = self.silent(clone, wanted) + self.ciphering(clone)
             if not reasons:
-                left.append(self.remaining(clone, set(images)))
-                if left[0] is not None and len(left[0]) >= len(flaws):
+                left.append(self.examine(MONITOR, clone, set(images)))
+                if left[0] and not flaws & {row['cve'] for row in left[0]['fuera']}:
                     reasons.append('la imagen nueva no quita fallos')
             return reasons
 
         return self.rehearse(MONITOR, dict(
-            services=TIMERS, online=[self.inside(WHERE, recipe(*pin.split(), images.values()))],
+            objetivo='imágenes propias de Monitoring', services=TIMERS, online=[self.inside(WHERE, recipe(*pin.split(), images.values()))],
             start=[f"ip addr add {CFG['monitoring_ip']}/32 dev lo 2>/dev/null || true",
                    self.inside(WHERE, PLACE + ' && docker compose up -d')], check=check))
 
     def renew(self, offer, now):
         dot, text = self.change(MONITOR, 'propias', 'reconstruir el recolector y la IA',
-                                lambda op: self.renewing(op, offer['pin'], now))
+                                lambda op: self.renewing(op, offer['pin'], now), offer.get('esperado', ()))
         self.tell(dot, 'Monitoring: imágenes propias' + (' reconstruidas' if dot == '🟢' else ''), text,
-                  'Monitoring · imágenes propias', now)
+                  'Monitoring · imágenes propias', now, MONITOR)
         self.show(dot, MONITOR)
 
     def renewing(self, op, pin, now):

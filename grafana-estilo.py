@@ -92,7 +92,7 @@ def style_stat(panel):
     loki = (panel.get('datasource') or {}).get('uid') == 'infra-loki'
     if title in HISTORY and targets and not loki:
         options.update(graphMode='area', justifyMode='auto')
-        panel.update(timeFrom='24h', hideTimeOverride=True)
+        panel.update(timeFrom='24h', hideTimeOverride=True, maxDataPoints=1440)     # un punto por minuto: la cifra es la de ahora
         for target in targets:
             target.update(instant=False, range=True)
 
@@ -268,6 +268,20 @@ def distribute(doc):
     return [(name, compact(groups[name])) for name, _ in rules if groups[name]]
 
 
+# Los cambios que aplica Atalaya, marcados en las gráficas donde ayudan a entender un salto. Los escribe bot/actividad.py.
+MARKED = ('infra-pve', 'infra-servicios', 'infra-seguridad')
+
+
+def changes_note():
+    ask = '{job="infra_atalaya", tipo="cambio"} | json'
+    return {'kind': 'AnnotationQuery', 'spec': {
+        'name': 'Cambios de Atalaya', 'enable': True, 'hide': False, 'iconColor': '#0aac23', 'builtIn': False,
+        'query': {'kind': 'DataQuery', 'group': 'loki', 'version': 'v0', 'datasource': {'name': 'infra-loki'},
+                  'spec': {'expr': ask, 'queryType': 'range', 'refId': 'Anno'}},
+        'legacyOptions': {'expr': ask, 'maxLines': 200, 'titleFormat': '{{que}} · {{equipo}}', 'textFormat': '{{resultado}} {{motivo}}',
+                          'tagKeys': ''}}}
+
+
 def tabbed(doc):
     elements, tabs = {}, []
     for name, cells in distribute(doc):
@@ -288,7 +302,7 @@ def tabbed(doc):
             'metadata': {'name': doc['uid']},
             'spec': {
                 'title': doc['title'], 'tags': doc.get('tags', []), 'links': links,
-                'annotations': [], 'editable': True, 'preload': False,
+                'annotations': [changes_note()] if doc['uid'] in MARKED else [], 'editable': True, 'preload': False,
                 'cursorSync': {1: 'Crosshair', 2: 'Tooltip'}.get(doc.get('graphTooltip'), 'Off'),
                 'variables': [variable(v) for v in doc.get('templating', {}).get('list', [])],
                 'timeSettings': {

@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 import politicas
+from . import comprobacion, reversion
 from .comun import AGENTS, APPS, BACK, COMMUNITY, COMPILERS, Untouched, WAIT
 
 # Utilidades de consola que trae la plantilla de Proxmox y las bibliotecas que solo usan ellas.
@@ -54,6 +55,9 @@ class Limpieza:
         out = self.node.run(ct, 'dpkg-query', '-W', '-f', '${Package} ${db:Status-Status}\n')
         return {line.split()[0] for line in out.splitlines() if line.endswith(' installed')}
 
+    def manual_packages(self, ct):
+        return set(self.node.run(ct, 'apt-mark', 'showmanual').split())
+
     def unused_languages(self, ct, installed):
         """Los del CT de agentes que no necesita ningún repositorio. Sin saber cuáles usan, ninguno."""
         used = json.loads(self.node.read(ct, USED) or 'null')
@@ -66,7 +70,7 @@ class Limpieza:
 
     def spare(self, ct, machine):
         """(lo que se pide quitar, todo lo que se iría, sus fallos), o None si no hay nada que ganar."""
-        rows = [row for row in json.loads(self.node.read(ct, self.central.FINDINGS) or '[]')
+        rows = [row for row in self.listed(ct) or []
                 if row.get('fuente') == OWN and row.get('prioridad') in ('critica', 'alta')
                 and row.get('corregida', '—') == '—']       # con parche no hace falta quitarlo
         flawed = {str(row.get('paquete')).split(' (')[0] for row in rows}
@@ -85,7 +89,7 @@ class Limpieza:
         asked = tools
         languages = self.unused_languages(ct, installed) if machine == AGENTS else []
         if languages:
-            by_hand = set(self.node.run(ct, 'apt-mark', 'showmanual').split())
+            by_hand = self.manual_packages(ct)
             more = self.removal(ct, every + languages, orphans=True)
             if not any(KEEP.match(p) for p in more) and more & by_hand <= ALONG | set(languages):
                 asked, gone = every + languages, more
@@ -131,9 +135,12 @@ class Limpieza:
                 pin = self.sealed(*found[:2]) if found else None
                 if not found:
                     self.state.get('spares', {}).pop(str(ct), None)
+                    if any(o['kind'] == 'sobra' and str(o['target']) == str(ct) and o.get('caso') for o in self.state.get('offers', {}).values()):
+                        continue            # lo ofreció una investigación: sigue esperando tu botón
                 if not self.due(f'sobra-{ct}', pin, now):
                     continue
-                card, trial = self.spare_card(ct, machine, *found), self.rehearse_spare(ct, pin)
+                card, left = self.spare_card(ct, machine, *found), []
+                trial = self.rehearse_spare(ct, pin, left)
             except politicas.ERRORS + (TypeError,) as exc:
                 print(f'sobra en el CT {ct}: {type(exc).__name__}: {str(exc)[-200:]}', file=sys.stderr, flush=True)
                 continue
@@ -143,7 +150,8 @@ class Limpieza:
                 self.refuse('sobra', str(ct), card, trial)
                 self.state.get('spares', {}).pop(str(ct), None)
             else:
-                self.propose('sobra', str(ct), card, trial, now, 'Quitarlos', pin)
+                self.propose('sobra', str(ct), card, trial, now, 'Quitarlos', pin, hand=self.why_not(left[0] if left else None),
+                             esperado=comprobacion.promised(left[0] if left else None))
                 self.state.setdefault('spares', {})[str(ct)] = sorted(found[1])
             self.mark(f'sobra-{ct}', pin, now)
         self.save()
@@ -160,18 +168,26 @@ class Limpieza:
                 + (' Los compiladores solo los usa su actualizador. Se vuelven a poner solos antes de cada versión nueva.'
                    if HEADERS in asked else ''))
 
-    def rehearse_spare(self, ct, pin):
+    def rehearse_spare(self, ct, pin, left):
         if not self.box:
             return None
+
+        def check(clone):
+            reasons = self.leftovers(clone, pin)
+            if not reasons:
+                left.append(self.examine(ct, clone, {self.central.SYSTEM}))
+            return reasons
+
         back = [self.purge(pin), BACK] if HEADERS in pin.split() else []        # ¿se pueden reponer?
-        return self.rehearse(ct, dict(online=back, start=[self.purge(pin)], check=lambda clone: self.leftovers(clone, pin)))
+        return self.rehearse(ct, dict(objetivo='limpieza', online=back, start=[self.purge(pin)], check=check))
 
     def strip(self, offer, now):
         ct, names = int(offer['target']), dict(self.machines())
         machine = names.get(ct, f'CT {ct}')
-        dot, text = self.change(ct, 'sobra', 'quitar programas que sobran', lambda op: self.stripping(op, ct, offer, now))
+        dot, text = self.change(ct, 'sobra', 'quitar programas que sobran', lambda op: self.stripping(op, ct, offer, now),
+                                offer.get('esperado', ()))
         self.tell(dot, f'{html.escape(machine)}: programas que sobraban' + (' quitados' if dot == '🟢' else ''), text,
-                  f'{machine} · limpieza', now)
+                  f'{machine} · limpieza', now, ct)
         self.show(dot, ct)
 
     def stripping(self, op, ct, offer, now):
@@ -185,13 +201,28 @@ class Limpieza:
         saved = self.copy_line(copies, now)
         before, snapshot = self.secured(op, ct, now, copies)
         try:
+            versions = self.package_versions(ct)
+            self.keep_settings(op, ct, pin)
             self.node.run(ct, 'sh', '-c', self.purge(pin), timeout=1800)
+            left = self.installed_packages(ct)
+            op.step('quitados', quitados=[f'{name}={v}' for name, v in sorted(versions.items()) if name not in left])
             reasons = self.leftovers(ct, pin) + self.settled(ct, before)
         except errors as exc:
             reasons = [str(exc)[-200:]]
         if not reasons:
             return '🟢', f'Quitados, y todo sigue en marcha.{saved}{self.undo_line(now)}', {}
         return self.restored(op, ct, snapshot, before, reasons, saved)
+
+    def package_versions(self, ct):
+        listing = self.node.run(ct, 'dpkg-query', '-W', '-f', '${Package}=${Version} ${db:Status-Status}\\n')
+        rows = [line.split() for line in listing.splitlines()]
+        return dict(row[0].split('=', 1) for row in rows if len(row) == 2 and row[1] == 'installed' and '=' in row[0])
+
+    def keep_settings(self, op, ct, pin):
+        """La configuración de lo que se va, por si se vuelve atrás."""
+        asked = pin.partition(' #')[0].split()
+        gone = sorted(self.removal(ct, asked, self.with_orphans(asked)))
+        self.node.run(ct, 'sh', '-c', reversion.SAVE.format(names=' '.join(gone), path=reversion.SETTINGS.format(op.id)))
 
     def stripped(self, ct, pin):
         return not set(pin.partition(' #')[0].split()) & self.installed_packages(ct)

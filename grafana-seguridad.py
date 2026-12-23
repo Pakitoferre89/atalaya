@@ -414,6 +414,20 @@ def updates():
     return [result, changes, patches]
 
 
+def shown_and_found(y):
+    """La lista se corta en 300 avisos por equipo, primero lo más grave; el total no se corta nunca."""
+    some = 'prioridad=~"$severidad",corregida=~"$correccion"'
+    shown = f'count(count by(equipo,fuente,cve) (infra_aviso{{equipo=~"$equipo",fuente=~"Trivy / ($objetivo)",{some}}})) or vector(0)'
+    found = f'sum({TOTAL % (",prioridad=~" + chr(34) + "$severidad" + chr(34))}) or vector(0)'
+    return chart('stat', 'Cuántos avisos se ven aquí', (0, y, 24, 3),
+                 [instant(shown, 'A', legend='En esta lista'), instant(found, 'B', legend='Encontrados')],
+                 {'colorMode': 'none', 'graphMode': 'none', 'textMode': 'value_and_name', 'justifyMode': 'center',
+                  'orientation': 'vertical', 'wideLayout': True, 'reduceOptions': {'calcs': ['lastNotNull']}},
+                 {'decimals': 0, 'color': {'mode': 'fixed', 'fixedColor': 'blue'}},
+                 description='La lista enseña como mucho 300 avisos por equipo, primero los más graves. «Encontrados» los '
+                             'cuenta todos, con o sin corrección, y es con lo que decide Atalaya.')
+
+
 def dashboard():
     count = lambda extra: f'sum({TOTAL % extra})'
     fresh = 'count((time() - infra_aviso_ts{equipo=~"$equipo"}) < 86400) or vector(0)'
@@ -421,7 +435,7 @@ def dashboard():
     urgent = f'count({urgent_total} > 0) or (0 * {count("")})'
     coverage = card('Equipos al día', 20, fresh, 'blue', 'Analizados en las últimas 24 horas.')
     full = findings(0, 'Todos los avisos (filtra con los selectores de arriba)',
-                    {'x': 0, 'y': 79, 'w': 24, 'h': 14}, '$correccion',
+                    {'x': 0, 'y': 82, 'w': 24, 'h': 14}, '$correccion',
                     tuple(key for key, *_ in LEVELS))
     full['targets'][0]['expr'] = full['targets'][0]['expr'].replace(
         'infra_aviso{', 'infra_aviso{prioridad=~"$severidad",')
@@ -465,7 +479,7 @@ def dashboard():
              steps((None, 'green'), (1, 'yellow'), (20, 'orange'))),
         *unwatched(),
         {'type': 'row', 'title': 'Lista completa', 'collapsed': True,
-         'gridPos': {'x': 0, 'y': 78, 'w': 24, 'h': 1}, 'panels': [full]},
+         'gridPos': {'x': 0, 'y': 78, 'w': 24, 'h': 1}, 'panels': [shown_and_found(79), full]},
         bars(0, 'Antigüedad del último análisis', {'x': 0, 'y': 79, 'w': 24, 'h': 8},
              [target(named('time() - infra_aviso_ts{equipo=~"$equipo"}'), legend='{{maquina}}')], 's',
              steps((None, 'green'), (129600, 'orange'), (604800, 'red'))),
@@ -497,7 +511,7 @@ def dashboard():
     ]
     return resolve_detail(number({'uid': UID, 'title': '06 · Seguridad | CVE y software', 'schemaVersion': 39,
                    'tags': ['infra', 'seguridad'], 'time': {'from': 'now-30d', 'to': 'now'},
-                   'refresh': '5m', 'templating': {'list': variables}, 'panels': panels,
+                   'refresh': '30s', 'templating': {'list': variables}, 'panels': panels,
                    'graphTooltip': 1,
                    'links': [{'type': 'link', 'title': title, 'url': '/d/' + uid} for title, uid in
                              (('Resumen', 'infra-inicio'), ('Equipos', 'infra-servicios'))]}))

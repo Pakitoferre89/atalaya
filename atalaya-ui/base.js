@@ -71,6 +71,23 @@ const h = {
     return {parts, ok, total, health, tone, sanos};
   },
   empty: (title, text) => `<div class="empty">${h.icon('link')}<b>${title}</b><span>${text}</span></div>`,
+  // Grafana redondea el final de una gráfica a su paso: con 30 días, el último punto puede tener seis horas.
+  // Cada gráfica trae aparte su valor de ahora («a_ya»); aquí pasa a ser el último punto de su serie.
+  frescas: series => {
+    const son = [...series || []], ya = new Map(), clave = (ref, l) => ref + JSON.stringify(Object.entries(l || {}).sort());
+    for (const s of son.filter(s => /_ya$/.test(s.refId))) {
+      const numero = s.fields.find(f => f.type === 'number'), hora = s.fields.find(f => f.type === 'time');
+      const nombres = s.fields.filter(f => f.type === 'string');
+      if (numero && hora) Array.from(numero.values).forEach((v, i) => ya.set(clave(s.refId.slice(0, -3),
+        {...numero.labels, ...Object.fromEntries(nombres.filter(f => f.values[i]).map(f => [f.name, f.values[i]]))}), {v, t: hora.values[i]}));
+    }
+    return son.filter(s => !/_ya$/.test(s.refId)).map(s => {
+      const numero = s.fields.find(f => f.type === 'number'), hora = s.fields.find(f => f.type === 'time');
+      const nuevo = numero && hora && ya.get(clave(s.refId, numero.labels));
+      if (!nuevo || !(nuevo.t > hora.values[hora.values.length - 1])) return s;
+      return {...s, fields: s.fields.map(f => f === numero ? {...f, values: [...f.values, nuevo.v]} : f === hora ? {...f, values: [...f.values, nuevo.t]} : f)};
+    });
+  },
   // Series de Grafana -> {refId: [{l, v, vs, ts, lines}]}
   read: series => {
     const out = {};

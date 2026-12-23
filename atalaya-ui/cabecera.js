@@ -20,6 +20,7 @@ function render(D, h) {
     <div class="brand">${h.logo()}<div><b>Atalaya</b><span>Vigilancia de la infraestructura</span></div></div>
     <nav>${menu.map(([uid, name]) => `<a href="/d/${uid}" class="${uid === (typeof PAGE === 'undefined' ? 'infra-inicio' : PAGE) ? 'on' : ''}">${name}</a>`).join('')}</nav>
     ${D.demo ? '<span class="demo">DEMOSTRACIÓN · datos inventados</span>' : ''}
-    <${open}><i></i><div><b>${text}${n ? ' ›' : ''}</b><span>Actualizado ${new Date().toLocaleTimeString('es-ES')}</span></div></${close}>
+    ${botonPulso(D)}
+    <${open}><i></i><div><b>${text}${n ? ' ›' : ''}</b><span>Vista de las ${horaYa()}</span></div></${close}>
   </div>`;
 }

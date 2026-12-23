@@ -44,8 +44,12 @@ def serious(rows):
 
 
 def tally(rows):
-    critical = sum(row['prioridad'] == 'critica' for row in rows)
-    return [critical, len(rows) - critical]
+    """[críticos, altos]. Un fallo que está en varios paquetes hermanos se cuenta una vez."""
+    once = {}
+    for row in rows:
+        once.setdefault((row.get('equipo'), row.get('fuente'), row.get('cve')), []).append(row['prioridad'])
+    critical = sum('critica' in levels for levels in once.values())
+    return [critical, len(once) - critical]
 
 
 def amount(pair):
@@ -92,7 +96,7 @@ class Rutas:
         for ct, machine in self.machines():
             before = {key: flaws for key, flaws in old.get('since', {}).items() if key.split('|')[0] == str(ct)}
             try:
-                rows, place = serious(json.loads(self.node.read(ct, self.central.FINDINGS))), self.context(ct, machine)
+                rows, place = serious(self.listed(ct)), self.context(ct, machine)
             except politicas.ERRORS + (TypeError, AttributeError):
                 unread.append(machine)          # sin leerlo no se da nada por arreglado
                 since.update(before)

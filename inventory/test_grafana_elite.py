@@ -350,7 +350,7 @@ class Agents(Base):
                               panel['title'])
 
     def test_no_problem_is_painted_green(self):
-        for title in ('Te esperan', 'Críticas', 'Altas', 'Agentes con fallos'):
+        for title in ('Sin terminar', 'Críticas', 'Altas', 'Agentes con fallos'):
             panel = next(p for p in self.panels if p['title'] == title)
             first = panel['fieldConfig']['defaults']['thresholds']['steps'][0]
             self.assertEqual(first['color'], 'green', title)
@@ -428,7 +428,7 @@ class Agents(Base):
         self.assertIn('Desplegado', json.dumps(self.panel_named('Propuestas del agente')))
 
     def test_the_tables_show_several_rows_without_scrolling(self):
-        for start, height in (('Te esperan  /  ', 8), ('Ciclo de cada', 10), ('Propuestas del', 9),
+        for start, height in (('Sin terminar  /  ', 8), ('Ciclo de cada', 10), ('Propuestas del', 9),
                               ('Salud de los agentes', 7)):
             self.assertGreaterEqual(self.panel_named(start)['gridPos']['h'], height, start)
 
@@ -460,7 +460,7 @@ class Agents(Base):
                 self.assertEqual(elite.bot_name(config), '')
 
     def test_github_links_are_short_text_and_still_go_to_the_address(self):
-        for start in ('Te esperan  /  ', 'Ciclo de cada', 'Propuestas del'):
+        for start in ('Sin terminar  /  ', 'Ciclo de cada', 'Propuestas del'):
             config = json.dumps(self.panel_named(start)['fieldConfig'])
             self.assertIn('Ver en GitHub', config, start)
             self.assertIn('${__value.raw}', config, start)
@@ -473,11 +473,11 @@ class Agents(Base):
 
     def test_what_waits_for_you_comes_first(self):
         tables = [p for p in self.panels if p['type'] == 'table']
-        self.assertTrue(tables[0]['title'].startswith('Te esperan'))
+        self.assertTrue(tables[0]['title'].startswith('Sin terminar'))
         for part, query in zip(('abierta', 'sin_desplegar'), tables[0]['targets']):
             self.assertIn('unwrap ' + part, query['expr'])
             self.assertTrue(query['expr'].endswith('> 0'), query['expr'])
-        self.assertIn('Te esperan', [p['title'] for p in self.panels if p['type'] == 'stat'])
+        self.assertIn('Sin terminar', [p['title'] for p in self.panels if p['type'] == 'stat'])
 
     def test_each_proposal_shows_where_it_is(self):
         panel = self.panel_named('Ciclo de cada propuesta')
@@ -501,7 +501,7 @@ class Agents(Base):
             self.assertIn(field, queries)
 
     def test_no_column_keeps_grafanas_internal_name(self):
-        waiting = self.panel_named('Te esperan  /  ')['transformations'][-1]['options']
+        waiting = self.panel_named('Sin terminar  /  ')['transformations'][-1]['options']
         self.assertEqual(waiting['renameByName'].get('Value #B'), 'Commits')
         health = self.panel_named('Salud de los agentes')
         options = health['transformations'][-1]['options']

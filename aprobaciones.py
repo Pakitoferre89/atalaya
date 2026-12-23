@@ -28,10 +28,18 @@ import ajustes
 import historial
 import politicas
 import recuperacion
-from bot.comun import AGENTS, APPS, CFG, DEPLOY, RELAY_EVERY, SCAN_EVERY, github, now_or_never, shared_lock
+from bot.comprobacion import Comprobacion
+from bot.comun import AGENTS, APPS, CARRY_EVERY, CFG, DEPLOY, RELAY_EVERY, SCAN_EVERY, github, now_or_never, shared_lock
+from bot.actividad import Actividad
+from bot.autocorreccion import Autocorreccion, console, self_check
 from bot.copias import Copias
+from bot.dependencias import Dependencias
 from bot.despliegues import Despliegues
 from bot.diagnostico import Diagnostico
+from bot.cuaderno import Cuaderno
+from bot.ejecutor import Ejecutor
+from bot.guardia import Guardia
+from bot.investigador import Investigador
 from bot.mandos import HOW, Mandos, duration, moment
 from bot.limpieza import Limpieza
 from bot.propias import Propias
@@ -39,7 +47,9 @@ from bot.sistema import Sistema
 from bot.plataforma import Plataforma
 from bot.programacion import Programacion
 from bot.propuestas import Propuestas
+from bot.reversion import Reversion
 from bot.rutas import Rutas
+from bot.sincronia import Sincronia
 from bot.telegram import Telegram, bot, illustrated, render_in_monitoring
 from bot.textos import reason
 
@@ -48,9 +58,10 @@ STATE = Path('/var/lib/aprobaciones/estado.json')
 UNIT = Path('/etc/systemd/system/aprobaciones.service')
 
 
-class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Programacion, Propuestas, Rutas, Diagnostico, Mandos, Copias):
+class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Programacion, Propuestas, Rutas, Diagnostico, Mandos, Copias, Sincronia, Actividad, Investigador, Comprobacion, Dependencias, Reversion, Ejecutor, Cuaderno, Guardia, Autocorreccion):
     """El bot: sus piezas están en bot/ y aquí queda lo que las une."""
     order = dict(who='boton')         # quién ha pedido lo que se está haciendo
+    giving = None                     # la tarjeta que se está aplicando
 
     def __init__(self, central, node, post, user, state, latest=github, lock=shared_lock,
                  sleep=time.sleep, save=lambda: None, hub=None, token='', box=None, quiet=None,
@@ -64,7 +75,8 @@ class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Pro
         self.pushed = 0
         self.policy, self.outbox = central.rules(node), historial.Outbox()
         self.trylock, self.clock = trylock or (now_or_never if lock is shared_lock else lock), clock
-        self.relayed, self.swept = 0, False
+        self.carried = self.relayed = 0
+        self.swept = False
         self.remember()
         self.asking, self.claiming, self.claimed = threading.Lock(), threading.Lock(), []
 
@@ -108,6 +120,7 @@ class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Pro
     def attempt(self, task, now):
         """Que falle una tarea no deja sin botones ni sin avisos al resto."""
         try:
+            self.still_alive(self.clock())
             task(now)
             return True
         except Exception as exc:
@@ -118,11 +131,14 @@ class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Pro
     def turn(self, now):
         self.attempt(self.recover, now)
         self.attempt(self.deliver, now)
+        self.attempt(self.tell_guardian, now)
         self.attempt(self.pause_watch, now)
         self.attempt(self.tidy, now)
+        if now - self.carried >= CARRY_EVERY:
+            self.carried = now
+            self.attempt(self.relay, now)
         if now - self.relayed >= RELAY_EVERY:
             self.relayed = now
-            self.attempt(self.relay, now)
             if self.attempt(self.drain, now):       # quizá hayas pedido pausa: probar en un clon también espera
                 self.attempt(self.projects, now)
             self.attempt(self.closing, now)
@@ -133,8 +149,11 @@ class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Pro
                 self.new_copy_failures, self.new_spares, self.new_releases, self.new_platform, self.new_homegrown, self.assign)]
             self.state['scanned'] = now if all(done) else now - SCAN_EVERY + 3600     # otra vez en una hora
         self.attempt(self.diagnose, now)
+        self.attempt(self.carry_out, self.clock())
+        self.attempt(self.look_after_fixes, self.clock())
         self.attempt(self.weekly_copies, self.clock())
         self.attempt(self.run_due, self.clock())
+        self.attempt(self.sync, self.clock())
         if not self.attempt(self.poll, self.clock()):
             self.sleep(20)
 
@@ -259,11 +278,13 @@ def install():
     subprocess.run(['systemctl', 'enable', 'aprobaciones.service'], check=True)
     # «restart» y no «--now»: al reinstalar hay que leer la configuración nueva.
     subprocess.run(['systemctl', 'restart', 'aprobaciones.service'], check=True)
+    import guardian
+    guardian.install()
     print('Instalado. En unos minutos llegará lo pendiente, con sus botones.')
 
 
 def revert():
-    subprocess.run(['systemctl', 'disable', '--now', 'aprobaciones.service'], check=False)
+    subprocess.run(['systemctl', 'disable', '--now', 'atalaya-guardian.timer', 'aprobaciones.service'], check=False)
     for path in (UNIT, CONFIG, STATE):
         path.unlink(missing_ok=True)
     subprocess.run(['systemctl', 'daemon-reload'], check=True)
@@ -314,6 +335,8 @@ def serve():
     with contextlib.suppress(OSError):
         service.menu()
     threading.Thread(target=service.attend, daemon=True).start()
+    threading.Thread(target=service.broadcast, daemon=True).start()
+    threading.Thread(target=service.ponder, daemon=True).start()
     while True:
         service.turn(time.time())
 
@@ -386,11 +409,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     actions = {'instalar': install, 'github': add_github, 'estado': report, 'revertir': revert,
                'servicio': serve, 'historial': history, 'desbloquear': unblock, 'ocupado': busy,
-               'pausar': pause_from_console, 'reanudar': resume_from_console, 'verificar-copias': verify_copies}
+               'pausar': pause_from_console, 'reanudar': resume_from_console, 'verificar-copias': verify_copies,
+               'correcciones': console, 'cerebro': self_check}
     parser.add_argument('accion', choices=actions)
     parser.add_argument('ct', nargs='?', default='')
     args = parser.parse_args()
-    actions[args.accion](*([args.ct] if args.accion in ('historial', 'desbloquear', 'pausar') else []))
+    actions[args.accion](*([args.ct] if args.accion in ('historial', 'desbloquear', 'pausar', 'correcciones') else []))
 
 
 if __name__ == '__main__':

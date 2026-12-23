@@ -12,7 +12,11 @@ import urllib.parse
 
 import politicas
 from historial import redact
+from . import comprobacion
 from .comun import AGENTS, DATABASES, DEPLOY, WAIT, automatic
+from .dependencias import names
+from .sincronia import levels
+from .telegram import REPLACED
 from .textos import pinned, proposal, short, undeployed
 
 LANES = {'etiqueta': 'etiqueta-', 'desplegar': 'pr-', 'base': 'base-'}       # carril -> cómo se recuerda
@@ -80,6 +84,7 @@ class Propuestas:
             changes = [c for c in self.git(spec, f'git log --format=%s {have}..{published}')
                        .split('\n') if c]     # vacío: el CT va por delante
         waiting = [p for p in ours if p['state'] == 'open']
+        self.unblock(name, pulls, LANES)
         for pull in waiting + [p for p in ours[:1] if p not in waiting]:
             self.track(name, pull, have == published, now)
         self.note('codigo:' + name, len(changes), now,
@@ -87,10 +92,12 @@ class Propuestas:
                        url=f"https://github.com/{spec['repo']}/commits"))   # fija: una serie
         if self.locked(spec['ct']):
             return
-        for kind, prefix in LANES.items():
+        # Primero la que otra necesita.
+        for kind, prefix in sorted(LANES.items(), key=lambda x: not any(
+                lane(p) == x[0] and self.needed_by(name, p['number']) for p in waiting)):
             mine = [p for p in waiting if lane(p) == kind]
             if mine:
-                self.consider(kind, name, spec, mine, have, published, now)
+                self.consider(kind, name, spec, mine, have, published, now, [p for p in waiting if lane(p) != kind])
             elif kind != 'desplegar':
                 self.due(prefix + name, None, now)
             else:
@@ -102,7 +109,7 @@ class Propuestas:
                        now, 'Desplegar')
             self.mark('codigo-' + name, published, now)
 
-    def consider(self, kind, name, spec, pulls, have, published, now):
+    def consider(self, kind, name, spec, pulls, have, published, now, others=()):
         """La última propuesta abierta de un carril: se prueba una vez por versión y sale su tarjeta."""
         pull = pulls[0]
         key, sha = LANES[kind] + name, pull['head']['sha']
@@ -114,6 +121,11 @@ class Propuestas:
         day = SATURDAY if kind == 'etiqueta' and spec.get('market') else None
         if day is not None and automatic() and dt.datetime.fromtimestamp(now).weekday() != FRIDAY:
             return          # probarla antes no sirve: el código puede cambiar hasta el sábado
+        outdated = self.fits(spec, published, sha)
+        if outdated:
+            self.discard(spec, pull, outdated)
+            self.withdraw(kind, name, outdated)
+            return self.mark(key, sha, now)
         files = self.hub('GET', f"/repos/{spec['repo']}/pulls/{pull['number']}/files?per_page=100")
         flaws = {}
         trial = self.rehearse_pull(name, spec, pull, published, files, flaws, build=have != published or not borrowed(files))
@@ -121,17 +133,23 @@ class Propuestas:
             return
         card = proposal(name, pull, spec.get('market'))
         if self.failed(trial):
-            self.unfit(kind, name, spec, pulls, files, card, trial)
+            if self.unfit(kind, name, spec, pulls, files, card, trial, others, now) is WAIT:
+                return
         else:
-            hand = self.held(spec, pull, files, have == published) or self.worse(flaws)
-            gone = flaws.get('before', 0) - len(flaws.get('after') or ()) if flaws.get('after') is not None else 0
-            if gone > 0:
-                card += f"\n🛡 Quita {gone} de los {flaws['before']} fallos graves con corrección de su imagen."
+            self.waits().pop(f"{name}#{pull['number']}", None)
+            wanted = self.needed_by(name, pull['number'])
+            if wanted:
+                card += f"\n🔗 {names(wanted).capitalize()} espera{'n' * (len(wanted) > 1)} a esta."
+            hand = self.held(spec, pull, files, have == published) or self.why_not(flaws.get('uno'))
+            gone = levels(flaws['uno']['fuera']) if flaws.get('uno') else ''
+            if gone:
+                card += f'\n🛡 Quita {gone} de su imagen, comprobados uno a uno.'
             if flaws.get('tables'):
                 rows = f"{flaws['rows']:,}".replace(',', '.')
                 card += f"\n🗄 Comparadas en el clon {flaws['tables']} tablas y {rows} filas, iguales."
             self.propose(kind, name, card, trial, now, 'Integrar y desplegar', f'{sha} {published}', hand=hand,
                          link=pull['html_url'], pull=pull['number'], sha=sha, main=published,
+                         esperado=comprobacion.promised(flaws.get('uno')),
                          **({} if day is None else {'day': day}))
         self.mark(key, sha, now)
         if kind == 'desplegar':
@@ -151,23 +169,21 @@ class Propuestas:
             return 'Tienes código en GitHub sin desplegar, y entraría con ella.'
         return beyond_versions(files)
 
-    @staticmethod
-    def worse(flaws):
-        if flaws.get('after') is None:
-            return 'No he podido contar los fallos que deja.'
-        if len(flaws['after']) > flaws['before']:
-            return f"Deja más fallos graves con corrección que ahora ({len(flaws['after'])}, y hay {flaws['before']})."
-        return ''
-
     # --- la prueba ------------------------------------------------------------------
-    def rehearse_pull(self, name, spec, pull, published, files, flaws, build=True):
+    def rehearse_together(self, kind, name, spec, pull, other):
+        have, published = self.heads(spec)
+        files = [f for p in (pull, other) for f in
+                 self.hub('GET', f"/repos/{spec['repo']}/pulls/{p['number']}/files?per_page=100")]
+        return self.rehearse_pull(name, spec, pull, published, files, {}, extra=other)
+
+    def rehearse_pull(self, name, spec, pull, published, files, flaws, build=True, extra=None):
         """En el clon se une al código de ahora, como hará GitHub, y se construye desde cero si algo suyo cambia."""
         sha = pull['head']['sha']
-        if not self.box or not all(re.fullmatch(r'[0-9a-f]{3,40}', x) for x in (sha, published)):
+        both, more = [pull] + [extra] * bool(extra), extra['head']['sha'] if extra else ''
+        if not self.box or not all(re.fullmatch(r'[0-9a-f]{3,40}', x) for x in (sha, published, more or sha)):
             return None
-        own = self.concerned(spec, pull)
-        flaws['before'] = self.counted(spec, own)
-        rows = self.rows(spec) if lane(pull) == 'base' else {}
+        own, base = set().union(*(self.concerned(spec, p) for p in both)), any(lane(p) == 'base' for p in both)
+        rows = self.rows(spec) if base else {}
 
         def check(clone):
             reasons = self.healthy(spec, clone)
@@ -175,21 +191,23 @@ class Propuestas:
                 local = urllib.parse.urlsplit(spec['url'])
                 host = f'localhost:{local.port}' if local.port else 'localhost'
                 reasons = self.pages(dict(spec, ct=clone, url=local._replace(netloc=host).geturl()), 3)
-            if not reasons and lane(pull) == 'base':
+            if not reasons and base:
                 reasons, flaws['tables'], flaws['rows'] = self.changed_rows(spec, clone, rows)
-            if not reasons and flaws['before'] is not None:
-                flaws['after'] = self.remaining(clone, own)
+            if not reasons:
+                flaws['uno'] = self.examine(spec['ct'], clone, own)
             return reasons
 
         day = dt.datetime.now().strftime('%Y-%m-%d')
         orders = [f'git checkout -q {published} && git -c user.name=atalaya -c user.email=atalaya@localhost '
                   f'merge -q --no-edit {sha}']
+        if extra:
+            orders.append(f'git -c user.name=atalaya -c user.email=atalaya@localhost merge -q --no-edit {more}')
         if any(COMPOSE.search(f['filename']) for f in files):
             orders.append(self.MISSING)
         if build:
             orders.append(f"docker compose build --pull --no-cache --build-arg PARCHES={day} {spec['service']}")
         raised, _ = self.resources(spec['ct'], name)
-        return self.rehearse(spec['ct'], dict(resources=raised, online=[self.inside(spec, x) for x in orders],
+        return self.rehearse(spec['ct'], dict(objetivo=f"{lane(pull)} {name}", resources=raised, online=[self.inside(spec, x) for x in orders],
                                               start=[self.inside(spec, 'docker compose up -d')], check=check))
 
     MISSING = 'docker compose pull -q --policy missing --ignore-buildable'     # las que cambian de versión
@@ -201,16 +219,8 @@ class Propuestas:
         except politicas.ERRORS + (AttributeError,):
             return set()
 
-    def counted(self, spec, own):
-        """Los fallos graves con corrección que tienen ahora. None si no se sabe."""
-        text = self.node.read(spec['ct'], self.central.FINDINGS) if own else ''
-        try:
-            return len(self.fixable(json.loads(text), own)) if text else None
-        except ValueError:
-            return None
-
     # --- cuando no la supera --------------------------------------------------------
-    def unfit(self, kind, name, spec, pulls, files, card, trial):
+    def unfit(self, kind, name, spec, pulls, files, card, trial, others=(), now=0):
         """El agente corrige la receta, dos veces como mucho. Si no puede, se cierra para dejar paso."""
         pull, tries = pulls[0], self.state.setdefault('recipes', {})
         recipe = any(re.search(r'(?:^|/)Dockerfile', f['filename']) for f in files)
@@ -226,6 +236,11 @@ class Propuestas:
                 return self.say(f'🟡 <b>{html.escape(short(name))}: la propuesta no se construye</b>\nEl CT real no se ha '
                                 'tocado. El agente ha escrito otra receta: la pruebo y te digo.')
             why = answer.get('motivo') or ''
+        held = self.hold(kind, name, spec, pull, others, trial, now)
+        if held is None:
+            return WAIT
+        if held:
+            return self.withdraw(kind, name, REPLACED) if not self.waits()[f"{name}#{pull['number']}"].get('juntas') else None
         self.refuse(kind, name, card, dict(trial, notes=trial['notes'] + ([f'El agente: {why}'] if why else [])))
         tries.pop(name, None)
         path = f"/repos/{spec['repo']}"

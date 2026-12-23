@@ -62,8 +62,9 @@ def redact(text, names=False):
 
     text = re.sub(r'eyJ[\w-]+\.[\w-]+\.[\w-]+', '[token]', text)
     text = re.sub(r'(?i)bearer\s+\S+', 'Bearer [oculto]', text)
-    text = re.sub(r'(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|authorization|key)'
-                  r'(["\']?\s*[:=]\s*["\']?)[^\s"\',;&]+', r'\1\2[oculto]', text)
+    text = re.sub(r'://[^\s/@"\']+@', '://[oculto]@', text)
+    text = re.sub(r'(?i)((?<![a-z])(?:[a-z0-9]+[_-])*(?:[a-z]*password|passwd|pwd|pass|passphrase|token|secret|credentials?|api[_-]?key|'
+                  r'authorization|key)(?:[_-][a-z0-9]+)*)(["\']?\s*[:=]\s*["\']?)[^\s"\',;&]+', r'\1\2[oculto]', text)
     text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', '[correo]', text)
     text = re.sub(r'(?<![\w:.])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?![\w:])',
                   lambda m: '[ip]' if '::' in m[0] or m[0].count(':') >= 5 else m[0], text)
@@ -209,6 +210,14 @@ class Outbox:
         with alone('avisos'):
             items = self.read() + [dict(id=secrets.token_hex(6), texto=text, **more)]
             write_atomic(self.path, json.dumps(items[-WAITING:], ensure_ascii=False))
+
+    def amend(self, ct, change):
+        """Cambia el texto de lo que aún no se ha entregado de ese equipo."""
+        with alone('avisos'):
+            items = self.read()
+            if any(item.get('cola') == ct for item in items):
+                items = [dict(item, texto=change(item['texto'])) if item.get('cola') == ct else item for item in items]
+                write_atomic(self.path, json.dumps(items, ensure_ascii=False))
 
     def flush(self, send):
         """Los entrega en orden. Si «send» falla, ese y los siguientes esperan."""

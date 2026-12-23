@@ -10,6 +10,7 @@ import urllib.parse
 from pathlib import Path
 
 from historial import redact
+from . import sincronia
 from .comun import (
     AGENTS, ARREGLO_AUTO, CFG, DEPLOY, DIAGNOSE, DIAGNOSES_PER_DAY, FIXABLE, FIXES_PER_DAY, MONITOR,
     STALE_HOURS, SUSPECTS, WEBS, parts)
@@ -20,11 +21,10 @@ class Diagnostico:
         """Línea por paquete: versiones y, si el análisis lo sabe, qué fallos arregla."""
         fixes = {}
         try:
-            text = self.node.read(ct, self.central.FINDINGS)
-            for row in json.loads(text) if text else []:
+            for row in self.listed(ct, old=True) or []:
                 if str(row.get('fuente', '')).startswith('Trivy / '):
-                    fixes.setdefault((row.get('paquete'), row.get('corregida')), []).append(
-                        f"{row.get('cve')} ({row.get('prioridad')})")
+                    named = fixes.setdefault((row.get('paquete'), row.get('corregida')), [])
+                    named += {f"{row.get('cve')} ({row.get('prioridad')})"} - set(named)
         except (ValueError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired):
             fixes = {}
         lines = []
@@ -49,10 +49,10 @@ class Diagnostico:
         out = []
         for ct, name in self.machines():
             try:
-                text = self.node.read(ct, self.central.FINDINGS)
-                if text is None:
+                found = self.listed(ct)
+                if found is None:
                     continue        # sin datos no se olvida lo que se esperaba
-                rows = [r for r in json.loads(text) if r.get('prioridad') == 'critica'
+                rows = [r for r in found if r.get('prioridad') == 'critica'
                         and str(r.get('fuente', '')).startswith('Trivy / ')]
             except errors:
                 continue
@@ -68,7 +68,8 @@ class Diagnostico:
                                else 'entra con los parches de las 04:00')
                     else:
                         how = 'vuelve a desplegar o actualiza la imagen'
-                    out.append(f"• {name} · {row['paquete']} → {row['corregida']} ({row['cve']}): {how}")
+                    line = f"• {name} · {row['paquete']} → {row['corregida']} ({row['cve']}): {how}"
+                    out += [line] if line not in out else []
             waiting[str(ct)] = sorted(set(pending))
         total = sum(map(len, waiting.values()))
         if first and total:
@@ -243,8 +244,7 @@ class Diagnostico:
         found = {}
         for ct, name in self.machines():
             try:
-                text = self.node.read(ct, self.central.FINDINGS)
-                rows = json.loads(text) if text else []
+                rows = self.listed(ct, old=True) or []         # aunque sea viejo: aquí se busca lo malo
             except errors:
                 continue
             for row in rows:
@@ -275,21 +275,26 @@ class Diagnostico:
                      'atacando.</i>\n\n' + '\n\n'.join(out[:6]) + more)
             self.state['kev2'] = sorted(told)
             self.save()
+            for ct in sorted({int(name.split('|')[1]) for name in told - before}):
+                sincronia.note(ct, 'explotado', now, changed=False)     # que los paneles lo digan ya, sin esperar a mañana
 
     def remedy(self, project, diagnosis):
         self.notify(*self.remedy_result(project, diagnosis))
 
-    def remedy_result(self, project, diagnosis):
-        """El agente prepara el arreglo y abre un PR: no se integra ni se despliega nada."""
+    def ask_fix(self, project, text, *how):
+        """El agente prepara el cambio y abre un PR: no se integra ni se despliega nada."""
         agents = next((ct for ct, name in self.node.eligible() if name == AGENTS), None)
         if agents is None:
             raise RuntimeError('No encuentro el equipo de agentes.')
         out = self.node.run(agents, 'python3', '/opt/agente/propuesta.py', 'arreglar',
-                            DEPLOY[project]['repo'], input=diagnosis, timeout=900)
+                            DEPLOY[project]['repo'], *how, input=text, timeout=900)
         try:
-            event = json.loads(out.strip().splitlines()[-1])
+            return json.loads(out.strip().splitlines()[-1])
         except (ValueError, IndexError) as exc:
             raise RuntimeError('El agente no contestó bien: ' + out.strip()[-200:]) from exc
+
+    def remedy_result(self, project, diagnosis):
+        event = self.ask_fix(project, diagnosis)
         link = event.get('url', '')
         button = {'inline_keyboard': [[{'text': 'Ver el PR', 'url': link}]]}
         if event.get('estado') == 'pr' and event.get('borrador'):

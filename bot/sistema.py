@@ -5,7 +5,6 @@ cuenta cómo ha ido. Después, copia de sus bases, snapshot, cambio, reinicio y 
 vuelve como estaba, el CT vuelve a su snapshot.
 """
 import html
-import json
 import re
 import subprocess
 import sys
@@ -53,7 +52,7 @@ class Sistema:
             try:
                 old = self.release(ct)
                 new = NEXT.get(old)
-                rows = [r for r in serious(json.loads(self.node.read(ct, self.central.FINDINGS) or '[]'))
+                rows = [r for r in serious(self.listed(ct) or [])
                         if r.get('fuente') == OWN and r.get('corregida') in (None, '', '—')]
                 pin = f'{old} {new}' if new and rows and not self.held_back(ct) \
                     and not self.node.run(ct, 'sh', '-c', CONTAINERS).strip() else None
@@ -92,7 +91,7 @@ class Sistema:
             before = self.node.health(clone)
             return self.upgraded(clone, new) + self.settled(clone, before)
 
-        return self.rehearse(ct, dict(online=[raising(old, new)], check=check))
+        return self.rehearse(ct, dict(objetivo=f'pasar a {new}', online=[raising(old, new)], check=check))
 
     def raise_release(self, offer, now):
         ct = int(offer['target'])
@@ -100,7 +99,7 @@ class Sistema:
         dot, text = self.change(ct, 'sistema', f'pasar a Debian {NUMBER[new]}',
                                 lambda op: self.raising_release(op, ct, old, new, now))
         self.tell(dot, f'{html.escape(machine)}: ' + (f'ya en Debian {NUMBER[new]}' if dot == '🟢' else 'cambio de Debian'),
-                  text, f'{machine} · Debian', now)
+                  text, f'{machine} · Debian', now, ct)
         self.show(dot, ct)
 
     def raising_release(self, op, ct, old, new, now):

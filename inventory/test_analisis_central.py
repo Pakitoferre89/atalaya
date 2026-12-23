@@ -19,6 +19,10 @@ spec = importlib.util.spec_from_file_location(
     'central', Path(__file__).with_name('analisis-central.py'))
 central = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(central)
+OWN = tempfile.TemporaryDirectory()             # ninguna prueba escribe en el /var/lib de verdad
+unittest.addModuleCleanup(OWN.cleanup)
+os.environ['ATALAYA_DATOS'] = OWN.name
+central.STATE = OWN.name + '/estado.json'
 import politicas
 from simulador import sitio
 
@@ -247,8 +251,8 @@ class Limits(unittest.TestCase):
         self.assertEqual(rows[0]['version'], '1:9.6p1-3ubuntu13')
 
 
-def aviso(cve, fuente='Trivy / a', paquete='p', prioridad='alta', corregida='—'):
-    return dict(paquete=paquete, version='1', corregida=corregida, cve=cve,
+def aviso(cve, fuente='Trivy / a', paquete='p', prioridad='alta', corregida='—', version='1'):
+    return dict(paquete=paquete, version=version, corregida=corregida, cve=cve,
                 prioridad=prioridad, fuente=fuente)
 
 
@@ -294,6 +298,11 @@ class Merge(unittest.TestCase):
         self.assertEqual(central.merge_findings(old, new), [old[0], new[0]])
 
 
+class Apart(unittest.TestCase):
+    def setUp(self):
+        private(self)
+
+
 class FakeNode:
     """Sustituye a pct: es la única frontera externa."""
     def __init__(self, fail_image=False, docker=True, family='debian'):
@@ -328,6 +337,15 @@ class FakeNode:
     def send(self, ct):
         pass
 
+    def scanner(self):
+        return dict(version='0.77.0', base='lunes')
+
+    def written_at(self, ct, path):
+        return '1000.5'
+
+    def rescan(self, raw):
+        return set()
+
     def scan_programs(self, ct):
         return None, []
 
@@ -347,7 +365,7 @@ class FakeNode:
         self.saved = data
 
 
-class Analysis(unittest.TestCase):
+class Analysis(Apart):
     def test_publishes_system_and_image_results(self):
         node = FakeNode()
         central.analyze(node, 107)
@@ -374,6 +392,79 @@ class Analysis(unittest.TestCase):
         node.written[100, '/etc/infra/avisos.json'] = '[]'
         central.analyze(node, 100)
         self.assertEqual(node.written[100, '/etc/infra/avisos.json.previo'], '[]')
+
+
+class Whole(Apart):
+    """Lo que se guarda en el nodo es todo; el recorte es solo para el panel."""
+    def test_the_panel_gets_three_hundred_and_the_node_keeps_them_all(self):
+        class Many(FakeNode):
+            def scan_image(self, ct, image, size):
+                return report([(f'p{n}', '1') for n in range(500)], [(f'p{n}', f'CVE-{n}', 'HIGH') for n in range(500)])
+
+        node = Many()
+        central.analyze(node, 107)
+        self.assertEqual(len(json.loads(node.written[107, central.FINDINGS])), 300)
+        self.assertEqual(len(central.fallos.read(107)['fallos']), 500)
+        self.assertEqual(central.fallos.read(107)['cobertura']['web']['imagen'], 'sha256:abc')
+
+    def test_programs_that_cannot_be_read_today_are_not_clean_in_the_panel(self):
+        class Manual(FakeNode):
+            broken = False
+
+            def scan_programs(self, ct):
+                if self.broken:
+                    raise RuntimeError('sin espacio')
+                return report([('requests', '1')], [('requests', 'CVE-P', 'CRITICAL')]), []
+
+        node = Manual(docker=False)
+        central.analyze(node, 103)
+        node.broken = True
+        central.analyze(node, 103)
+        self.assertEqual([a['cve'] for a in json.loads(node.written[103, central.FINDINGS])], ['CVE-P'])
+        totals = {(a['objetivo'], a['prioridad']): a['total'] for a in json.loads(node.written[103, central.APPS])
+                  if a.get('resumen') and a['corregible'] == 'no'}
+        self.assertEqual(totals['Programas a mano', 'critica'], 1)
+
+    def test_without_knowing_the_database_nothing_is_published(self):
+        class Lost(FakeNode):
+            def scanner(self):
+                raise RuntimeError('trivy no contesta')
+
+        node = Lost()
+        with self.assertRaises(RuntimeError):
+            central.analyze(node, 107)
+        self.assertEqual((node.written, central.fallos.read(107)), ({}, None))
+
+    def test_the_panel_the_ledger_and_telegram_count_the_same(self):
+        class Twice(FakeNode):
+            def scan_image(self, ct, image, size):
+                return report([('lib', '1'), ('lib', '2'), ('lib-dev', '1')], [
+                    ('lib', 'CVE-1', 'HIGH'), ('lib-dev', 'CVE-1', 'CRITICAL'), ('lib', 'CVE-2', 'HIGH')])
+
+        node = Twice()
+        central.analyze(node, 107)
+        totals = [a for a in json.loads(node.written[107, central.APPS]) if a.get('resumen')]
+        panel = {level: sum(a['total'] for a in totals if a['prioridad'] == level) for level in ('critica', 'alta')}
+        ledger = central.fallos.once(central.fallos.active(107))
+        self.assertEqual(panel, {level: sum(r['prioridad'] == level for r in ledger) for level in panel})
+        self.assertIn('Quedan ' + central.sincronia.levels(ledger) + '.', central.sincronia.verdict(107, 0))
+        parts = {name: sum(a['total'] for a in totals if a['objetivo'] == name) for name in {a['objetivo'] for a in totals}}
+        self.assertEqual(sum(parts.values()), len(ledger))          # el total es la suma de sus partes
+
+    def test_a_cve_in_two_versions_of_a_package_is_one_flaw(self):
+        rows = central.summary([aviso('C', version='1', corregida='—', fuente='Trivy / web'),
+                                aviso('C', version='2', corregida='3', fuente='Trivy / web')], ['web'])
+        self.assertEqual([(r['corregible'], r['total']) for r in rows if r['total']], [('si', 1)])
+
+    def test_who_fixed_it_comes_from_the_journal(self):
+        node = FakeNode()
+        central.analyze(node, 107)
+        op = central.historial.Journal().begin(107, 'desplegar', 'programada')
+        op.finish('hecho')
+        node.scan_image = lambda ct, image, size: report([('node', '2')])
+        central.analyze(node, 107)
+        record, = central.fallos.records(107).values()
+        self.assertEqual((record['estado'], record['quien'], record['operacion']), ('corregido', 'programada', op.id))
 
 
 class OrphanNode(central.Node):
@@ -416,7 +507,7 @@ class Review(unittest.TestCase):
         self.assertIn('docker falló', out.getvalue())
 
 
-class Totals(unittest.TestCase):
+class Totals(Apart):
     def test_totals_count_every_cve_before_the_cap(self):
         findings = [aviso(f'C{i}', fuente='Trivy / web') for i in range(500)]
         rows = central.summary(findings, ['web'])
@@ -450,7 +541,7 @@ class Timer(unittest.TestCase):
         self.assertIn('OnCalendar=*-*-* 06:00', units['analisis-cve.timer'])
 
 
-class Programs(unittest.TestCase):
+class Programs(Apart):
     """Programas instalados a mano, fuera de apt y de Docker."""
     def node(self):
         class Manual(FakeNode):

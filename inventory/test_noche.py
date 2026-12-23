@@ -43,11 +43,6 @@ class Noche(Escenario):
         house.registry['mysql:8'] = 'sha256:nueva'
         house.cts[102]['files'][central.FINDINGS] = json.dumps([dict(
             fuente='Trivy / tienda-app-1', cve='CVE-5', paquete='zlib', version='1', corregida='2', prioridad='critica')])
-        for name, value in (('containers', lambda node, ct: [(n, n, 1) for n in house.cts[ct]['containers']]),
-                            ('scan_image', lambda node, ct, image, size: dict(Results=[dict(Vulnerabilities=[])]))):
-            patcher = mock.patch.object(central.Node, name, value)      # el análisis de lo construido en el clon
-            patcher.start()
-            self.addCleanup(patcher.stop)
         house.published['adguard'] = '0.108.0'
         house.cts[112].inside['packages'] = {n: dict(p) for n, p in test_limpieza.PLAIN.items()}
         house.cts[112]['files'][central.FINDINGS] = json.dumps([test_limpieza.finding('libxml2')])

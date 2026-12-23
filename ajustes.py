@@ -23,6 +23,7 @@ DEFAULTS = dict(
     webs={},                      # dominio -> proyecto de «despliegues» (opcional: si no, se busca)
     ia_diagnostico=True,          # la IA investiga los errores 5xx de las webs publicadas
     ia_arreglo_automatico=True,   # y, si la causa está en el código, abre el PR sin botón
+    investigacion={'activa': False, 'actua': False, 'corrige': False, 'al_dia': 10, 'turnos': 30, 'maximo': 120, 'repaso': 3},   # la IA busca por qué algo no se arregla
     apps_recursos={'vaultwarden': {                # más máquina solo mientras se actualiza
         'actualizar': {'cores': 4, 'memory': 8192, 'swap': 2048},
         'normal': {'cores': 2, 'memory': 2048, 'swap': 1024}}},

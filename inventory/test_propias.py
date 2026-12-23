@@ -22,12 +22,7 @@ class Propias(Plataforma):
         self.house.cts[110].inside['containers']['infra-monitor-ai-1'] = contenedor(
             'infra-monitor-ai', ref='sha256:c', service='ai')
         self.flawed('collector', 'ai')
-        self.after = []
-        for target, name, value in ((propias, 'newest', lambda now: '51.0.1'),
-                                    (self.bot, 'remaining', lambda clone, own: set(self.after))):
-            patcher = mock.patch.object(target, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.enterContext(mock.patch.object(propias, 'newest', lambda now: '51.0.1'))
 
     def look(self):
         self.bot.new_homegrown(self.house.now)
@@ -75,7 +70,7 @@ class Propias(Plataforma):
         self.assertEqual(self.look(), [])
 
     def test_a_rebuild_that_removes_nothing_is_refused(self):
-        self.after = ['CVE-1']
+        self.stay = ['CVE-1']
         self.assertEqual(self.look(), [])
         self.assertIn('no quita fallos', self.text())
 

@@ -15,6 +15,8 @@ trap 'rm -rf "$tmp"' EXIT
 echo "Descargando $REPO…"
 curl -fsSL "https://github.com/$REPO/archive/refs/heads/main.tar.gz" | tar xz -C "$tmp" --strip-components=1
 [ -f "$tmp/atalaya.py" ] || { echo "La descarga no está completa. No se cambia nada." >&2; exit 1; }
+GUARDIAN=/usr/local/lib/atalaya-guardian/guardian.py
+[ ! -f "$GUARDIAN" ] || python3 "$GUARDIAN" guardar >/dev/null || echo "El guardián no ha podido guardar la versión actual." >&2
 mkdir -p "$DEST"
 cp -a "$tmp/." "$DEST/"
 chmod 755 "$DEST/atalaya.py"

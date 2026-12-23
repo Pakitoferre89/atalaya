@@ -234,7 +234,7 @@ class Visual(unittest.TestCase):
             self.assertEqual(panels[title]['type'], 'bargauge')
 
     def test_card_titles_fit(self):
-        cards = [p for p in self.all() if p['type'] == 'stat' and not p['title'].startswith(('Sem', 'Qué los', 'Qué importa'))]
+        cards = [p for p in self.all() if p['type'] == 'stat' and not p['title'].startswith(('Sem', 'Qué los', 'Qué importa', 'Cuántos avisos'))]
         self.assertEqual({p['gridPos']['w'] for p in cards}, {8})
 
     def test_trend_is_visible_with_little_history(self):
@@ -297,6 +297,12 @@ class Visual(unittest.TestCase):
     def test_kernel_headers_do_not_hide_the_real_packages(self):
         ranking = [p for p in self.all() if p['title'].startswith('Paquetes con')][0]
         self.assertIn('paquete!~"linux-libc-dev.*"', ranking['targets'][0]['expr'])
+
+    def test_the_full_list_says_how_many_it_leaves_out(self):
+        shown, found = next(p for p in self.all() if p['title'].startswith('Cuántos avisos se ven'))['targets']
+        self.assertIn('count(count by(equipo,fuente,cve) (infra_aviso{', shown['expr'])          # la lista se corta en 300 por equipo
+        self.assertIn('sum(infra_cve_total{', found['expr'])        # el total, no
+        self.assertEqual([shown['legendFormat'], found['legendFormat']], ['En esta lista', 'Encontrados'])
 
     def test_severity_selector_still_filters_the_full_list(self):
         full = [p for p in self.all() if p['title'].startswith('Todos los avisos')][0]

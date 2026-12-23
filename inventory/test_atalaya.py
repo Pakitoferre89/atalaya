@@ -342,6 +342,14 @@ class Busy(Base):
         self.app().update()
         self.assertEqual(len(self.restarts()), 1)
 
+    def test_the_guardian_watches_the_new_version(self):
+        self.app().update()
+        lines = [line for line in self.host.lines() if 'restart aprobaciones' in line or 'guardian.py' in line]
+        self.assertEqual([line.split()[-1] for line in lines[:2]], ['aprobaciones.service', 'instalar'])
+        self.assertIn('vigilar actualizacion', lines[2])
+        text = (ROOT / 'instalar.sh').read_text(encoding='utf-8')
+        self.assertLess(text.index('guardar'), text.index('cp -a'))         # antes de pisar lo que hay
+
 
 class Settings(Base):
     def setUp(self):

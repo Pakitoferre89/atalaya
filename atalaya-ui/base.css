@@ -128,6 +128,8 @@
 .at .grafica{position:relative;flex:1;min-height:0}.at .grafica svg{width:100%;height:100%;display:block}.at .grafica path{stroke:var(--line);stroke-width:1;fill:none;vector-effect:non-scaling-stroke}
 .at .grafica s{position:absolute;left:0;top:-.2em;text-decoration:none;font-size:.8em;color:var(--soft)}
 .at .eje{display:flex;justify-content:space-between;color:var(--soft);font-size:.8em}
+.at .hito{position:absolute;top:0;bottom:0;width:9px;margin-left:-4.5px;cursor:help}.at .hito::before{content:"";position:absolute;left:4px;top:7px;bottom:0;border-left:1px dashed color-mix(in srgb,var(--tone) 60%,transparent)}
+.at .hito::after{content:"";position:absolute;left:1px;top:0;width:7px;height:7px;border-radius:50%;background:var(--tone)}.at .leyenda .clave-hito{width:7px;height:7px;border-radius:50%;background:var(--good)}
 .at .leyenda{display:flex;flex-wrap:wrap;gap:.3em 1.2em;font-size:.85em;color:var(--soft)}.at .leyenda li{display:flex;align-items:center;gap:.4em}
 .at .leyenda i{width:.7em;height:.7em;border-radius:2px}.at .leyenda b{color:var(--ink);font-weight:600}
 .at.movil{display:flex;flex-direction:column;gap:10px;overflow:auto;font-size:15px}
@@ -147,3 +149,15 @@
 .at.movil p{color:var(--soft);padding-top:.5em}.at.movil .espera{color:var(--warn)}
 .at.movil .escritorio{text-align:center;color:var(--accent);padding:1em}
 .at .list li>a{min-width:0;flex:1}.at .list li>a:hover b{color:var(--accent)}.at .bloque .list li>div{flex:1}
+
+/* El pulso de Atalaya: el indicador de la cabecera y su hoja. */
+.at .viola{--tone:#a78bfa}.at .viejo{--tone:#ff8a4c}
+.at .sinc{margin-left:auto;display:flex;align-items:center;gap:.8em;padding:.45em 1.1em;border-radius:14px;font:inherit;color:var(--ink);text-align:left;cursor:pointer;background:color-mix(in srgb,var(--tone) 10%,#0e1631);border:1px solid color-mix(in srgb,var(--tone) 34%,transparent);transition:border-color .15s,background .15s}
+.at .sinc:hover,.at .sinc[aria-expanded=true]{border-color:var(--tone)}.at .sinc:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.at .sinc>i,.pulso h2>i{position:relative;width:.75em;height:.75em;border-radius:50%;background:var(--tone);flex:none}
+.at .sinc:is(.info,.viola)>i::after,.pulso:is(.info,.viola) h2>i::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--tone);animation:late 1.6s ease-out infinite}
+@keyframes late{to{transform:scale(2.6);opacity:0}}
+.at .sinc b{display:block;font-size:1.02em}.at .sinc small{display:block;max-width:17em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft);font-size:.82em}
+.at .sinc+.verdict{margin-left:0}
+.at.suelta{height:auto;width:auto;container-type:normal;font-size:14px}
+.at.suelta .pulso{max-height:min(74vh,720px);overflow:auto;padding:18px;border-radius:18px;background:linear-gradient(165deg,#17234a,#0c1430 75%);border:1px solid color-mix(in srgb,var(--tone) 36%,transparent);box-shadow:0 24px 70px rgba(2,6,20,.65)}

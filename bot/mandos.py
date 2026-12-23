@@ -20,11 +20,12 @@ from .textos import short
 COMMANDS = dict(estado='Cómo está todo y qué se está haciendo',
                 pendientes='Qué se aplicará, qué espera tu botón y qué está bloqueado',
                 pausar='Nada automático durante un tiempo: /pausar 24h',
-                reanudar='Quita la pausa')
+                reanudar='Quita la pausa',
+                volver='Deshacer un cambio de las últimas 48 horas')
 KINDS = dict(parches='parches', app='actualización', imagen='imagen nueva', desplegar='despliegue',
              reconstruir='reconstrucción', etiqueta='imagen fijada', base='versión de la base de datos', prueba='prueba en un clon', alta='alta del agente',
              limpieza='limpieza de snapshots', plataforma='imágenes de Monitoring',
-             sobra='quitar lo que sobra', propias='imágenes propias de Monitoring', sistema='versión de Debian', verificar='comprobación de copias')
+             sobra='quitar lo que sobra', propias='imágenes propias de Monitoring', sistema='versión de Debian', verificar='comprobación de copias', reversion='vuelta atrás')
 RESULTS = {'hecho': '✅', 'deshecho': '↩️', 'revisar': '🔴'}
 HOW = ('Escribe cuánto: <b>/pausar 24h</b>, /pausar 3h o /pausar 2d. Sin número son 24 horas, y como '
        'mucho 7 días.')
@@ -54,18 +55,20 @@ class Mandos:
         found = re.fullmatch(r'/(\w+)(?:@\w+)?(?:\s+(.*))?', (message.get('text') or '').strip(), re.S)
         if not found or not self.claim(update['update_id']):
             return
-        name, rest = found[1].lower(), found[2] or ''
+        name, rest, markup = found[1].lower(), found[2] or '', None
         if name == 'pausar':
             answer = self.pause(rest, now, min(now, message.get('date') or now))
         elif name == 'reanudar':
             answer = self.resume(now)
         elif name in ('estado', 'pendientes'):
             answer = (self.situation if name == 'estado' else self.awaiting)(now)
+        elif name == 'volver':
+            answer, markup = self.list_back(now)
         else:
             answer = 'ℹ️ <b>Lo que puedes pedirme</b>\n' + '\n'.join(
                 f'/{key} — {what}' for key, what in COMMANDS.items())
         body = dict(chat_id=self.user, text=answer, parse_mode='HTML', disable_web_page_preview=True,
-                    pie=self.under(answer))
+                    pie=self.under(answer), **({'reply_markup': markup} if markup else {}))
         try:
             self.post('sendMessage', body)      # sin say(): puede ser el otro hilo
         except OSError:
@@ -264,6 +267,9 @@ class Mandos:
             return f"Quitar lo que sobra · {names.get(int(name), ('CT ' + name,))[0]}"
         if kind == 'sistema':
             return f"Cambio de Debian · {names.get(int(name), ('CT ' + name,))[0]}"
+        if kind == 'reversion':
+            ct = offer['ct']
+            return f"Volver atrás · {names.get(ct, (f'CT {ct}',))[0]}"
         if kind == 'app':
             pin = f" {offer['pin']}" if offer.get('pin') else ''
             return APPS.get(name, {}).get('title', name) + pin

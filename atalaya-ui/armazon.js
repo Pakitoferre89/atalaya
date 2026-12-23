@@ -43,6 +43,7 @@ const opciones = (titulo, lista, elegido) => `<header><h2>${h.esc(titulo)}</h2><
 // opciones: periodo elegido, si aún se está cargando, la dirección y la hora de los datos.
 function armazon(D, cuerpo, periodo = PERIODO, espera = false, url = '', hora = '') {
   const e = espera ? {n: 0, tone: 'idle', text: 'Cargando…'} : h.estado(D.todo || [], D.ficha || []);
+  const ahora = Date.now() / 1000, vivo = pulso(D, ahora);
   const tag = e.n ? 'a' : 'div', dicho = e.n ? plural(e.n, 'aviso', 'avisos') : e.tone === 'idle' && !espera ? 'Sin datos' : e.text;
   const aqui = SECCIONES.findIndex(s => s[0] === PAGE), nombre = (SECCIONES[aqui] || [])[1] || 'Atalaya', pocas = VISTAS.length <= 3;
   const periodos = PERIODOS.some(p => p[0] === periodo) ? PERIODOS : [[periodo, 'Otro'], ...PERIODOS];
@@ -63,7 +64,7 @@ function armazon(D, cuerpo, periodo = PERIODO, espera = false, url = '', hora = 
   <div class="rollo">
     <div class="cima"><div class="marca">${h.logo()}<span><b>Atalaya</b><b aria-hidden="true">${nombre}</b></span></div>
       <${tag} class="veredicto ${e.tone}"${e.n ? ` href="${h.esc(enlaceMovil(e.url))}" aria-label="${h.esc(e.text)}"` : ''}><i></i><span>${dicho}</span></${tag}></div>
-    <div class="titulo"><h1>${nombre}</h1><small class="hora">${hora ? 'Actualizado ' + h.esc(hora) : espera ? 'Actualizando…' : ''}</small></div>
+    <div class="titulo"><h1>${nombre}</h1>${espera ? '<small class="hora">Cargando…</small>' : `<button type="button" class="hora sinc ${vivo.tone}" data-hoja="pulso" aria-expanded="false" aria-label="Atalaya: ${h.esc(vivo.nombre)}. ${h.esc(vivo.texto)}"><i></i>${h.esc(vivo.nombre)}</button>`}</div>
     <div class="ctl">${vistas}${propio ? buscador : ''}${cuando || boton ? `<div class="lado">${cuando}${boton}</div>` : ''}</div>
     ${largas && !propio ? `<div class="ctl">${buscador}</div>` : ''}
     ${activos.length ? `<div class="ctl fichas-puestas">${activos.map(([f, t]) => `<button type="button" class="ficha-puesta" data-quitar="${f.name}" data-def="${h.esc(f.def)}" aria-label="Quitar el filtro ${h.esc(f.label)}"><span>${h.esc(t)}</span>${ico('cerrar')}</button>`).join('')}</div>` : ''}
@@ -78,6 +79,7 @@ function armazon(D, cuerpo, periodo = PERIODO, espera = false, url = '', hora = 
     `<a ${uid === PAGE ? 'class="on" aria-current="page" ' : ''}href="${enlaceMovil('/d/' + uid)}">${cara(icon, '', name, que, uid === PAGE ? ico('bien', 'aqui') : flecha)}</a>`).join('')
     + `<a class="escritorio" href="/d/${PAGE}?escritorio=1&amp;dtab=${h.esc(encodeURIComponent(pestana(VISTA)))}" target="_self">${cara('pantalla', 'idle', 'Versión de escritorio', '', flecha)}</a>`)}
   ${boton ? hoja('filtros', 'Filtros', `<header><h2>Filtros</h2><button type="button" class="ver" data-cerrar>Listo</button></header><div class="campos">${campos.join('')}</div>`) : ''}
+  ${espera ? '' : hoja('pulso', 'Qué está haciendo Atalaya', hojaPulso(vivo, ahora, hora || '—'))}
   ${hoja('elegir', 'Elegir', '')}</div>`;
 }
 
@@ -294,8 +296,11 @@ function montar(context, html, win = window) {
   sitio.pendiente = null;
   if (igual) {
     previa.querySelector('.rollo').replaceChildren(...nueva.querySelector('.rollo').childNodes);
-    const viejos = previa.querySelector('#hoja-filtros'), otros = nueva.querySelector('#hoja-filtros');
-    if (viejos && otros) viejos.replaceChildren(...otros.childNodes);
+    for (const cual of ['#hoja-filtros', '#hoja-pulso']) {
+      const viejos = previa.querySelector(cual), otros = nueva.querySelector(cual);
+      if (viejos && otros) viejos.replaceChildren(...otros.childNodes);
+      else if (otros) previa.querySelector('#hoja-elegir').before(otros);
+    }
   } else caja.replaceChildren(nueva);
   caja.style.height = '100%';
   const raiz = igual ? previa : nueva, rollo = raiz.querySelector('.rollo'), main = raiz.querySelector('main');

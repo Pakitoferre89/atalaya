@@ -1,0 +1,19 @@
+/* La hoja del pulso de Atalaya. Vale para el PC y para el móvil: grafana-atalaya.py le pone a cada uno su raíz. */
+.at .pulso h2{display:flex;align-items:center;gap:.75em;font-size:12.5px;font-weight:650;letter-spacing:.09em;color:color-mix(in srgb,var(--tone) 55%,#fff)}
+.at .pulso .nota{margin-top:8px;color:var(--soft)}
+.at .pulso section{margin-top:14px;padding:14px;border-radius:14px;background:rgba(130,160,255,.06);border:1px solid var(--line)}
+.at .pulso h3{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:15px}.at .pulso h3 b{overflow-wrap:anywhere}
+.at .pulso h3 em,.at .pulso .espera em{font-style:normal;font-weight:500;font-size:12.5px;white-space:nowrap;color:color-mix(in srgb,var(--tone) 72%,#fff)}
+.at .pulso .que{margin-top:2px;color:var(--soft);font-size:13px}
+.at .pulso section ul{margin-top:12px;display:grid;gap:7px}.at .pulso section li{display:flex;align-items:center;gap:10px}
+.at .pulso li>.ic{width:17px;height:17px;color:var(--good);stroke-width:2.4}.at .pulso li.mal>.ic{color:var(--bad)}.at .pulso li.atras>.ic{color:var(--tone)}
+.at .pulso li>i{width:13px;height:13px;margin:0 2px;border-radius:50%;border:2px solid rgba(140,154,194,.4);flex:none}.at .pulso li.falta{color:var(--soft)}
+.at .pulso li.ya>i{border-color:color-mix(in srgb,var(--tone) 30%,transparent);border-top-color:var(--tone);animation:gira .9s linear infinite}.at .pulso li.ya{font-weight:600}
+@keyframes gira{to{transform:rotate(1turn)}}
+.at .avance{display:flex;align-items:center;gap:12px;margin-top:14px}.at .avance>div{flex:1;height:7px;border-radius:4px;background:rgba(140,154,194,.18);overflow:hidden}
+.at .avance i{display:block;height:100%;border-radius:4px;background:var(--tone);transition:width .5s}.at .avance b{min-width:3em;text-align:right;font-size:13px}
+.at .pulso h4{margin:16px 0 2px;color:var(--soft);font-size:12.5px;font-weight:600}
+.at .pulso .espera li{display:flex;justify-content:space-between;gap:14px;padding:8px 0;font-size:13.5px}.at .pulso .espera li+li,.at .pulso dl>div+div{border-top:1px solid var(--line)}
+.at .pulso .espera em{white-space:normal;text-align:right;flex:none;max-width:48%}
+.at .pulso dl{display:block;margin-top:14px;font-size:13px}.at .pulso dl>div{display:flex;justify-content:space-between;gap:12px;padding:6px 0}.at .pulso dt{color:var(--soft)}
+@media (prefers-reduced-motion:reduce){.at .sinc>i::after,.at .pulso i,.at .pulso i::after{animation:none!important}}

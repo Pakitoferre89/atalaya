@@ -49,12 +49,16 @@ Se abre un menú. Después se vuelve a él con `atalaya`.
 |---|---|---|
 | 📊 | **Paneles** (siempre) | resumen, equipos, Proxmox, tráfico web, seguridad, Cloudflare y agentes en Grafana |
 | 🔔 | **Telegram** | avisos de caídas, picos y bloqueos, y un resumen diario; llegan como tarjeta gráfica |
-| 🎛️ | **Mandos** | `/estado`, `/pendientes`, `/pausar 24h` y `/reanudar` desde el mismo chat |
+| 🎛️ | **Mandos** | `/estado`, `/pendientes`, `/pausar 24h`, `/reanudar` y `/volver` desde el mismo chat |
 | 💾 | **Copias verificadas** (opcional) | cada domingo restaura la última copia de cada base en un clon sin red y te dice si vale |
 | 🛡️ | **CVE y parches** | analiza cada contenedor e imagen con Trivy, destaca lo que se explota de verdad (CISA KEV, EPSS) y parchea de madrugada |
-| 🚀 | **Botones** | actualiza aplicaciones y despliega tus proyectos, con snapshot y marcha atrás |
+| 🚀 | **Botones** | actualiza aplicaciones y despliega tus proyectos, con snapshot, marcha atrás sola y un botón «Volver atrás» |
+| 🟢 | **Todo al momento** | cada cambio se analiza al terminar y llega solo a los paneles y a Telegram; la cabecera dice qué está haciendo y de cuándo son los datos |
 | 🧭 | **Reparto de fallos** | cada fallo grave de cada equipo tiene quien lo quite; lo que no avanza se dice, con el motivo |
 | 🤖 | **Agentes** | revisan tus dependencias, arreglan el código si hace falta y abren la propuesta |
+| 🔎 | **Investiga y aprende** | si algo no se arregla, la IA busca por qué, prueba otra vía y guarda lo que funcionó; un fallo solo cuenta como resuelto cuando un análisis posterior lo demuestra |
+| ↩️ | **Volver atrás** | cada cambio lleva su botón, y antes de confirmar dice qué vuelve y qué datos se perderían |
+| 🛟 | **Guardián** | un programa aparte vigila a Atalaya y, si una versión falla, vuelve a la anterior sin Internet ni Telegram |
 | 🩺 | **Diagnóstico con IA** | si una web da errores 5xx, la IA investiga el porqué y te lo cuenta; si la causa está en el código, abre un PR con el arreglo |
 | ☁️ | **Cloudflare** (opcional) | detalle de ataques bloqueados; sin él, los intentos que ve Nginx Proxy Manager |
 

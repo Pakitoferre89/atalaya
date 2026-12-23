@@ -29,12 +29,13 @@ class Modulos(unittest.TestCase):
 
     def test_everything_a_piece_asks_of_the_service_exists(self):
         own = {'central', 'node', 'post', 'user', 'state', 'latest', 'lock', 'sleep', 'save', 'hub', 'token', 'box',
-               'quiet', 'said', 'pushed', 'policy', 'outbox', 'trylock', 'clock', 'relayed', 'swept',
+               'quiet', 'said', 'pushed', 'policy', 'outbox', 'trylock', 'clock', 'carried', 'relayed', 'swept',
                'asking', 'claiming', 'claimed'}
         known = own | {name for cls in app.Service.__mro__ for name in vars(cls)}
+        pieces = {cls.__name__ for cls in app.Service.__mro__}
         for path in FILES:
             for part in ast.parse(path.read_text(encoding='utf-8')).body:
-                if isinstance(part, ast.ClassDef):
+                if isinstance(part, ast.ClassDef) and part.name in pieces:
                     for node in ast.walk(part):
                         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == 'self':
                             self.assertIn(node.attr, known, f'{path.name}:{node.lineno}')

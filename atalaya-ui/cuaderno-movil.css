@@ -1,0 +1,8 @@
+/* Lo que el cuaderno añade a la vista de teléfono. */
+.at.movil .dias{display:flex;gap:3px;height:120px;margin-top:12px}.at.movil .dias>div{flex:1;display:flex;flex-direction:column;min-width:0}
+.at.movil .dias span{display:flex;flex-direction:column;justify-content:flex-end;border-bottom:1px solid var(--l)}.at.movil .dias .pie{justify-content:flex-start;border:0;padding-top:1px;gap:1px}
+.at.movil .dias i{display:block;border-radius:2px 2px 0 0}.at.movil .dias .pie i{border-radius:0 0 2px 2px}
+.at.movil i.si{background:#0A84FF!important}.at.movil i.ha{background:#C98500!important}.at.movil i.no{background:#9A7BFF!important}
+.at.movil .renglones{display:grid;gap:8px}.at.movil .renglones li{padding-left:10px;border-left:2px solid var(--l)}.at.movil .renglones li:is(.good,.bad,.idle){border-color:var(--tone)}
+.at.movil .renglones em{color:var(--s);font-size:13px}.at.movil .renglones b+em+span{display:block}
+.at.movil .placas.izq{justify-items:start;text-align:left;margin-top:8px}.at.movil summary em.good{color:#7fe3a0}

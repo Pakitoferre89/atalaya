@@ -16,6 +16,7 @@ import sys
 import urllib.request
 
 import politicas
+from . import comprobacion
 from .comun import CFG, MONITOR, Untouched, WAIT, parts
 
 HOME = '/opt/monitor-compose'
@@ -146,7 +147,7 @@ class Plataforma:
         """Las imágenes de Monitoring con fallos que otra versión ya no tiene."""
         if MONITOR not in dict(self.machines()) or self.locked(MONITOR):
             return
-        rows = json.loads(self.node.read(MONITOR, self.central.FINDINGS) or '[]')
+        rows = self.listed(MONITOR) or []
         together, alone, unknown = {}, {}, False
         errors = politicas.ERRORS
         running = self.composed() if self.fixable(rows, {str(r.get('fuente', '')).removeprefix('Trivy / ')
@@ -177,15 +178,17 @@ class Plataforma:
         if not self.due('plataforma-' + target, pin, now):
             return
         card = self.platform_card(target, picks)
-        trial = self.rehearse_platform(pin)
+        left = []
+        trial = self.rehearse_platform(pin, left)
         if trial is WAIT:
             return
         if self.failed(trial):
             self.refuse('plataforma', target, card, trial)
         elif target == EVERY:
-            self.propose('plataforma', target, card, trial, now, 'Actualizar', pin)
+            self.propose('plataforma', target, card, trial, now, 'Actualizar', pin, hand=self.why_not(left[0] if left else None),
+                         esperado=comprobacion.promised(left[0] if left else None))
         else:
-            self.offer('plataforma', target, card + self.tested(trial), now, pin=pin)
+            self.offer('plataforma', target, card + self.tested(trial), now, pin=pin, esperado=comprobacion.promised(left[0] if left else None))
         self.mark('plataforma-' + target, pin, now)
 
     @staticmethod
@@ -250,23 +253,31 @@ class Plataforma:
                          for ref, _ in unpack(pin).values())
         return f'find . -name compose.yaml -type f -exec sed -i -E {rules} {{}} +'
 
-    def rehearse_platform(self, pin):
+    def rehearse_platform(self, pin, left):
         if not self.box:
             return None
         wanted = self.answering(MONITOR)        # el de verdad solo se consulta
+        own = {container for container, _, service in self.composed() if service in unpack(pin)}
+
+        def check(clone):
+            reasons = self.silent(clone, wanted)
+            if not reasons:
+                left.append(self.examine(MONITOR, clone, own))
+            return reasons
+
         return self.rehearse(MONITOR, dict(
-            services=TIMERS, online=[self.inside(WHERE, self.bring(pin))],
+            objetivo='imágenes de Monitoring', services=TIMERS, online=[self.inside(WHERE, self.bring(pin))],
             # El clon ya no tiene red: la dirección de Monitoring solo existe dentro de él.
             start=[f"ip addr add {CFG['monitoring_ip']}/32 dev lo 2>/dev/null || true",
                    self.inside(WHERE, self.rewrite(pin) + ' && docker compose up -d')],
-            check=lambda clone: self.silent(clone, wanted)))
+            check=check))
 
     def platform(self, offer, now):
         names = ', '.join(ref for ref, _ in unpack(offer['pin']).values())
         dot, text = self.change(MONITOR, 'plataforma', f'imágenes de Monitoring: {names}',
-                                lambda op: self.replacing(op, offer['pin'], now))
+                                lambda op: self.replacing(op, offer['pin'], now), offer.get('esperado', ()))
         self.tell(dot, 'Monitoring: imágenes' + (' actualizadas' if dot == '🟢' else ''), text,
-                  'Monitoring · imágenes', now)
+                  'Monitoring · imágenes', now, MONITOR)
         self.show(dot, MONITOR)
 
     def replacing(self, op, pin, now):

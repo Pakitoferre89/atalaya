@@ -12,6 +12,7 @@ REMIND = 7 * 86400         # lo ignorado se vuelve a ofrecer
 USELESS = 30 * 86400       # lo que reconstruir no arregló no se vuelve a intentar hasta entonces
 SCAN_EVERY = 6 * 3600
 KEEP = 48 * 3600           # vida del snapshot de una actualización
+CARRY_EVERY = 120       # lo que cuentan los agentes, para que el panel lo enseñe enseguida
 RELAY_EVERY = 600
 CFG = ajustes.load()
 PANEL = CFG['monitoring_ip'] and ajustes.grafana(CFG) + '/d/infra-agentes'
@@ -116,6 +117,9 @@ def now_or_never():
 
 def automatic():
     return bool((CFG.get('sandbox') or {}).get('automatico'))
+
+
+FIXES = ('i', 'I', 'p', 'z', 'Z')       # los botones de bot/autocorreccion.py
 
 
 def keyboard(*buttons):

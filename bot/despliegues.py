@@ -13,6 +13,7 @@ from pathlib import Path
 
 import politicas
 import recuperacion
+from . import sincronia
 from .comun import APPS, CFG, DATABASES, DEPLOY, KEEP, MONITOR, USELESS, Untouched, WAIT, newer, number
 from .propuestas import COMPOSE, images_only
 from .textos import pinned, reason, short
@@ -51,7 +52,8 @@ class Despliegues:
             return WAIT
         with self.lock():
             try:
-                with self.policy.permit(ct, 'prueba', 'prueba', 'antes de tocar el de verdad') as op:
+                with self.policy.permit(ct, 'prueba', 'prueba', 'antes de tocar el de verdad',
+                                        objetivo=plan.get('objetivo', '')) as op:
                     trial = self.box.probe(ct, plan, op.step)
                     self.swept = not trial.get('left')      # lo que no se pudo borrar, se reintenta
                     op.finish('sin probar' if not trial['tested'] else 'probado' if trial['ok']
@@ -207,7 +209,7 @@ class Despliegues:
             problems = [] if new and newer(new, have) else [f'la versión sigue en {have}']
             return problems + self.active(dict(spec, ct=clone))
 
-        return self.rehearse(spec['ct'], dict(online=[spec['update']], services=spec['services'],
+        return self.rehearse(spec['ct'], dict(objetivo=f'app {name}', online=[spec['update']], services=spec['services'],
                                               resources=raised, check=check))
 
     def rehearse_image(self, name, spec):
@@ -216,7 +218,7 @@ class Despliegues:
 
         raised, _ = self.resources(spec['ct'], name)
         return self.rehearse(spec['ct'], dict(
-            resources=raised, online=[self.inside(spec, 'docker compose pull')],
+            objetivo=f'imagen {name}', resources=raised, online=[self.inside(spec, 'docker compose pull')],
             start=[self.inside(spec, 'docker compose up -d')], check=check))
 
     def remote_digest(self, spec, image):
@@ -259,8 +261,7 @@ class Despliegues:
         if have != published:
             return None
         own = self.homemade(spec)
-        text = self.node.read(spec['ct'], self.central.FINDINGS)
-        found, last = self.fixable(json.loads(text) if text else [], own), self.state.get('rebuilt', {}).get(name)
+        found, last = self.fixable(self.listed(spec['ct']) or [], own), self.state.get('rebuilt', {}).get(name)
         if last and now - last['at'] < USELESS:
             found -= set(last['had'])
         return own, found
@@ -268,7 +269,7 @@ class Despliegues:
     def known(self, spec):
         """Los fallos con corrección apuntados en ese CT, sin mirar de qué contenedor son."""
         try:
-            rows = json.loads(self.node.read(spec['ct'], self.central.FINDINGS) or '[]')
+            rows = self.listed(spec['ct']) or []
         except politicas.ERRORS:
             return set()
         return self.fixable(rows, {str(row.get('fuente', '')).removeprefix('Trivy / ') for row in rows})
@@ -277,39 +278,22 @@ class Despliegues:
         """Ya se ha reconstruido, o probado a hacerlo, con esos fallos: los que sigan no se quitan así."""
         self.state.setdefault('rebuilt', {})[name] = dict(at=now, had=sorted(flaws))
 
-    def remaining(self, clone, containers):
-        """Los fallos que conserva la imagen recién construida en el clon. None si no se puede saber."""
-        found, seen = set(), {}
-        try:
-            for container, image, size in self.node.containers(clone):
-                if container not in containers:
-                    continue
-                if image not in seen:
-                    seen[image] = self.node.scan_image(clone, image, size)
-                if not seen[image].get('Results'):
-                    return None
-                found |= self.fixable(self.central.parse(seen[image], container)[1], containers)
-        except politicas.ERRORS as exc:
-            print(f'reconstruida sin analizar: {type(exc).__name__}', file=sys.stderr, flush=True)
-            return None
-        return found if seen else None
-
     @staticmethod
     def rebuild_command(spec, now):
         day = dt.datetime.fromtimestamp(now).strftime('%Y-%m-%d')
         return f"docker compose build --pull --no-cache --build-arg PARCHES={day} {spec['service']}"
 
     def rehearse_rebuild(self, name, spec, now, own=(), left=None):
-        """Construye en el clon. En «left» deja los fallos que siguen en la imagen nueva."""
+        """Construye en el clon. En «left» deja qué quita, qué queda y qué trae."""
         def check(clone):
             reasons = self.healthy(spec, clone)
             if not reasons and left is not None:
-                left.append(self.remaining(clone, own))
+                left.append(self.examine(spec['ct'], clone, own))
             return reasons
 
         raised, _ = self.resources(spec['ct'], name)
         return self.rehearse(spec['ct'], dict(
-            resources=raised, online=[self.inside(spec, self.rebuild_command(spec, now))],
+            objetivo=f'reconstruir {name}', resources=raised, online=[self.inside(spec, self.rebuild_command(spec, now))],
             start=[self.inside(spec, 'docker compose up -d')], check=check))
 
     def images(self, spec):
@@ -358,41 +342,50 @@ class Despliegues:
                 pass
         return [f'{target} no responde']
 
-    def change(self, ct, kind, reason, work):
+    doing = None                # la actuación en marcha
+
+    def change(self, ct, kind, reason, work, expected=()):
         """Lo común a todo cambio: cerrojo, permiso y cierre.
 
         «work» hace el cambio y devuelve (color, texto, datos para el historial). Con 🔴 el CT
-        queda bloqueado, y su tarjeta la manda deliver()."""
-        with self.lock(), self.permit(ct, kind, reason) as op:
+        queda bloqueado, y su tarjeta la manda deliver(). «expected»: los fallos que la prueba dijo
+        que desaparecerían; se exigen en el análisis de después."""
+        with self.lock(), self.permit(ct, kind, reason, **self.ordered()) as op:
+            began, self.doing = self.clock(), op
             try:
                 dot, text, data = work(op)
             except Untouched as exc:
                 dot, text, data = '🟠', f'{exc} No se ha tocado.', {}
+            finally:
+                self.doing = None
             if dot == '🔴':
                 self.policy.review(op, text, **data)
             else:
+                if op.changed:          # antes de cerrar: si se corta la luz, queda apuntado
+                    sincronia.note(ct, kind, self.clock(), began, op.id, expected=expected if dot == '🟢' else ())
                 op.finish('sin cambios' if not op.changed else 'hecho' if dot == '🟢' else 'deshecho',
                           text, **data)
         return dot, text
 
-    def tell(self, dot, head, text, name, now):
+    def ordered(self):
+        """Lo que se pidió, para no repetirlo solo si luego se deshace."""
+        offer = self.giving
+        return dict(orden=dict(clase=offer['kind'], destino=str(offer['target']), pin=offer.get('pin'))) if offer else {}
+
+    def tell(self, dot, head, text, name, now, ct=None):
         """Cuenta el resultado de un cambio y lo apunta para el resumen de cierre."""
         self.record(name, dot == '🟢', text, now)
         if dot == '🔴':
             self.said.append('🔴')      # la tarjeta del bloqueo ya lo explica
             self.deliver()
         else:
-            self.notify(f'{dot} <b>{head}</b>\n{html.escape(text)}')
+            self.announce(dot, ct, f'{dot} <b>{head}</b>\n{html.escape(text)}')
 
-    def show(self, dot, ct):
-        """Versiones y CVE del CT recién cambiado, al panel. Siempre después de avisar: es secundario."""
-        if dot != '🟢' or ct == MONITOR and not self.node.has_agent(ct):
-            return
-        try:
-            with self.lock():
-                self.central.analyze(self.node, ct)
-        except politicas.ERRORS as exc:         # queda el repaso de cada hora
-            print(f'análisis del CT {ct}: {type(exc).__name__}', file=sys.stderr, flush=True)
+    def announce(self, dot, ct, card):
+        """Cuenta un cambio. Si falta comprobarlo, lo dice: la misma tarjeta se completa después."""
+        pending = dot == '🟢' and ct and sincronia.Cola().get(ct)
+        self.notify(card + ('\n\n' + sincronia.CHECKING if pending else ''), self.back_button(ct) if dot == '🟢' else None,
+                    ct=ct if pending else None)
 
     def copied(self, spec, projects=True):
         """Copia de las bases y cuántas tablas tienen; sin copia no se sigue."""
@@ -418,6 +411,8 @@ class Despliegues:
         return before, snapshot
 
     def settled(self, ct, before, extra=None):
+        if self.doing and self.doing.ct == ct:
+            self.doing.step('comprobar')
         return recuperacion.settled(self.node, ct, before, self.sleep, extra)
 
     def kept(self, snapshot, **data):
@@ -431,8 +426,8 @@ class Despliegues:
         reason = ('reconstruir la imagen con sus arreglos' if rebuild else
                   f"propuesta {offer['pull']}" if offer.get('pull') else 'código nuevo')
         dot, text = self.change(spec['ct'], offer.get('kind') or 'desplegar', f'{name}: {reason}',
-                                lambda op: self.deploying(op, spec, offer, rebuild, now))
-        self.tell(dot, name, text, name, now)
+                                lambda op: self.deploying(op, spec, offer, rebuild, now), offer.get('esperado', ()))
+        self.tell(dot, name, text, name, now, spec['ct'])
         good = dot == '🟢'
         if good:
             self.review_again(now)
@@ -466,6 +461,8 @@ class Despliegues:
                 self.hub('PUT', path + '/merge', {'sha': offer['sha']})
                 if 'main' in offer and not self.joined(spec, offer, self.heads(spec)[1]):
                     raise Untouched('Ha entrado otro código en GitHub a la vez; te lo ofrezco con botón.')
+                for number, sha in offer.get('con', ()):
+                    self.hub('PUT', f"/repos/{spec['repo']}/pulls/{number}/merge", {'sha': sha})
             pins = pinned(pull.get('body') or '')
         have, published = self.heads(spec)
         if have == published and not rebuild:
@@ -492,6 +489,9 @@ class Despliegues:
             op.step('base de datos')
         with self.boost(ct, name, op):
             images = self.images(whole)
+            if images and not engine:
+                op.step('versión anterior', vuelta=dict(proyecto=name, codigo=have, hasta=published, imagenes=images,
+                                                        servicio=every, arranque=up))
             try:
                 if rebuild:     # el mismo código, sin caché: también se repite el «upgrade»
                     self.git(spec, self.rebuild_command(spec, now), timeout=3600)
@@ -589,10 +589,9 @@ class Despliegues:
                 self.said.append(dot)
                 self.deliver()
             else:
-                self.notify(f'{dot} <b>Parches · {html.escape(machine)}</b>\n{html.escape(state)}'
-                            + (f'\n<blockquote>{html.escape(listed)}</blockquote>' if listed else ''))
-            if done and (ct != self.central.MONITOR or self.node.has_agent(ct)):
-                self.central.analyze(self.node, ct)     # después de avisar, por si falla
+                self.announce(dot, ct, f'{dot} <b>Parches · {html.escape(machine)}</b>\n{html.escape(state)}'
+                              + (f'\n<blockquote>{html.escape(listed)}</blockquote>' if listed else ''))
+        self.show(dot, ct)
 
     def active(self, spec):
         stopped = []
@@ -608,7 +607,7 @@ class Despliegues:
         dot, text = self.change(spec['ct'], 'imagen', f'{name}: imagen nueva {image}'.strip(),
                                 lambda op: self.refreshing(op, spec, name, now, image))
         done = ' actualizada' if dot == '🟢' else ''
-        self.tell(dot, f'{html.escape(short(name))}: imagen{done}', text, f'{name} · imagen', now)
+        self.tell(dot, f'{html.escape(short(name))}: imagen{done}', text, f'{name} · imagen', now, spec['ct'])
         self.show(dot, spec['ct'])
 
     def refreshing(self, op, spec, name, now, image):
@@ -718,7 +717,7 @@ class Despliegues:
         spec = APPS[name]
         dot, text = self.change(spec['ct'], 'app', f"{spec['title']}: versión nueva",
                                 lambda op: self.updating(op, spec, name, now))
-        self.tell(dot, spec['title'], text, spec['title'], now)
+        self.tell(dot, spec['title'], text, spec['title'], now, spec['ct'])
         self.show(dot, spec['ct'])
 
     def updating(self, op, spec, name, now):

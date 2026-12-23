@@ -417,6 +417,40 @@ class Events(unittest.TestCase):
         text = avisos.summary(lambda expr: [], lambda expr: [], [], NAMES, [], NOW)['text']
         self.assertIn('<b>Parches de ayer y hoy</b>\nninguno', text)
 
+    def alone(self, now=NOW, **cambia):
+        repaso = dict(hora=NOW - 1800, cambios=4, fallidos=1, eliminadas=12, investigadas=2, resueltas=1, sin_ejecutar=[], total=3)
+        own = dict(aprobacion=2, verificar=0, repaso=dict(repaso, **cambia))
+        return avisos.summary(lambda expr: [], lambda expr: [], [], NAMES, [], now, own=own)
+
+    def test_the_summary_tells_what_was_done_alone(self):
+        card = self.alone()
+        self.assertIn('🤖 <b>Por su cuenta:</b> 4 cambios correctos, 1 fallido, 12 fallos eliminados y verificados', card['text'])
+        self.assertIn('2 problemas investigados, 1 resuelto', card['text'])
+        self.assertIn('Queda: 3 sin resolver · 2 esperan tu botón', card['text'])
+        self.assertIn('Ver las investigaciones', str(card['buttons']))
+        self.assertIn('12 fallos eliminados', str(card['art']['rows']))
+
+    def test_a_quiet_day_is_one_short_line(self):
+        card = self.alone(cambios=0, fallidos=0, eliminadas=0, investigadas=0, resueltas=0, total=0)
+        self.assertIn('🤖 <b>Por su cuenta:</b> sin cambios', card['text'])
+
+    def test_a_task_that_did_not_run_is_told(self):
+        self.assertIn('⚠️ analisis no se ejecuta &lt;desde&gt; ayer', self.alone(sin_ejecutar=['analisis no se ejecuta <desde> ayer'])['text'])
+
+    def test_an_old_review_is_never_passed_off_as_todays(self):
+        text = self.alone(hora=NOW - 2 * 86400)['text']
+        self.assertIn('la revisión de hoy no ha llegado', text)
+        self.assertNotIn('4 cambios', text)
+
+    def test_without_the_agent_on_the_node_nothing_is_said(self):
+        self.assertNotIn('Por su cuenta', avisos.summary(lambda expr: [], lambda expr: [], [], NAMES, [], NOW)['text'])
+
+    def test_the_review_is_read_from_loki_and_a_bad_line_is_ignored(self):
+        line = lambda text: {'result': [{'stream': {}, 'values': [['1', text]]}]}
+        self.assertEqual(avisos.own_activity(lambda url: line('{"tipo": "hoy", "repaso": {}}'), NOW)['tipo'], 'hoy')
+        for answer in (line('{roto'), {'result': []}):
+            self.assertIsNone(avisos.own_activity(lambda url: answer, NOW))
+
     def test_daily_summary_once_at_nine(self):
         nine = 11 * 60 - 20  # de las 22:20 a las 09:00 del día siguiente
         data = dict(webs=[({'web': 'a.es'}, 1), ({'web': 'b.es'}, 0)],
@@ -503,6 +537,8 @@ class Source(unittest.TestCase):
 
 
 def drawer():
+    if not importlib.util.find_spec('PIL'):
+        raise unittest.SkipTest('Dibuja con Pillow, y aquí no está.')
     spec = importlib.util.spec_from_file_location('tarjetas', root / 'tarjetas.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

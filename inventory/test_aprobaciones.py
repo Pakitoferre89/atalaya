@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -15,7 +16,7 @@ os.environ['ATALAYA_CONFIG'] = str(Path(__file__).with_name('config-pruebas.json
 root = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(root), str(root / 'inventory')]
 import historial
-from simulador import sitio
+from simulador import comprobado, sitio
 
 
 def load(name, path):
@@ -160,8 +161,10 @@ class Telegram:
                 if method in ('sendMessage', 'editMessageText')]
 
     def results(self):
+        def only_back(keys):        # el resultado de un cambio trae «Volver atrás»
+            return all(b.get('callback_data', '').startswith('v:') for row in keys['inline_keyboard'] for b in row)
         return '\n'.join(body['text'] for method, body in self.calls if method == 'sendMessage'
-                         and 'reply_markup' not in body)
+                         and ('reply_markup' not in body or only_back(body['reply_markup'])))
 
     def buttons(self):
         for method, body in reversed(self.calls):
@@ -279,6 +282,7 @@ class Base(unittest.TestCase):
         def patch(node, ct, **order):
             self.done.append(('parche', ct))
             node.status[ct] = {'estado': 'Actualizado', 'paquetes': 2}
+            central.sincronia.note(ct, 'parches', time.time())
             return True
 
         central.patch = patch
@@ -1029,7 +1033,7 @@ class Scan(Base):
         data = self.offer_adguard(after=None)
         self.node.fail = 'AdGuardHome'
         self.accept(data)
-        self.assertEqual(self.done, [])
+        self.assertEqual(self.done, [('analisis', 100)])        # deshecho también se comprueba cómo ha quedado
 
     def test_the_result_arrives_even_if_the_new_analysis_fails(self):
         self.node.packages = {100: ['openssl']}
@@ -1317,10 +1321,10 @@ class Project(Node):
         return ''
 
     def orders(self):
-        return [row[2] for row in self.log if row[0] == 'orden']
+        return [row[2] for row in self.log if row[0] == 'orden' and 'merge-tree' not in row[2]]
 
     def kinds(self):
-        return [row[0] for row in self.log if row[0] not in ('loki', 'pct')]
+        return [row[0] for row in self.log if row[0] not in ('loki', 'pct') and 'merge-tree' not in str(row[-1])]     # solo pregunta
 
 
 class Hub:
@@ -2065,6 +2069,7 @@ class BusyNode(Base):
 class RehearsalProjects(DeployBase):
     def setUp(self):
         super().setUp()
+        self.service.examine = comprobado(self.service)
         self.box = FakeBox()
         self.service.box = self.box
 
@@ -2252,11 +2257,7 @@ class Rebuild(DeployBase):
         # Docker 29 da huella también a lo construido en casa: no sirve para distinguirlo.
         self.services = dict(app=dict(build=dict(context='.')), db=dict(image='mysql:8'))
         self.left = []                  # fallos que siguen en la imagen reconstruida
-        self.node.containers = lambda ct: [('tienda-app-1', 'sha256:nueva', 10)]
-        self.node.scan_image = lambda ct, image, size: dict(Results=[dict(
-            Target='x', Class='os-pkgs', Type='debian', Packages=[], Vulnerabilities=[dict(
-                VulnerabilityID=cve, PkgName='zlib', InstalledVersion='1', FixedVersion='2', Severity='HIGH')
-                for cve in self.left])])
+        self.service.examine = comprobado(self.service, lambda: self.left)
         self.node.files[102] = app.json.dumps([dict(
             fuente='Trivy / tienda-app-1', cve='CVE-9', paquete='zlib', version='1',
             corregida='2', prioridad='alta')])

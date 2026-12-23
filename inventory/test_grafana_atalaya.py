@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -14,13 +15,18 @@ atalaya = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(atalaya)
 
 
+def setUpModule():
+    if not shutil.which('node'):
+        raise unittest.SkipTest('Dibuja con Node.js, y aquí no está.')
+
+
 def serie(value=1, values=None, ts=None, lines=None, **labels):
     return {'l': labels, 'v': value, 'vs': values or [value], 'ts': ts or [0], 'lines': lines or []}
 
 
 def render(name, data):
     """Ejecuta en node el dibujo de un panel, igual que lo hace el navegador."""
-    code = (atalaya.ui('base.js') + atalaya.ui(name + '.js')
+    code = (atalaya.ui('base.js') + (atalaya.ui('pulso.js') if name == 'cabecera' else '') + atalaya.ui(name + '.js')
             + '\nprocess.stdout.write(render(JSON.parse(require("fs").readFileSync(0)), h));')
     done = subprocess.run(['node', '-e', code], input=json.dumps(data), text=True,
                           encoding='utf-8', capture_output=True)
@@ -42,6 +48,49 @@ MAPA = {
     'up': [serie(1, web='reservas.example'), serie(0, web='fuera.example')],
     'gw': [serie(1, nombre='WAN')],
 }
+
+
+class AlDia(unittest.TestCase):
+    """El último punto de una gráfica de 30 días puede tener seis horas: la cifra no sale de ahí."""
+
+    def frescas(self, series):
+        code = atalaya.ui('base.js') + '\nprocess.stdout.write(JSON.stringify(h.read(h.frescas(JSON.parse(require("fs").readFileSync(0))))));'
+        done = subprocess.run(['node', '-e', code], input=json.dumps(series), text=True, encoding='utf-8', capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    @staticmethod
+    def frame(ref, times, values, **labels):
+        return {'refId': ref, 'fields': [{'name': 'Time', 'type': 'time', 'values': times},
+                                         {'name': 'Value', 'type': 'number', 'labels': labels, 'values': values}]}
+
+    def test_la_cifra_es_la_de_ahora(self):
+        out = self.frescas([self.frame('a', [0, 6], [70, 77]), self.frame('a_ya', [9], [76])])
+        self.assertEqual(list(out), ['a'])
+        self.assertEqual((out['a'][0]['v'], out['a'][0]['vs'], out['a'][0]['ts']), (76, [70, 77, 76], [0, 6, 9]))
+
+    def test_cada_serie_con_la_suya(self):
+        out = self.frescas([self.frame('a', [0], [1], equipo='x'), self.frame('a', [0], [2], equipo='y'),
+                            self.frame('a_ya', [9], [5], equipo='y')])
+        self.assertEqual([s['v'] for s in out['a']], [1, 5])
+
+    def test_en_tabla_tambien(self):
+        tabla = {'refId': 'a_ya', 'fields': [{'name': 'Time', 'type': 'time', 'values': [9, 9]},
+                                             {'name': 'equipo', 'type': 'string', 'values': ['y', 'x']},
+                                             {'name': 'Value', 'type': 'number', 'values': [5, 4]}]}
+        out = self.frescas([self.frame('a', [0], [1], equipo='x'), self.frame('a', [0], [2], equipo='y'), tabla])
+        self.assertEqual([s['v'] for s in out['a']], [4, 5])
+
+    def test_no_se_repite_un_punto_ni_se_va_hacia_atras(self):
+        self.assertEqual(self.frescas([self.frame('a', [0, 9], [1, 2]), self.frame('a_ya', [9], [2])])['a'][0]['vs'], [1, 2])
+
+    def test_cada_grafica_lleva_su_valor_de_ahora(self):
+        def pregunta(ref, kind='prometheus', **mas):
+            return atalaya.query((ref, 'up', kind, mas), '')
+        hecho = atalaya.envuelve(1, [pregunta('a'), pregunta('b', instant=True, range=False), pregunta('c', 'loki', queryType='range')], {}, '')
+        refs = {q['spec']['refId']: q['spec']['query']['spec'] for q in hecho['spec']['data']['spec']['queries']}
+        self.assertEqual(sorted(refs), ['a', 'a_ya', 'b', 'c'])
+        self.assertEqual((refs['a_ya']['instant'], refs['a_ya']['range'], refs['a_ya']['expr']), (True, False, 'up'))
 
 
 class Mapa(unittest.TestCase):
@@ -118,6 +167,50 @@ class Cabecera(unittest.TestCase):
         out = render('cabecera', {})
         self.assertNotIn('Todo operativo', out)
         self.assertIn('Sin datos', out)
+
+
+class Pulso(unittest.TestCase):
+    """El indicador dice de cuándo son los datos, no cuándo se ha pintado la página."""
+    OP = dict(ct=112, nombre='archivos', que='Parches', estado='Sincronizando', desde=900, pct=80, pasos=[
+        dict(t='Copia y snapshot', e='ok'), dict(t='12 vulnerabilidades eliminadas', e='ok'), dict(t='Paneles al día', e='ya')])
+
+    def mira(self, ahora=1018, hoja=False, **estado):
+        linea = json.dumps(dict(dict(tipo='estado', estado='sincronizado', texto='', hora=1000, operaciones=[], espera=[],
+                                     analisis=500, cambio=400, sincronizado=600), **estado))
+        code = (atalaya.ui('base.js') + atalaya.ui('pulso.js') + 'const D = {[PULSO]: [{lines: [%s]}]}, p = pulso(D, %d);'
+                % (json.dumps(linea), ahora) + 'process.stdout.write(%s);'
+                % (f'hojaPulso(p, {ahora}, "12:30")' if hoja else 'p.tone + "|" + p.nombre + "|" + p.texto'))
+        done = subprocess.run(['node', '-e', code], text=True, encoding='utf-8', capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_los_seis_estados(self):
+        for estado, texto, sale in (('sincronizado', '', 'good|Sincronizado|Comprobado hace 18 s'),
+                                    ('actualizando', 'Instalando 4 paquetes', 'info|Actualizando|Instalando 4 paquetes'),
+                                    ('analizando', 'Verificando vulnerabilidades', 'viola|Analizando|Verificando vulnerabilidades'),
+                                    ('pendiente', '2 comprobaciones pendientes', 'warn|Pendiente|2 comprobaciones pendientes'),
+                                    ('antiguo', 'Sin análisis reciente: x', 'viejo|Datos antiguos|Sin análisis reciente: x'),
+                                    ('error', 'No se ha podido actualizar x', 'bad|Error|No se ha podido actualizar x')):
+            self.assertEqual(self.mira(estado=estado, texto=texto), sale)
+
+    def test_si_deja_de_informar_no_parece_al_dia(self):
+        self.assertEqual(self.mira(ahora=1000 + 35 * 60), 'viejo|Datos antiguos|Última noticia hace 35 min')
+
+    def test_la_hoja_ensena_pasos_porcentaje_y_las_cuatro_fechas(self):
+        out = self.mira(hoja=True, estado='analizando', operaciones=[self.OP])
+        for texto in ('ATALAYA · ACTIVIDAD EN CURSO', 'CT 112 · archivos', '12 vulnerabilidades eliminadas', '80 %', 'Último análisis',
+                      'Último cambio aplicado', 'Última sincronización', 'Vista refrescada', '12:30'):
+            self.assertIn(texto, out)
+
+    def test_nada_de_lo_que_llega_se_ejecuta(self):
+        out = self.mira(hoja=True, estado='<b>', operaciones=[dict(self.OP, nombre='<img onerror=x>', pct='<i>')])
+        self.assertNotIn('<img', out)
+        self.assertNotIn('<i>"', out)
+
+    def test_todas_las_cabeceras_lo_llevan(self):
+        head = atalaya.panel(930, 'cabecera', 'vector(0)')['spec']
+        self.assertIn('infra_atalaya', json.dumps(head['data']))
+        self.assertIn('pulsar(context', head['vizConfig']['spec']['options']['afterRender'])
 
 
 KPI = {'h_web': [serie(1, web='a'), serie(0, web='b')], 'h_host': [serie(1), serie(1)],
@@ -504,6 +597,18 @@ class Panorama(unittest.TestCase):
         largo = pinta(cfg, {'a': [serie(values=[1, 2], ts=[0, 7 * 86400000])]})
         self.assertRegex(largo, r'<div class="eje"><span>\d{1,2}/\d{1,2}')
 
+    def test_la_curva_marca_los_cambios_aplicados_en_su_hora(self):
+        cfg = {'tipo': 'curva', 'titulo': 'Uso', 'series': [['a', 'CPU']], 'marcas': True}
+        cambio = lambda hora, **mas: json.dumps(dict(dict(tipo='cambio', equipo='tienda', que='Parches', resultado='hecho', hora=hora), **mas))
+        datos = {'a': [serie(values=[1, 2], ts=[0, 100000])], atalaya.MARCAS[0]: [serie(lines=[
+            cambio(50), cambio(80, equipo='<b>x', resultado='deshecho'), cambio(900), 'rota'])]}
+        out = pinta(cfg, datos)
+        self.assertEqual(out.count('class="hito'), 2)               # el que queda fuera del periodo no se pinta
+        self.assertIn('left:50.00%', out)
+        self.assertRegex(out, r'class="hito viejo"[^>]*left:80\.00%[^>]*&lt;b&gt;x')
+        self.assertIn('Cambios aplicados', out)
+        self.assertNotIn('Cambios aplicados', pinta(cfg, {'a': datos['a']}))
+
     def test_la_lista_escapa_y_solo_enlaza_a_https(self):
         cfg = {'tipo': 'lista', 'titulo': 'Te esperan', 'refs': ['a'], 'nombre': ['repo'], 'detalle': ['que'],
                'url': 'url', 'vacio': 'Nada pendiente'}
@@ -526,6 +631,12 @@ def de_fabrica(uid):
 
 
 class Paginas(unittest.TestCase):
+    def test_la_carga_y_los_fallos_llevan_las_marcas_de_los_cambios(self):
+        for uid, name in (('infra-pve', 'uso'), ('infra-seguridad', 'evolucion')):
+            block = next(b for n, *_, b in atalaya.PAGINAS[uid] if n == name)
+            page = atalaya.pagina(de_fabrica(uid)['spec'], block, 'vector(0)', 9)
+            self.assertIn('tipo=\\"cambio\\"', json.dumps(page), uid)
+
     def test_las_curvas_piden_un_periodo_y_no_un_instante(self):
         for uid, blocks in atalaya.PAGINAS.items():
             for name, *_, block in blocks:
@@ -561,7 +672,7 @@ class Paginas(unittest.TestCase):
 
     def test_todas_las_paginas_estan_definidas(self):
         self.assertEqual(set(atalaya.PAGINAS), {'infra-servicios', 'infra-pve', 'infra-npm', 'infra-seguridad',
-                                                'infra-cloudflare', 'infra-agentes'})
+                                                'infra-cloudflare'})
 
 
 def grafana_panel(group, title, queries, transforms=(), defaults=None, overrides=(), **options):
@@ -671,12 +782,13 @@ class Movil(unittest.TestCase):
         for tab in pc['spec']['layout']['spec']['tabs']:
             cells = tab['spec']['layout']['spec']['items']
             total = sum(len(pc['spec']['elements'][c['spec']['element']['name']]['spec']['data']['spec']['queries']) for c in cells)
-            shell = 2 if tab['spec']['title'] == 'Detalle' else 0       # la cabecera, que en el PC está en «Ahora»
+            shell = 3 if tab['spec']['title'] == 'Detalle' else 0       # la cabecera, que en el PC está en «Ahora»
             self.assertLessEqual(len(self.consultas(tab['spec']['title'])), total + shell, tab['spec']['title'])
 
     def test_no_repite_ninguna_consulta(self):
         for vista in ('Ahora', 'Detalle'):
-            found = [json.dumps(q['spec']['query'], sort_keys=True) for q in self.panel(vista)['data']['spec']['queries']]
+            found = [json.dumps(q['spec']['query'], sort_keys=True) for q in self.panel(vista)['data']['spec']['queries']
+                     if not q['spec']['refId'].endswith(atalaya.YA)]        # las del valor de ahora van con su gráfica
             self.assertEqual(len(found), len(set(found)), vista)
 
     def test_un_panel_que_no_sabe_dibujar_es_un_error_y_no_un_hueco(self):
@@ -759,21 +871,23 @@ class Movil(unittest.TestCase):
     def test_la_hora_es_la_de_los_ultimos_datos_buenos(self):
         bien = {'state': 'Done', 'series': [{'refId': 'ficha', 'fields': [columna('Time', 'time', [1]), columna('Value', 'number', [1], equipo='ct-1')]}]}
         reloj = 'const window = {location: {search: ""}, atalayaMovil: {horas: {"infra-inicioAhora": "88:88"}}};\n'
-        hora = lambda data: re.search(r'<small class="hora">([^<]*)</small>', self.pintado(data, reloj))[1]
-        self.assertRegex(hora(bien), r'^Actualizado \d\d:\d\d$')
-        self.assertNotEqual(hora(bien), 'Actualizado 88:88')
+        hora = lambda data: re.search(r'<dt>Vista refrescada</dt><dd>([^<]*)</dd>', self.pintado(data, reloj))[1]
+        bien['series'].append({'refId': 'pulso-do-not-chunk', 'fields': [
+            columna('Time', 'time', [1]), columna('Line', 'string', ['{"tipo": "estado", "estado": "sincronizado", "hora": 1}'])]})
+        self.assertRegex(hora(bien), r'^\d\d:\d\d$')
+        self.assertNotEqual(hora(bien), '88:88')
         for estado in ('Loading', 'Error'):
-            self.assertEqual(hora(dict(bien, state=estado)), 'Actualizado 88:88')
+            self.assertEqual(hora(dict(bien, state=estado)), '88:88')
 
     def test_la_vista_del_telefono_no_comparte_estilos_ni_dibujos_con_el_pc(self):
         estilos = lambda panel: panel['vizConfig']['spec']['options']['styles']
         for vista in ('Ahora', 'Detalle'):
-            self.assertEqual(estilos(self.panel(vista)), atalaya.ui('movil.css'))
+            self.assertEqual(estilos(self.panel(vista)), atalaya.estilos(movil=True))
         self.assertNotIn(atalaya.ui('panorama.js'), self.panel('Detalle')['vizConfig']['spec']['options']['afterRender'])
         for name, element in self.pc()['spec']['elements'].items():
             options = element['spec']['vizConfig']['spec']['options']
             if name.startswith('atalaya-'):
-                self.assertEqual(options['styles'], atalaya.ui('base.css'), name)
+                self.assertEqual(options['styles'], atalaya.estilos(), name)
             for pieza in ('tactil.js', 'armazon.js', 'movil.js', 'nativo.js'):
                 self.assertNotIn(atalaya.ui(pieza)[:200], options.get('afterRender', ''), name)
 
@@ -846,7 +960,7 @@ process.stdout.write(went.join() + '|' + [...store.keys()].join());""" % (json.d
 
     def test_la_cabecera_del_pc_no_gana_botones_por_la_vista_movil(self):
         code = ('globalThis.window = {innerWidth: 1400, sessionStorage: {getItem: () => "1"}, location: {search: ""}};\n'
-                + "const PAGE = 'infra-pve';\n" + atalaya.ui('base.js') + atalaya.ui('cabecera.js')
+                + "const PAGE = 'infra-pve';\n" + atalaya.ui('base.js') + atalaya.ui('pulso.js') + atalaya.ui('cabecera.js')
                 + 'process.stdout.write(render({}, h));')
         out = subprocess.run(['node', '-e', code], capture_output=True, text=True, encoding='utf-8', check=True).stdout
         self.assertNotIn('infra-movil', out)
@@ -863,6 +977,18 @@ def ajusta(panel, timing=None, desc='', kind=None, **query):
         if kind:
             item['spec']['query']['group'] = kind
     return panel
+
+
+TALLER = [
+    ('cifras', 0, 0, 24, 5, atalaya.cifras(
+        atalaya.cifra('Te esperan', atalaya.de('Te esperan'), alert='warn', icon='bolt'),
+        atalaya.cifra('Críticas', atalaya.de('Críticas'), alert='bad', icon='shield'),
+        atalaya.cifra('Altas', atalaya.de('Altas'), alert='warn', icon='shield'),
+        atalaya.cifra('Repasos', atalaya.de('Último repaso'), falta=True, icon='spark', nota='en las últimas 26 h'))),
+    ('dependencias', 8, 5, 16, 14, atalaya.lista(
+        'Qué hacer primero', atalaya.de('Qué hacer primero  /  Dependencias con fallos conocidos'),
+        nombre=['nombre', 'proyecto', 'parte'], detalle=['severidad', 'actual', 'ultima', 'arreglo'],
+        tono='severidad', tonos=atalaya.SEV, orden='orden', icon='shield', vacio='Sin dependencias con fallos'))]
 
 
 class MovilSecciones(unittest.TestCase):
@@ -884,7 +1010,7 @@ class MovilSecciones(unittest.TestCase):
             'title': '08 · Agentes', 'elements': elements, 'variables': list(variables), 'links': [],
             'timeSettings': {'from': 'now-26h', 'to': 'now', 'autoRefresh': '30s'},
             'layout': {'kind': 'TabsLayout', 'spec': {'tabs': [tab, *extra]}}}}
-        return atalaya.panorama(doc, uid)
+        return atalaya.delante(doc, uid, atalaya.PAGINAS.get(uid, TALLER))
 
     def panel(self, doc, vista='Hoy'):
         out = atalaya.movil(doc)
@@ -972,7 +1098,7 @@ class MovilSecciones(unittest.TestCase):
 
     def test_la_regla_que_oculta_las_pestanas_de_grafana_va_suelta(self):
         # Con varios selectores separados por coma, Emotion no resuelve «&» entre paréntesis y la regla no sale del panel.
-        reglas = [r.split('{')[0].strip() for r in re.sub(r'(?s)/\*.*?\*/', '', atalaya.ui('movil.css')).split('}')]
+        reglas = [r.split('{')[0].strip() for r in re.sub(r'(?s)/\*.*?\*/', '', atalaya.estilos(movil=True)).split('}')]
         fuera = [r for r in reglas if '(&' in r]
         self.assertEqual(fuera[0], 'body:has(&) div:has(>[role="tablist"])')
         self.assertGreater(len(fuera), 1)
@@ -980,7 +1106,7 @@ class MovilSecciones(unittest.TestCase):
             self.assertNotIn(',', regla)
         # Lo demás que cambia de Grafana, solo a pantalla completa.
         self.assertTrue(all(r.startswith('body:has(& .pleno)') for r in fuera[1:]), fuera)
-        self.assertEqual([r for r in reglas if r and not r.startswith(('.at.movil', '@', 'body:has(&', 'from', '50%')) and '.at.movil' not in r], [])
+        self.assertEqual([r for r in reglas if r and not r.startswith(('.at.movil', '@', 'body:has(&', 'from', 'to', '50%')) and '.at.movil' not in r], [])
 
     def test_al_ordenar_lo_que_no_tiene_dato_va_al_final(self):
         tabla = grafana_panel('table', 'Recursos', [('A', 'x')], sortBy=[{'displayName': 'Disco', 'desc': True}])

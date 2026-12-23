@@ -48,6 +48,35 @@ class Diagnosis(unittest.TestCase):
             self.ask(status=500)
 
 
+class Thinking(unittest.TestCase):
+    """Atalaya lleva la conversación desde el nodo; aquí solo se entrega al modelo, y la clave no sale."""
+
+    def think(self, text, reply=None):
+        sent = []
+
+        def opener(request, timeout=0):
+            sent.append((json.loads(request.data), request.headers))
+            return mock.MagicMock(__enter__=lambda s: __import__('io').BytesIO(json.dumps(
+                reply or {'content': [{'type': 'text', 'text': 'ya'}], 'usage': {'input_tokens': 9}}).encode()),
+                __exit__=lambda *a: False)
+
+        with mock.patch.object(p.urllib.request, 'urlopen', opener):
+            return p.think(text, dict(url='http://ia:1/', key='clave-de-mentira')), sent
+
+    def test_the_conversation_goes_as_it_comes_and_only_the_answer_returns(self):
+        asked = dict(system='Investiga', messages=[{'role': 'user', 'content': 'por qué'}],
+                     tools=[{'name': 'concluir', 'description': 'x', 'input_schema': {'type': 'object'}}])
+        answer, sent = self.think(json.dumps(asked))
+        self.assertEqual(json.loads(answer), {'content': [{'type': 'text', 'text': 'ya'}]})
+        self.assertEqual({k: sent[0][0][k] for k in asked}, asked)
+        self.assertNotIn('model', sent[0][0])       # el que esté puesto en el servidor de IA
+        self.assertNotIn('clave-de-mentira', answer)
+
+    def test_nothing_else_can_be_slipped_into_the_request(self):
+        _, sent = self.think(json.dumps(dict(system='s', messages=[], tools=[], model='otro', metadata={'x': 1})))
+        self.assertEqual(set(sent[0][0]), {'system', 'messages', 'max_tokens'})
+
+
 def lock(versions, extra=None):
     packages = {'': {}}
     packages.update({'node_modules/' + n: {'version': v} for n, v in versions.items()})

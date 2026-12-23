@@ -44,6 +44,22 @@ function barras(D, cfg) {
   }).join('')}</ol>`);
 }
 
+// Los cambios aplicados, en su hora: así se ve de un vistazo qué cambió la curva. Los escribe bot/actividad.py.
+const MARCAS = 'marcas-do-not-chunk', HITOS = {deshecho: ['viejo', 'vuelta atrás'], fallo: ['bad', 'falló'], revisar: ['bad', 'para revisar']};
+function hitos(D, from, span) {
+  const vistos = new Map();
+  for (const s of D[MARCAS] || []) for (const linea of s.lines) {
+    let v;
+    try { v = JSON.parse(linea); } catch { continue; }
+    const x = (v.hora * 1000 - from) * 100 / span;
+    if (v.tipo !== 'cambio' || !(x >= 0 && x <= 100)) continue;
+    const [tono, dicho] = HITOS[v.resultado] || ['good', ''];
+    vistos.set([v.hora, v.equipo, v.que].join(), `<i class="hito ${tono}" style="left:${x.toFixed(2)}%" title="${h.esc(new Date(v.hora * 1000).toLocaleString('es-ES', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'})
+      + ' · ' + v.equipo + ' · ' + v.que + (dicho ? ' · ' + dicho : ''))}"></i>`);
+  }
+  return [...vistos.values()].join('');
+}
+
 function curva(D, cfg) {
   let lines = [];
   for (const [ref, label] of cfg.series)
@@ -62,12 +78,12 @@ function curva(D, cfg) {
       ? `${((l.ts[j] - from) * 100 / span).toFixed(2)},${(98 - v * 94 / max).toFixed(2)}` : '').filter(Boolean).join(' ');
     return `<polyline points="${points}" fill="none" stroke="${COLORES[i]}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
   }).join('');
-  const unit = cfg.unit ? ' ' + cfg.unit : '';
+  const unit = cfg.unit ? ' ' + cfg.unit : '', marcas = cfg.marcas ? hitos(D, from, span) : '';
   return grupo(cfg, `<div class="grafica"><s>${corto(max)}${h.esc(unit)}</s>
-    <svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M0 4H100M0 51H100M0 98H100"/>${dibujo}</svg></div>
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M0 4H100M0 51H100M0 98H100"/>${dibujo}</svg>${marcas}</div>
     <div class="eje"><span>${hora(from)}</span><span>${hora(from + span)}</span></div>
     <ul class="leyenda">${lines.map((l, i) => `<li><i style="background:${COLORES[i]}"></i>${h.esc(l.label)}
-      <b>${corto(l.vs[l.vs.length - 1])}${h.esc(unit)}</b></li>`).join('')}</ul>`);
+      <b>${corto(l.vs[l.vs.length - 1])}${h.esc(unit)}</b></li>`).join('')}${marcas ? '<li><i class="clave-hito"></i>Cambios aplicados</li>' : ''}</ul>`);
 }
 
 function lista(D, cfg) {

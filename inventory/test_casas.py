@@ -2,6 +2,7 @@
 y ha dejado de funcionar, sí."""
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -19,11 +20,16 @@ SIN_VM = [s for s in MAPA['pve'] if s['l']['nombre'] != 'OPNsense']
 NODO = [serie(1000, sentido='in')]
 
 
+def setUpModule():
+    if not shutil.which('node'):
+        raise unittest.SkipTest('Dibuja con Node.js, y aquí no está.')
+
+
 def render(name, data, casa=TODO, page='infra-inicio'):
     """El dibujo de un panel en una casa concreta."""
     with mock.patch.object(atalaya, 'CASA', casa):
         head = (f"const PAGE = '{page}', VISTA = 'Ahora', VISTAS = ['Ahora'], PERIODO = null, FIJO = '', FILTROS = [];\n"
-                + atalaya.ui('base.js'))
+                + atalaya.ui('base.js') + atalaya.ui('pulso.js'))
         if name == 'movil':
             head += atalaya.ui('tactil.js') + atalaya.ui('armazon.js')
         code = head + atalaya.ui(name + '.js')

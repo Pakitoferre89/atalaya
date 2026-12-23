@@ -10,8 +10,10 @@ from urllib.parse import quote
 
 PLUGIN = 'marcusolsson-dynamictext-panel'
 VERSION = '6.3.1'
-FILES = ('base.js', 'base.css', 'cabecera.js', 'kpi.js', 'mapa.js', 'lateral.js', 'servicios.js',
-         'actividad.js', 'panorama.js', 'tactil.js', 'armazon.js', 'movil.js', 'nativo.js', 'movil.css')
+REFRESCO = '30s'         # los paneles abiertos se ponen al día solos
+FILES = ('base.js', 'base.css', 'pulso.js', 'pulso.css', 'cabecera.js', 'kpi.js', 'mapa.js', 'lateral.js', 'servicios.js',
+         'actividad.js', 'panorama.js', 'tactil.js', 'armazon.js', 'movil.js', 'nativo.js', 'movil.css',
+         'cuaderno.js', 'cuaderno-pc.js', 'cuaderno-movil.js', 'cuaderno.css', 'cuaderno-movil.css')
 
 
 # Lo que hay en esta instalación; grafana-elite.py lo mira al generar los paneles.
@@ -29,12 +31,13 @@ BOOT = '''
 const failed = context.panelData && context.panelData.state === 'Error';
 context.element.innerHTML = failed
   ? '<div class="at"><div class="card fill">' + h.empty('No se pudo consultar', 'Revisa el colector y Prometheus en el CT de monitorización.') + '</div></div>'
-  : render(h.read(context.panelData.series), h);
+  : render(h.read(h.frescas(context.panelData.series)), h);
 context.element.style.height = '100%';
 '''
 
 # La consulta de «qué atender» la define grafana-elite.py; aquí llega como TODO.
 TODO = 'TODO'
+YA = '_ya'                # la consulta gemela que pregunta por el valor de ahora
 NODE_CPU = '100 * max(infra_pve_cpu{recurso=~"node/.+"})'
 NODE_MEM = '100 * max(infra_pve_mem{recurso=~"node/.+"}) / max(infra_pve_maxmem{recurso=~"node/.+"})'
 # Sin rate(): el contador no acaba en _total y Grafana le pone un aviso al panel.
@@ -54,13 +57,18 @@ def over(ref, expr, legend=''):
     return ref, expr, 'prometheus', {'instant': False, 'range': True, 'legendFormat': legend}
 
 
-def logs(ref, expr):
-    return ref, expr, 'loki', {'queryType': 'range', 'maxLines': 200}
+def logs(ref, expr, lines=200):
+    return ref, expr, 'loki', {'queryType': 'range', 'maxLines': lines}
+
+
+# Lo que hace Atalaya ahora mismo: solo interesa la última línea. La escribe bot/actividad.py.
+MARCAS = logs('marcas-do-not-chunk', '{job="infra_atalaya", tipo="cambio"}')
+PULSO = logs('pulso-do-not-chunk', '{job="infra_atalaya", tipo="estado"}', 1)
 
 
 # nombre: (x, y, ancho, alto, desde, consultas)
 PANELS = {
-    'cabecera': (0, 0, 24, 2, None, [now('todo', TODO), now('ficha', 'infra_ficha')]),
+    'cabecera': (0, 0, 24, 2, '6h', [now('todo', TODO), now('ficha', 'infra_ficha'), PULSO]),
     'kpi': (0, 2, 24, 5, '24h', [
         now('h_web', 'min by(web) (probe_success)'),
         now('h_host', '(time() - infra_ultimo) < bool 180'),
@@ -96,14 +104,32 @@ def query(item, todo):
         'spec': dict(extra, expr=todo if expr == TODO else expr)}}}
 
 
-def envuelve(ident, queries, timing, code, estilos='base.css'):
+def estilos(movil=False):
+    """Los de cada vista, con la hoja del pulso, que es la misma en las dos."""
+    return ui('movil.css') + ui('pulso.css').replace('.at ', '.at.movil ') if movil else ui('base.css') + ui('pulso.css')
+
+
+def con_su_ahora(queries):
+    """Las consultas y, por cada gráfica de Prometheus, la misma preguntada para este instante (h.frescas las junta)."""
+    twins = []
+    for item in queries:
+        asked = item['spec']['query']
+        if asked['group'] == 'prometheus' and asked['spec'].get('range', 'instant' not in asked['spec']):
+            twin = json.loads(json.dumps(item))
+            twin['spec']['refId'] += YA
+            twin['spec']['query']['spec'].update(instant=True, range=False)
+            twins.append(twin)
+    return queries + twins
+
+
+def envuelve(ident, queries, timing, code, movil=False, mas=''):
     options = {'renderMode': 'data', 'content': '<div></div>', 'defaultContent': '<div></div>',
-               'styles': ui(estilos), 'helpers': '', 'wrap': True, 'externalStyles': [],
+               'styles': estilos(movil) + mas, 'helpers': '', 'wrap': True, 'externalStyles': [],
                'contentPartials': [], 'afterRender': code}
     return {'kind': 'Panel', 'spec': {
         'id': ident, 'title': '', 'description': '', 'links': [], 'transparent': True,
         'data': {'kind': 'QueryGroup', 'spec': {
-            'queries': queries, 'transformations': [],
+            'queries': con_su_ahora(queries), 'transformations': [],
             'queryOptions': timing}},
         'vizConfig': {'kind': 'VizConfig', 'group': PLUGIN, 'version': VERSION, 'spec': {
             'options': options, 'fieldConfig': {'defaults': {}, 'overrides': []}}}}}
@@ -116,8 +142,10 @@ def panel(ident, name, todo):
         timing['maxDataPoints'] = 120
     if name == 'servicios':
         timing['maxDataPoints'] = 90
+    head = name == 'cabecera'
     return envuelve(ident, [query(q, todo) for q in queries], timing,
-                    ui('base.js') + ui(name + '.js') + BOOT)
+                    ui('base.js') + (ui('pulso.js') if head else '') + ui(name + '.js') + BOOT
+                    + ("if (!failed) return pulsar(context, h.read(h.frescas(context.panelData.series)));\n" if head else ''))
 
 
 IP = '''def ip_publica(known={}):
@@ -330,7 +358,7 @@ PAGINAS = {
             cifra('RAM reservada', de('RAM reservada'), unit='%', nota='de la RAM del nodo'))),
         ('uso', 0, 5, 16, 10, curva('Carga del nodo', (over('cpu', '100 * max(infra_pve_cpu{recurso=~"node/.+"})'), 'CPU'),
             (over('ram', '100 * max(infra_pve_mem{recurso=~"node/.+"}) / max(infra_pve_maxmem{recurso=~"node/.+"})'), 'RAM'),
-            unit='%', since='24h')),
+            unit='%', since='24h', marcas=True)),
         ('almacenes', 16, 5, 8, 10, barras('Almacenamiento', de('Almacenamiento  /  Ocupación'), nombre=['pool'],
             unit='%', warn=75, bad=90, icon='server')),
         ('ram', 0, 15, 12, 10, barras('Mayor uso de memoria', now('m',
@@ -363,7 +391,7 @@ PAGINAS = {
         ('evolucion', 0, 5, 16, 10, curva('Evolución de críticos y altos', (now('c',
             'sum(infra_cve_total{equipo=~"$equipo",objetivo=~"$objetivo",prioridad="critica"})'), 'Críticos'), (now('a',
             'sum(infra_cve_total{equipo=~"$equipo",objetivo=~"$objetivo",prioridad="alta"})'), 'Altos'),
-            since='7d', rango=True, icon='shield')),
+            since='7d', rango=True, icon='shield', marcas=True)),
         ('arreglo', 16, 5, 8, 10, barras('Qué los arregla', None, icon='check', items=[
             (de('Qué los arregla', 1), 'Actualizar el CT'), (de('Qué los arregla', 2), 'Actualizar apps propias'),
             (de('Qué los arregla', 3), 'Imágenes de terceros'), (de('Qué los arregla', 4), 'Programas a mano'),
@@ -390,21 +418,20 @@ PAGINAS = {
         ('rutas', 8, 14, 8, 11, barras('Qué buscan', de('Rutas  /  Qué buscan'), nombre=['ruta'], icon='code')),
         ('ips', 16, 14, 8, 11, barras('IP más insistentes', de('IP  /  Más insistentes'), nombre=['ip'],
             icon='link'))],
-    'infra-agentes': [
-        ('cifras', 0, 0, 24, 5, cifras(
-            cifra('Te esperan', de('Te esperan'), alert='warn', icon='bolt'),
-            cifra('Críticas', de('Críticas'), alert='bad', icon='shield'),
-            cifra('Altas', de('Altas'), alert='warn', icon='shield'),
-            cifra('Basta actualizar', de('Basta actualizar'), icon='check'),
-            cifra('Agentes con fallos', de('Agentes con fallos'), alert='bad', icon='alert'),
-            cifra('Repasos', de('Último repaso'), falta=True, icon='spark', nota='en las últimas 26 h'))),
-        ('esperan', 0, 5, 8, 14, lista('Te esperan', de('Te esperan  /  Lo que necesita tu botón', 0),
-            de('Te esperan  /  Lo que necesita tu botón', 1), nombre=['repo'], detalle=['que'], url='url',
-            icon='bolt', vacio='Nada pendiente de ti')),
-        ('dependencias', 8, 5, 16, 14, lista('Qué hacer primero', de('Qué hacer primero  /  Dependencias con fallos conocidos'),
-            nombre=['nombre', 'proyecto', 'parte'], detalle=['severidad', 'actual', 'ultima', 'arreglo'],
-            tono='severidad', tonos=SEV, orden='orden', icon='shield', vacio='Sin dependencias con fallos'))],
 }
+# El panel 08 no lleva «Panorama»: su «Hoy» ya cuenta lo mismo, y encima va el cuaderno de Atalaya.
+# pestaña: (hoja que escribe bot/cuaderno.py, alto)
+CUADERNO = {'Hoy': ('hoy', 12), 'Investigaciones': ('investigaciones', 25), 'Autorreparación': ('reparacion', 27),
+            'Aprendizaje': ('aprendizaje', 23)}
+HOJA = 'hoja-do-not-chunk'
+BOOT_CUADERNO = """
+const v = context.panelData || {}, D = h.read(v.series);
+if (v.state !== 'Loading' || D[HOJA]) {
+  context.element.innerHTML = v.state === 'Error' ? '<div class="at"><div class="card fill">' + h.empty('No se pudo consultar', 'Revisa Loki en el CT de monitorización.') + '</div></div>' : render(D);
+  atender(context.element);
+}
+context.element.style.height = '100%';
+"""
 
 
 def pagina(spec, block, todo, number):
@@ -446,6 +473,8 @@ def pagina(spec, block, todo, number):
     if block.get('rango'):
         for item in queries:
             item['spec']['query']['spec'].update(instant=False, range=True)
+    if block.get('marcas'):
+        queries.append(query(MARCAS, todo))
     timing = {'maxDataPoints': 120}
     if block.get('since'):
         timing.update(timeFrom=block['since'], hideTimeOverride=True)
@@ -453,7 +482,42 @@ def pagina(spec, block, todo, number):
     return envuelve(number, queries, timing, code + ui('base.js') + ui('panorama.js') + BOOT)
 
 
+def cuaderno(doc, todo):
+    """El panel 08: el cuaderno encima de «Hoy» y tres pestañas suyas detrás."""
+    spec = doc['spec']
+    tabs = spec['layout']['spec']['tabs']
+    head = panel(930, 'cabecera', todo)
+    options = head['spec']['vizConfig']['spec']['options']
+    options['afterRender'] = "const PAGE = 'infra-agentes';\n" + options['afterRender']
+    cell = lambda key, y, height: {'kind': 'GridLayoutItem', 'spec': {
+        'x': 0, 'y': y, 'width': 24, 'height': height, 'element': {'kind': 'ElementReference', 'name': key}}}
+    spec['elements']['atalaya-cabecera'] = head
+    new = []
+    for number, (title, (sheet, height)) in enumerate(CUADERNO.items()):
+        key, asked = 'atalaya-' + sheet, logs(HOJA, '{job="infra_atalaya", tipo="%s"}' % sheet, 1)
+        code = 'const CFG = %s;\n' % json.dumps({'tipo': 'cuaderno', 'ref': HOJA, 'parte': sheet})
+        spec['elements'][key] = envuelve(931 + number, [query(asked, todo)], {'timeFrom': '24h', 'hideTimeOverride': True},
+                                         code + ui('base.js') + ui('pulso.js') + ui('cuaderno.js') + ui('cuaderno-pc.js') + BOOT_CUADERNO,
+                                         mas=ui('cuaderno.css'))
+        if title == 'Hoy':
+            items = tabs[0]['spec']['layout']['spec']['items']
+            for item in items:
+                item['spec']['y'] += 2 + height
+            items[:0] = [cell('atalaya-cabecera', 0, 2), cell(key, 2, height)]
+        else:
+            new.append({'kind': 'TabsLayoutTab', 'spec': {'title': title, 'layout': {
+                'kind': 'GridLayout', 'spec': {'items': [cell(key, 0, height)]}}}})
+    tabs[1:1] = new
+    spec['links'] = []
+    return doc
+
+
 def panorama(doc, uid, todo='vector(0) > 0'):
+    """La primera pestaña de cada página: «Panorama» o, en la de Agentes, el cuaderno."""
+    return cuaderno(doc, todo) if uid == 'infra-agentes' else delante(doc, uid, PAGINAS[uid], todo)
+
+
+def delante(doc, uid, blocks, todo='vector(0) > 0'):
     """Añade «Panorama» delante. Las pestañas que había se quedan como estaban."""
     spec = doc['spec']
     cells = []
@@ -465,7 +529,7 @@ def panorama(doc, uid, todo='vector(0) > 0'):
             'element': {'kind': 'ElementReference', 'name': key}}})
 
     blocks = [(name, x, y, width, height, pagina(spec, block, todo, 931 + number))
-              for number, (name, x, y, width, height, block) in enumerate(PAGINAS[uid])]
+              for number, (name, x, y, width, height, block) in enumerate(blocks)]
     head = panel(930, 'cabecera', todo)
     options = head['spec']['vizConfig']['spec']['options']
     options['afterRender'] = "const PAGE = '%s';\n%s" % (uid, options['afterRender'])
@@ -482,6 +546,7 @@ def panorama(doc, uid, todo='vector(0) > 0'):
 # ---- Vista móvil: un panel por sección, con las mismas subpestañas que el de PC ----
 
 SOLO_MOVIL = 'infra-movil'
+CUADERNO_MOVIL = '"tipo": "cuaderno"'
 # Cada panel nativo del PC tiene su bloque en atalaya-ui/nativo.js. Lo que no esté aquí es un error al
 # generar, no un hueco en el teléfono.
 NATIVOS = {'stat': 'cifra', 'table': 'tabla', 'timeseries': 'lineas', 'state-timeline': 'estados', 'logs': 'registro',
@@ -492,7 +557,7 @@ OPCIONES = ('sortBy', 'textMode', 'graphMode', 'reduceOptions', 'xField')
 CONFIG = re.compile(r'^const CFG = (.*);$', re.M)
 FIJOS = {'24h': 'últimas 24 h', '7d': 'últimos 7 días', '14d': 'últimos 14 días', '30d': 'últimos 30 días'}
 BOOT_MOVIL = """
-const datos = context.panelData || {}, series = datos.series || [];
+const datos = context.panelData || {}, series = h.frescas(datos.series);
 const failed = datos.state === 'Error', espera = datos.state === 'Loading', nada = !series.length;
 const navegador = typeof window !== 'undefined', D = h.read(series), url = navegador ? window.location.search : '';
 // La hora es la de los últimos datos que llegaron: mientras se piden otros, o si fallan, sigue la anterior.
@@ -535,7 +600,7 @@ def movil_bloques(spec, cells, take):
             continue
         group, title = source['vizConfig']['group'], re.sub(r'\s+/\s+', ' · ', source['title'])
         data, view = source['data']['spec'], source['vizConfig']['spec']
-        refs = [[take(q), q['spec']['refId']] for q in data['queries'] if not q['spec'].get('hidden')]
+        refs = [[take(q), q['spec']['refId']] for q in data['queries'] if not q['spec'].get('hidden') and not q['spec']['refId'].endswith(YA)]
         own = CONFIG.search(view['options'].get('afterRender', '')) if group == PLUGIN else None
         if own:
             blocks.append(movil_panorama(json.loads(own[1]), {ref: mine for mine, ref in refs}))
@@ -703,15 +768,18 @@ def movil(doc, todo='vector(0) > 0', bloqueos='vector(0)', esperan='vector(0)'):
                                                   if c['element']['name'] != 'atalaya-cabecera'], spec['timeSettings']['from'])
             if own is movil_equipos:                    # la línea de cada equipo es su último día
                 timing, period, fixed = {'maxDataPoints': 60, 'timeFrom': '24h', 'hideTimeOverride': True}, None, FIJOS['24h']
+            elif blocks and all((b.get('cfg') or {}).get('tipo') == 'cuaderno' for b in blocks):
+                fixed = 'ahora'                         # se lee la última hoja, no 24 horas
             elif own:                                   # la evolución se elige; en el PC es fija
                 timing, period, fixed = {'maxDataPoints': 60}, spec['timeSettings']['from'], ''
             code = ('const BLOQUES = %s;\n' % json.dumps(blocks, ensure_ascii=False)
-                    + ui('nativo.js'))
+                    + ui('nativo.js') + (ui('cuaderno.js') + ui('cuaderno-movil.js') if CUADERNO_MOVIL in json.dumps(blocks) else ''))
         head = ('const PAGE = %s, VISTA = %s, VISTAS = %s, PERIODO = %s;\nconst FIJO = %s, FILTROS = %s;\n' % tuple(
             json.dumps(v, ensure_ascii=False) for v in (uid, title, titles, period, fixed, filters)))
         name = 'atalaya-movil-%d' % number
         elements[name] = envuelve(960 + number, queries, timing,
-                                  head + ui('base.js') + ui('tactil.js') + ui('armazon.js') + code + BOOT_MOVIL, 'movil.css')
+                                  head + ui('base.js') + ui('pulso.js') + ui('tactil.js') + ui('armazon.js') + code + BOOT_MOVIL, movil=True,
+                                  mas=ui('cuaderno-movil.css') if ui('cuaderno-movil.js') in code else '')
         pages.append({'kind': 'TabsLayoutTab', 'spec': {'title': title, 'layout': {'kind': 'AutoGridLayout', 'spec': {
             'maxColumnCount': 1, 'columnWidthMode': 'custom', 'columnWidth': 280, 'rowHeightMode': 'custom', 'rowHeight': 320,
             'fillScreen': True, 'items': [{'kind': 'AutoGridLayoutItem', 'spec': {
@@ -722,7 +790,7 @@ def movil(doc, todo='vector(0) > 0', bloqueos='vector(0)', esperan='vector(0)'):
                 'title': spec.get('title', 'Atalaya') + ' · Móvil', 'tags': ['infraestructura'], 'links': [], 'annotations': [],
                 'editable': True, 'preload': False, 'cursorSync': 'Off',
                 'variables': [dict(v, spec=dict(v['spec'], hide='hideVariable')) for v in spec.get('variables', [])],
-                'timeSettings': dict(spec['timeSettings'], autoRefresh='1m', autoRefreshIntervals=['1m', '5m'], hideTimepicker=True),
+                'timeSettings': dict(spec['timeSettings'], autoRefresh=REFRESCO, autoRefreshIntervals=['30s', '1m', '5m'], hideTimepicker=True),
                 'elements': elements, 'layout': {'kind': 'TabsLayout', 'spec': {'tabs': pages}}}}
 
 

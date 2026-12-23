@@ -164,3 +164,12 @@ body:has(& .pleno) [class*="dashboard-controls-chrome"]{display:none}
 @container (min-width:700px){.at.movil main{grid-template-columns:repeat(2,minmax(0,1fr))}.at.movil .columna:empty{display:none}.at.movil .columna:has(+.columna:empty){grid-column:1/-1}.at.movil .seg{flex:0 1 340px}.at.movil .bus{flex:1 1 200px}}
 /* En apaisado hay poca altura: el menú se encoge y lleva el icono junto al texto. */
 @container (max-height:480px){.at.movil .rollo{padding-bottom:calc(52px + var(--pie) + 22px)}.at.movil .barra{height:52px;border-radius:26px;padding:4px}.at.movil .barra :is(a,button){flex-direction:row;gap:7px}.at.movil .barra .ic{width:20px;height:20px}.at.movil .luz{top:4px;bottom:4px;left:4px;width:calc((100% - 8px)/5)}.at.movil .hoja{bottom:calc(var(--pie) + 58px);max-height:calc(100% - var(--pie) - 66px)}}
+
+/* El pulso de Atalaya: junto al título, y su hoja. */
+.at.movil{--line:var(--l);--soft:#b0bed3}
+.at.movil .viola{--tone:#a78bfa}.at.movil .viejo{--tone:#ff8a4c}
+.at.movil .sinc{position:relative;display:flex;align-items:center;gap:8px;color:#a9b7cd}.at.movil .sinc::after{content:"";position:absolute;inset:-14px -8px}
+.at.movil .sinc>i,.at.movil .pulso h2>i{position:relative;width:8px;height:8px;border-radius:50%;background:var(--tone);flex:none}
+.at.movil .sinc:is(.info,.viola)>i::after,.at.movil .pulso:is(.info,.viola) h2>i::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--tone);animation:late 1.6s ease-out infinite}
+@keyframes late{to{transform:scale(2.6);opacity:0}}
+.at.movil #hoja-pulso{padding:18px 16px;background:linear-gradient(180deg,rgba(24,36,70,.94),rgba(13,21,44,.95))}

@@ -1066,7 +1066,7 @@ def cloudflare_dashboard(npm, cloudflare=True, proxy=True):
                          sorted(COUNTRIES.items(), key=lambda item: item[1]))
     return {
         'uid': 'infra-cloudflare', 'title': '07 · Cloudflare | Ataques bloqueados', 'tags': [TAG],
-        'schemaVersion': 39, 'graphTooltip': 1, 'refresh': '1m',
+        'schemaVersion': 39, 'graphTooltip': 1, 'refresh': '30s',
         'time': {'from': 'now-24h', 'to': 'now'}, 'panels': panels,
         'links': [{'type': 'link', 'title': title, 'url': '/d/' + uid, 'keepTime': True}
                   for uid, title in MENU],
@@ -1191,9 +1191,9 @@ def waiting_for_you():
         order.append('telegram')
         columns.append(column('Telegram', links=[{'title': 'Abrir', 'url': f'https://t.me/{BOT}',
                                                   'targetBlank': True}]))
-    panel = grid('Te esperan  /  Lo que necesita tu botón', [open_ + ' > 0', code + ' > 0'],
+    panel = grid('Sin terminar  /  Propuestas y código sin desplegar', [open_ + ' > 0', code + ' > 0'],
                  names, order, columns)
-    panel['description'] = 'Vacío: no hay nada esperándote.'
+    panel['description'] = 'Lo que solo cambia versiones entra solo a las 07:00 si pasa la prueba. Lo que necesita tu botón está arriba y en Telegram.'
     return panel
 
 
@@ -1417,8 +1417,8 @@ def agents_dashboard():
     cards = [
         figure('Último repaso', f'sum(count_over_time({REVIEW} [26h])) or vector(0)', 'green',
                'Si pone «Sin repaso», el resto de cifras no significan nada.'),
-        tile(figure('Te esperan', pending, 'purple',
-                    'PR abiertas por integrar y código ya integrado sin desplegar.'), alarm('purple')),
+        tile(figure('Sin terminar', pending, 'purple',
+                    'PR abiertas y código ya integrado sin desplegar. Lo que necesita tu botón se cuenta arriba.'), alarm('purple')),
         with_history(tile(figure('Críticas', total('criticos'), 'red'), alarm('dark-red'))),
         with_history(tile(figure('Altas', total('altos'), 'orange'), alarm('orange'))),
         tile(figure('Basta actualizar', fixed_by_updating, 'blue',
@@ -1545,12 +1545,12 @@ def agents_dashboard():
               + [header('Evolución y agentes', 48)] + trends + [health]
               + [header('Detalle', 62), first, missed, impact, header('Imágenes y sistemas', 90),
                  beyond, folded])
-    taller(panels, (('Te esperan  /  ', 8), ('Ciclo de cada', 10), ('Propuestas del', 9),
+    taller(panels, (('Sin terminar  /  ', 8), ('Ciclo de cada', 10), ('Propuestas del', 9),
                     ('Salud de los agentes', 7)))
     for ident, panel in enumerate(every(panels), 1):
         panel['id'] = ident
     return {'uid': 'infra-agentes', 'title': '08 · Agentes | Dependencias', 'tags': [TAG],
-            'schemaVersion': 39, 'graphTooltip': 1, 'refresh': '5m',
+            'schemaVersion': 39, 'graphTooltip': 1, 'refresh': '30s',
             'time': {'from': 'now-26h', 'to': 'now'}, 'panels': panels,
             'links': [{'type': 'link', 'title': title, 'url': '/d/' + uid, 'keepTime': True}
                       for uid, title in MENU],

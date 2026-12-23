@@ -1,0 +1,314 @@
+"""Qué se investiga, cuándo y con qué resultado.
+
+Va en su propio hilo y solo lee: aunque el bot esté ocupado, esto sigue. De momento no actúa: lo que la
+IA decide se guarda, se compara con lo que pasa después y enseña a la siguiente. Un problema deja de
+investigarse cuando se demuestra que está resuelto, y se vuelve a mirar si cambian sus circunstancias.
+"""
+import json
+import re
+import sys
+import time
+
+import historial
+import politicas
+
+from . import cerebro, fallos
+from .comun import AGENTS, CFG, DEPLOY
+from .consultas import Consultas
+from .mecanico import PROOF, Freno, Investigacion
+from .memoria import Memoria, changed
+
+DEFAULTS = dict(activa=False, actua=False, corrige=False, al_dia=10, turnos=30, maximo=120, atascada=4, repaso=3)
+EVERY, LOOK = 60, 900                       # segundos entre vueltas y entre búsquedas de problemas
+WEEK, AGAIN = 7 * 86400, 14 * 86400
+NIGHTS = 2 * 86400                          # lo que tiene parche se deja dos noches antes de preguntarse nada
+WAITS = (900, 3600, 6 * 3600)               # si la IA no contesta
+BAD = ('no la supera', 'sin pasar', 'sin probar', 'deshecho', 'revisar', 'fallo')
+GOOD = ('hecho', 'probado')
+BUILD = re.compile(r'failed to solve|exit code|npm (?:ci|install|err)|\bbuild\b|dockerfile|compil', re.I)
+EXPLOITED = 100                             # la urgencia de lo que CISA da por explotado
+REPEATED = 5                                # veces que se repite un error de Atalaya en un día antes de investigarlo
+OPEN = ('pendiente', 'investigando', 'aplazada')
+SETTLED = ('decidida', 'estancada')
+CLOSED = ('resuelta', 'sin objeto')         # lo segundo no es mérito de nadie
+
+
+def limits():
+    return dict(DEFAULTS, **(CFG.get('investigacion') or {}))
+
+
+def plain(text):
+    """El mismo error con otra hora u otro número es el mismo error."""
+    return re.sub(r'\s+', ' ', re.sub(r'[0-9a-f]{7,}|\d+', '#', str(text))).strip()[:90]
+
+
+def kind_of(op):
+    text = f"{op.get('texto', '')} {op.get('motivo', '')}"
+    if op.get('tipo') == 'verificar' or op.get('resultado') == 'sin probar' and 'clon' in text:
+        return 'copia'
+    if BUILD.search(text):
+        return 'construccion'
+    return 'atalaya' if op.get('resultado') == 'sin probar' else 'actualizacion' if op.get('tipo') != 'prueba' else 'servicio'
+
+
+class Casos:
+    """Los problemas abiertos y cerrados, en disco."""
+
+    def __init__(self):
+        self.path = historial.folder() / 'investigaciones.json'
+        self.data = fallos.load(self.path) or {}
+        self.rows = self.data.setdefault('casos', {})
+
+    def save(self):
+        for name in sorted((n for n, c in self.rows.items() if c['estado'] in CLOSED), key=lambda n: self.rows[n]['fin'])[:-200]:
+            del self.rows[name]
+        historial.write_atomic(self.path, json.dumps(self.data, ensure_ascii=False))
+
+    @staticmethod
+    def move(case, state, now, note=''):
+        case.update(estado=state)
+        case['historia'] = (case.get('historia', []) + [[int(now), state, note[:200]]])[-20:]
+
+    def spent(self, now):
+        """Las que se han hecho hoy."""
+        today = time.strftime('%Y-%m-%d', time.localtime(now))
+        if self.data.get('dia') != today:
+            self.data.update(dia=today, hechas=0)
+        return self.data['hechas']
+
+
+class Investigador:
+    looked, unread = 0, ()
+
+    # --- encontrar problemas ------------------------------------------------------------
+    def problems(self, now):
+        """{firma: caso} con todo lo que hoy está mal y nadie está arreglando."""
+        found, failed = {}, []
+        for source in (self.bad_operations, self.standing_flaws, self.own_errors, self.missed_tasks):
+            try:
+                for case in source(now):
+                    found.setdefault(case['firma'], case)
+            except (*politicas.ERRORS, TypeError, AttributeError, LookupError) as exc:
+                print(f'investigador: {source.__name__}: {str(exc)[-150:]}', file=sys.stderr, flush=True)
+                failed.append(source.__name__)
+        self.unread = failed
+        return found
+
+    def bad_operations(self, now):
+        """Pruebas y cambios que acabaron mal y que después no han salido bien."""
+        names, last = dict(self.machines()), {}
+        for op in self.policy.journal.operations():
+            if isinstance(op.get('ct'), int) and op.get('fin') and op.get('tipo'):
+                last.setdefault((op['ct'], op['tipo'], op.get('objetivo', '')), []).append(op)
+        for (ct, kind, aim), ops in last.items():
+            op = ops[-1]
+            if op.get('resultado') not in BAD or now - op['fin'] > WEEK or op.get('cortada'):
+                continue
+            text = op.get('texto') or op.get('resultado')
+            same = [o for o in ops if o.get('resultado') in BAD and plain(o.get('texto') or o['resultado']) == plain(text)]
+            spec = next((s for s in DEPLOY.values() if s['ct'] == ct and s.get('repo')), None)
+            yield dict(firma=f'op|{ct}|{kind}|{aim}|{plain(text)}', clase=kind_of(op), cts=[ct], equipo=f"{ct} ({names.get(ct, '')})",
+                       que=f"«{kind}{' de ' + aim if aim else ''}» en {names.get(ct, f'CT {ct}')} acabó «{op['resultado']}»" + (f', {len(same)} veces' if len(same) > 1 else ''),
+                       datos=f"Intervención {op['id']}. Motivo: {op.get('motivo') or '—'}. Lo que dijo: {str(text)[:500]}",
+                       hechos=dict(imagen=bool(spec), propia=bool(spec), repo=bool(spec)), operacion=op['id'],
+                       urgencia=60 if op['resultado'] == 'revisar' else 35 + 5 * min(len(same), 3), desde=op['fin'])
+
+    def standing_flaws(self, now):
+        """Los fallos graves que siguen, juntos los que tienen el mismo origen, estén en los equipos que estén."""
+        groups, kev = {}, set(self.exploited())
+        for ct, name in self.machines():
+            sources = {}
+            for part, raw in fallos.load_inventory(ct).items():
+                for result in raw.get('Results') or []:
+                    for package in result.get('Packages') or []:
+                        sources[(part, package['Name'])] = package.get('SrcName') or package['Name']
+            coming = any('at' in o and str(self.offer_ct(o)) == str(ct) for o in list(self.state.get('offers', {}).values()))
+            for key, row in fallos.records(ct).items():
+                if row['estado'] in fallos.CLOSED or row['prioridad'] not in ('critica', 'alta'):
+                    continue
+                part, origin = row['componente'], sources.get((row['componente'], row['paquete']), row['paquete'])
+                own, fixed = part == 'Paquetes del CT', row['corregida'] != '—'
+                if fixed and (coming or own and now - row['desde'] < NIGHTS):
+                    continue                    # ya tiene quien lo quite
+                ident = f'cve|equipos|{origin}' if own else f"cve|{ct}|{part}|{'sistema' if row['sistema'] else row['tipo']}"
+                group = groups.setdefault(ident, dict(rows=[], cts={}, own=own, part=part, origin=origin, system=row['sistema']))
+                group['rows'].append(row)
+                group['cts'].setdefault(ct, name)
+                group.setdefault('keys', []).append([ct, key])
+        for ident, group in groups.items():
+            rows = fallos.once(group['rows'])
+            critical, listed = sum(r['prioridad'] == 'critica' for r in rows), sorted({r['cve'] for r in rows if r['cve'] in kev})
+            fixed = any(r['corregida'] != '—' for r in rows)
+            spec = next((s for s in DEPLOY.values() if s['ct'] in group['cts'] and s.get('repo')), None)
+            where = ', '.join(f'{ct} ({name})' for ct, name in group['cts'].items())
+            packages = sorted({f"{r['paquete']} {'/'.join(r['versiones'])}" + (f" (corregido en {r['corregida']})" if r['corregida'] != '—' else '') for r in rows})
+            tried = list(dict.fromkeys(text for r in rows for _, text in r.get('intentos', [])))[-5:]
+            yield dict(firma=ident, clase='cve', cts=list(group['cts']), equipo=where, claves=group['keys'],
+                       que=f"{len(rows)} fallos graves de {group['origin'] if group['own'] else 'paquetes del sistema' if group['system'] else 'dependencias'} en "
+                           + (f"{len(group['cts'])} equipos" if group['own'] else group['part']),
+                       datos=f"Componente: {group['part']}. {critical} críticos. {'Explotados ahora: ' + ', '.join(listed) + '. ' if listed else ''}"
+                             f"{'Hay corrección publicada para alguno.' if fixed else 'Sin corrección publicada por su distribución.'}\n"
+                             f"Paquetes: {'; '.join(packages[:12])}\nCVE: {', '.join(sorted({r['cve'] for r in rows})[:25])}"
+                             + ''.join(f'\nYa se intentó: {text}' for text in tried),
+                       hechos=dict(imagen=not group['own'], propia=bool(spec) and not group['own'] and not group['system'], repo=bool(spec) and not group['own'],
+                                   sistema=group['system'], corregida=fixed),
+                       urgencia=EXPLOITED * bool(listed) + 20 * bool(critical) + 15 * fixed + 3 * min(len(group['cts']), 8) + min(len(rows), 20) // 4,
+                       desde=min(r['desde'] for r in rows))
+
+    def exploited(self):
+        """Los CVE de los equipos que CISA da por explotados."""
+        return {str(name).split('|')[0] for name in self.state.get('kev2', [])} | {str(name) for name in self.state.get('kev', [])}
+
+    def own_errors(self, now):
+        """Los errores que Atalaya repite: nadie los ve si no se miran."""
+        out = self.node.host('journalctl', '-u', 'aprobaciones', '--since', '-24h', '-o', 'cat', '--no-pager', '-n', '4000')
+        count = {}
+        for line in out.splitlines():
+            if re.match(r'[\w .-]+: \S', line) and re.search(r'error|exception|fail|falló', line, re.I):
+                count.setdefault(plain(line), []).append(line)
+        for text, lines in count.items():
+            if len(lines) >= REPEATED:
+                yield dict(firma=f'atalaya|{text}', clase='atalaya', cts=[], equipo='el nodo', que=f'Atalaya repite un error: {lines[-1][:120]}',
+                           datos=f'{len(lines)} veces en 24 horas. Línea: {lines[-1][:300]}', hechos={}, texto=text, urgencia=30, desde=int(now))
+
+    # --- circunstancias y pruebas -------------------------------------------------------
+    def circumstances(self, case):
+        """Lo que, si cambia, hace que valga la pena volver a mirarlo."""
+        facts = {}
+        for ct, key in case.get('claves', [])[:60]:
+            row = fallos.records(ct).get(key)
+            if row:
+                facts[f"{row['paquete']} en {ct}"] = f"{'/'.join(row['versiones'])} > {row['corregida']}"
+        if case['clase'] != 'cve':
+            facts['Atalaya'] = str(self.state.get('version', ''))
+            for ct in case['cts']:
+                facts[f'última propuesta del {ct}'] = str(self.state.get('refused', {}).get(str(ct), ''))[:80]
+        return facts
+
+    def proven(self, case, now):
+        """La prueba que se fijó al empezar, si ya se ha dado. No depende de lo que diga la IA."""
+        if case['clase'] == 'cve':
+            rows = [fallos.records(ct).get(key) for ct, key in case.get('claves', [])]
+            if rows and all(row and row['estado'] in fallos.SOLVED for row in rows):
+                return f'Un análisis completo ya no encuentra ninguno ({len(rows)}).'
+        elif case.get('operacion'):
+            ops = self.policy.journal.operations()
+            at = next((n for n, op in enumerate(ops) if op['id'] == case['operacion']), len(ops))
+            alike = lambda op: [op.get(k, '') for k in ('ct', 'tipo', 'objetivo')]
+            good = next((op for op in ops[at + 1:] if op.get('resultado') in GOOD and alike(op) == alike(ops[at])), None)
+            return f"Repetido el {time.strftime('%d/%m a las %H:%M', time.localtime(good['fin']))}: {good['resultado']}." if good else ''
+        elif case.get('tarea'):
+            return 'La tarea ha vuelto a ejecutarse.' if case.get('visto', now) < now and 'missed_tasks' not in self.unread else ''
+        elif case.get('texto') and now - case.get('visto', now) > 2 * 86400:
+            return 'Lleva dos días sin repetirse.'
+        return ''
+
+    @staticmethod
+    def pointless(case):
+        rows = [fallos.records(ct).get(key) for ct, key in case.get('claves', [])]
+        return bool(rows) and all(row is None or row['estado'] in fallos.CLOSED for row in rows)
+
+    def review(self, now):
+        """Pone al día los casos: lo resuelto se cierra, lo nuevo entra y lo que ha cambiado se vuelve a mirar."""
+        cases, memory, found = Casos(), Memoria(), self.problems(now)
+        for name, fresh in found.items():
+            case = cases.rows.get(name)
+            if case is None or case['estado'] in CLOSED:
+                cases.rows[name] = case = dict(fresh, prueba=PROOF[fresh['clase']], visto=int(now), veces=(case or {}).get('veces', 0))
+                Casos.move(case, 'pendiente', now, 'Ha vuelto a aparecer' if case['veces'] else 'Detectado')
+            else:
+                case.update({k: v for k, v in fresh.items() if k != 'desde'}, visto=int(now))
+        for name, case in cases.rows.items():
+            if case['estado'] in CLOSED:
+                continue
+            how = self.proven(case, now)
+            if not how and name not in found and self.pointless(case):
+                Casos.move(case, 'sin objeto', now, 'La base de Trivy ya no lo da por vulnerable')
+                case.update(fin=int(now))
+                continue
+            if how:
+                Casos.move(case, 'resuelta', now, how)
+                case.update(fin=int(now), resultado=how)
+                memory.result(name, True, how, now)
+            elif case['estado'] in SETTLED:
+                gone = changed(case.get('circunstancias'), self.circumstances(case))
+                if gone or now - case['fin'] > AGAIN:
+                    memory.review(name, self.circumstances(case))
+                    Casos.move(case, 'pendiente', now, 'Ha cambiado: ' + ', '.join(gone)[:150] if gone else 'Toca revisarlo')
+            elif case['estado'] == 'investigando':
+                Casos.move(case, 'pendiente', now, 'Se cortó a medias')
+        cases.save()
+        return cases
+
+    # --- investigar ---------------------------------------------------------------------
+    def ask_ai(self, system, messages, tools):
+        """Un turno del modelo. La clave está en el equipo de agentes y no sale de él."""
+        agents = next((ct for ct, name in self.machines() if name == AGENTS), None)
+        if agents is None:
+            raise RuntimeError('No encuentro el equipo de agentes.')
+        out = self.node.run(agents, 'python3', '/opt/agente/propuesta.py', 'pensar', timeout=660,
+                            input=json.dumps(dict(system=system, messages=messages, tools=tools), ensure_ascii=False))
+        return json.loads(out.strip().splitlines()[-1])['content']
+
+    def next_case(self, cases, now):
+        """El orden lo pone el cerebro, menos lo que se está explotando y nadie ha mirado: eso va siempre primero."""
+        ready = {name: c for name, c in cases.rows.items() if c['estado'] in OPEN and c.get('no_antes', 0) <= now}
+        first = {name: c for name, c in ready.items() if c['urgencia'] >= EXPLOITED and not c.get('veces')} or ready
+        if len(first) < 2:
+            return next(iter(first.values()), None)
+        return first[cerebro.think('ordenar', dict(casos=[dict(firma=name, que=c['que'], clase=c['clase'], urgencia=c['urgencia'],
+                                                              veces=c.get('veces', 0), desde=c['desde']) for name, c in first.items()]))[0]]
+
+    def investigate(self, cases, case, now):
+        limit, memory = limits(), Memoria()
+        case.update(inicio=int(now), consultas=0, ultima='', vias=[])
+        Casos.move(case, 'investigando', now)
+        cases.save()
+        work = Investigacion(case, Consultas(self), self.ask_ai, Freno(limit['turnos'], limit['maximo'], limit['atascada']),
+                             memory.hints(case), lambda _: cases.save())
+        try:
+            found = work.run()
+        except (*politicas.ERRORS, TypeError, AttributeError, LookupError) as exc:
+            tries = case['fallos_ia'] = case.get('fallos_ia', 0) + 1
+            Casos.move(case, 'aplazada', self.clock(), 'La IA no contesta: ' + str(exc)[-120:])
+            case['no_antes'] = int(self.clock() + WAITS[min(tries, len(WAITS)) - 1])
+            cases.data['ia_no_antes'] = case['no_antes']        # no es cosa de este caso: que esperen todos
+            cases.save()
+            return
+        end = self.clock()
+        cases.data['hechas'] = cases.spent(end) + 1
+        cases.data.pop('ia_no_antes', None)
+        case.pop('fallos_ia', None)
+        case.update(decision=found, vias=found['vias'], fin=int(end), veces=case.get('veces', 0) + 1, circunstancias=self.circumstances(case))
+        Casos.move(case, found['estado'], end, found['causa'] or found['explicacion'])
+        cases.save()
+        if found['estado'] == 'decidida' and found['confianza'] != 'sin pistas':
+            memory.learn(case, end)
+
+    def think(self, now):
+        """Una vuelta: mira qué problemas hay y, si toca, investiga uno."""
+        limit = limits()
+        if not limit['activa']:
+            return False
+        if now - self.looked >= LOOK:
+            self.looked = now
+            self.review(now)
+        cases = Casos()
+        self.review_day(cases, now)
+        extra = cases.data.get('repaso', ['', 0])
+        if cases.spent(now) >= limit['al_dia'] + (extra[1] if extra[0] == cases.data['dia'] else 0) or cases.data.get('ia_no_antes', 0) > now:
+            return False
+        case = self.next_case(cases, now)
+        if case:
+            self.investigate(cases, case, now)
+        return bool(case)
+
+    def ponder(self):
+        """El hilo que investiga."""
+        while True:
+            try:
+                self.think(time.time())
+                self.mend(time.time())
+            except Exception as exc:        # que falle una vuelta no apaga las demás
+                print(f'investigador: {type(exc).__name__}: {str(exc)[-150:]}', file=sys.stderr, flush=True)
+            time.sleep(EVERY)

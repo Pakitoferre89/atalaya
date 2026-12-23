@@ -97,7 +97,7 @@ arriba a la derecha se puede pulsar: lleva al equipo afectado o a la lista.
 secciones y subpestañas que el PC. El menú de abajo lleva a Resumen, Equipos, Proxmox y Seguridad;
 en **Más** están Tráfico, Cloudflare, Agentes IA y la versión de escritorio. En Equipos, el
 desplegable de la lista la ordena por estado, CPU, RAM o disco, y tocar un equipo abre su detalle.
-La hora de arriba es la de los últimos datos recibidos.
+Junto al título, un punto de color dice cómo va Atalaya; tócalo para ver qué está haciendo.
 
 Para tenerla como una app en el iPhone, abre `https://<IP de Monitoring>/d/infra-movil?kiosk` en
 Safari y pulsa **Compartir** y **Añadir a pantalla de inicio**. La primera vez puede pedir la clave
@@ -109,9 +109,29 @@ de confianza, o usa una dirección con certificado reconocido.
 | Dato | Cuándo cambia en el panel |
 |---|---|
 | CPU, memoria, estado, webs y conexión | cada minuto |
-| Versiones, parches y CVE de un equipo, si lo ha cambiado Atalaya | un minuto o dos después de terminar |
+| Lo que Atalaya está haciendo | en 30 segundos |
+| Versiones, parches y CVE de un equipo, si lo ha cambiado Atalaya | al terminar su análisis, que empieza justo después del cambio |
+| Un fallo de tus equipos que entra en la lista de explotados de CISA | en la siguiente búsqueda, cada 6 horas |
 | Lo mismo, si lo has cambiado tú | en la siguiente revisión, cada hora |
 | Todo | en el análisis de las 06:00 |
+
+Los paneles abiertos se refrescan solos cada 30 segundos.
+
+**El indicador de la cabecera** dice si lo que ves está al día:
+
+| Color | Significa |
+|---|---|
+| 🟢 Sincronizado | no hay nada pendiente |
+| 🔵 Actualizando | se está cambiando un equipo |
+| 🟣 Analizando | se está comprobando el resultado o llevándolo a los paneles |
+| 🟡 Pendiente | una comprobación no ha podido ser y se repetirá sola |
+| 🟠 Datos antiguos | Atalaya lleva más de tres minutos sin informar, o un equipo más de 30 horas sin análisis |
+| 🔴 Error | varios intentos fallidos; también llega a Telegram |
+
+Al pulsarlo se abre lo que hay en marcha, paso a paso, lo que espera y cuatro fechas distintas: último
+análisis, último cambio aplicado, última sincronización y cuándo se refrescó la página. Refrescar
+la página nunca hace pasar por actual un dato viejo. En las gráficas de carga y de fallos, cada cambio
+aplicado lleva su marca. Hace falta tener instalados los botones de Telegram (apartado 10).
 
 El CT de Monitoring sale como un equipo más. Sus imágenes también cuentan en los CVE.
 
@@ -284,6 +304,65 @@ snapshot y la misma marcha atrás. Si prefieres que entre, el último de todos:
 
 Con los botones de Telegram instalados, también avisa el día que sale la corrección de un fallo
 crítico que no la tenía.
+
+### Cómo sabe que un fallo se ha corregido
+
+- **Se guardan todos.** El resultado completo de cada análisis se queda en el nodo, en
+  `/var/lib/atalaya/analisis/`. Los paneles enseñan como mucho 300 avisos por equipo, primero lo más grave,
+  y al lado dicen cuántos hay en total. Las decisiones se toman siempre con la lista entera.
+- **Cada fallo tiene su ficha:** cuándo se vio, con qué versión, qué lo quitó, cuándo se comprobó y si
+  ha vuelto. Reconstruir un contenedor o cambiar de imagen no la borra.
+- **Solo está resuelto si un análisis posterior ya no lo encuentra**, porque la versión ha cambiado o porque
+  el componente ya no está. Un análisis viejo, incompleto o que ha fallado nunca cuenta como «sin fallos».
+- **Si desaparece porque ha cambiado la base de Trivy**, no se apunta como corregido. Para saberlo, se
+  vuelve a analizar con la base nueva lo que había antes.
+- **Un fallo es un CVE en un componente.** Si está en tres paquetes de la misma imagen cuenta uno; si está
+  en dos contenedores, cuenta dos. Paneles y Telegram cuentan igual.
+
+- **Antes de aplicar, se comprueba uno a uno.** En el clon se analiza lo que quedaría y se compara con lo que
+  hay: no basta con que baje el total. Si el fallo que se quería quitar sigue, si entra uno igual de grave o
+  uno que ya se está explotando, o si algo no se ha podido analizar, espera tu botón.
+- **Y otra vez en el equipo de verdad.** Lo que la prueba dijo que desaparecería se exige en el análisis
+  de después. Si sigue ahí, la tarjeta lo dice y el fallo queda abierto.
+
+Tras cada cambio, Telegram dice cuántos fallos se han eliminado, cuántos quedan y si ha entrado alguno. Si el
+análisis o los paneles fallan en ese momento, el cambio **no se repite**: queda apuntado y se vuelve a
+intentar al minuto, a los 5, a los 15 y después cada hora, también tras reiniciar el nodo.
+
+### Investigar por qué algo no se arregla
+
+Con `investigacion` activa, Atalaya junta lo que sigue mal y se lo pregunta a tu IA: pruebas que no pasan,
+cambios deshechos, errores que se repiten y fallos graves que siguen ahí, también los que esperan a que
+Debian publique una corrección. Empieza por lo que se está explotando y por lo que afecta a más equipos.
+
+- **Mientras investiga, solo mira.** La IA elige entre una lista cerrada de consultas de lectura y las
+  respuestas salen sin claves, IP ni correos.
+- **Lo que decide, según `actua`.** Apagado, se guarda y se enseña, pero no se hace nada. Encendido, Atalaya
+  lo lleva por los caminos de siempre: vuelve a probar en un clon, reconstruye la imagen, pide el cambio en un
+  PR u ofrece quitar un paquete que sobra. Pasa por las mismas pruebas, horas y botones que lo demás; la IA no
+  puede saltarse ninguno. Un mismo remedio se intenta dos veces como mucho.
+- **Tiene que demostrarlo.** Una conclusión sin pruebas vistas en la investigación, o que se contradice, se
+  rechaza. Si deja de averiguar cosas nuevas, se corta sola.
+- **No lo da por resuelto ella.** Cada caso fija al empezar qué lo demostrará: que un análisis posterior ya
+  no encuentre el fallo, o que la misma prueba salga bien después.
+- **Aprende.** Lo averiguado se guarda como hipótesis y pasa a verificado cuando se demuestra. Si cambia la
+  versión o el equipo, deja de valer y se vuelve a mirar.
+- Si la IA no contesta, el caso espera 15 minutos, 1 hora y 6 horas. Lo demás sigue igual.
+
+**Cada día a las 08:30** repasa la noche: qué cambió, qué falló, qué sigue pendiente y qué tarea no se ha
+ejecutado, y puede investigar tres casos más de su límite diario. El informe de las 09:00 en Telegram lo resume.
+
+En el panel **08 · Agentes** se ve todo:
+
+| Pestaña | Qué enseña |
+|---|---|
+| Hoy | fallos eliminados y verificados, investigaciones abiertas, lo que espera tu botón y lo bloqueado |
+| Investigaciones | qué mira, desde cuándo, por qué, alternativas comprobadas, qué ha decidido y qué falta |
+| Autorreparación | cada corrección y si un análisis posterior la confirma; lo que ha vuelto y lo deshecho |
+| Aprendizaje | soluciones verificadas, reutilizadas, las que ya no valen y lo que toca volver a mirar |
+
+Si los datos tienen más de siete horas, la pestaña lo dice en vez de parecer al día. Los casos están en
+`/var/lib/atalaya/investigaciones.json` y lo aprendido en `memoria.json`.
 
 ### De dónde salen los CVE
 
@@ -655,6 +734,10 @@ base, snapshot y marcha atrás que con botón.
   desde cero en el clon, y tienen que arrancar, responder y no añadir fallos. Si no se construyen, el agente
   corrige la receta dos veces como mucho. Si una propuesta se cierra porque falló la prueba y el código cambia
   después, la vuelve a proponer él.
+- **Si una propuesta necesita a otra**, no se cierra: queda en espera, con el motivo, y se prueba de nuevo sola
+  cuando la otra entre o se retire. La que hace falta va primero. Si dos se necesitan entre sí, se prueban
+  juntas y te las ofrece con un solo botón. La que ya no aporta nada, o choca con lo integrado, se cierra
+  y dice por qué.
 - Espera siempre tu botón lo que haya escrito la IA, el arreglo de un error 5xx, el cambio de versión de una base de
   datos o de Debian, Grafana y cualquier propuesta si tienes código en GitHub sin desplegar.
 - Para que un proyecto vaya siempre con botón, ponle `"boton": true` en su entrada de `despliegues`.
@@ -736,6 +819,7 @@ En el chat del bot, tú y nadie más:
 | `/pendientes` | lo programado con su hora, lo que espera tu botón y lo bloqueado, con su motivo |
 | `/pausar 24h` | nada cambia solo durante ese tiempo. Admite horas (`3h`) y días (`2d`); sin número, 24 horas; como mucho 7 días |
 | `/reanudar` | quita la pausa |
+| `/volver` | lo que se puede deshacer, con un botón para cada cambio |
 
 - La pausa frena los parches de las 04:00, lo programado, las altas de equipos nuevos y las
   pruebas en un clon. **Siguen** los botones, los avisos, los análisis y las copias de cada noche.
@@ -745,6 +829,69 @@ En el chat del bot, tú y nadie más:
 - No frena los PR del agente en GitHub: no cambian ningún equipo.
 
 Sin Telegram, desde el nodo: `python3 /opt/atalaya/aprobaciones.py pausar 24h` y `reanudar`.
+
+### Volver atrás
+
+La tarjeta de cada cambio que ha salido bien lleva el botón **Volver atrás**. También con `/volver`, que
+enseña lo que se puede deshacer de las últimas 48 horas. Antes de confirmar dice qué se cambió, qué vuelve,
+hasta cuándo se puede, si se corta el servicio y **qué datos se perderían**.
+
+| Qué se deshace | Cómo | Datos |
+|---|---|---|
+| Un despliegue, si sus imágenes de antes siguen ahí | vuelve la versión anterior | no se tocan |
+| Paquetes que se quitaron | se instalan otra vez, con su versión y su configuración | no se tocan |
+| Lo demás: parches, aplicaciones, bases de datos, Debian, Monitoring | el equipo entero vuelve al snapshot | se pierde lo guardado desde el cambio |
+
+- Volver al snapshot deshace también lo que vino después en ese equipo; la tarjeta lo enumera. Antes se
+  copian sus bases de datos y se hace otro snapshot: volver atrás también se puede deshacer.
+- Si la versión anterior ya no funciona con los datos de ahora, se queda la que había.
+- Lo mismo no vuelve a aplicarse solo hasta que salga otra versión.
+- Unos parches nuevos borran el snapshot de los anteriores: desde ese momento, los de antes ya no se deshacen.
+
+### El guardián: si falla la propia Atalaya
+
+Un programa aparte, `atalaya-guardian`, mira cada minuto que Atalaya esté viva. Se instala solo con los
+botones y no necesita que funcionen Atalaya, Monitoring, Telegram ni Internet.
+
+- Antes de cada actualización de Atalaya guarda la versión que hay. Después la vigila a los 15 minutos, 1, 6,
+  24 y 72 horas: que arranque, que no se cuelgue, que sus tareas acaben y que se pueda cargar todo.
+- Si se cuelga, primero la reinicia. Si sigue sin funcionar, vuelve a la versión anterior y, si tampoco,
+  a la última **de confianza**: la que pasó las 72 horas.
+- Solo vuelve el código. **Tus datos, tus ajustes, el historial y los bloqueos no se tocan.**
+- No cuenta como fallo que se corte Internet ni que haya un cambio largo en marcha.
+- Cada recuperación llega a Telegram con lo que pasaba y desde qué cambio. Si Atalaya no puede decirlo, lo dice él.
+- Guarda las versiones 7 días como mínimo, y siempre la de confianza.
+
+```bash
+python3 /usr/local/lib/atalaya-guardian/guardian.py estado     # qué vigila y qué versiones tiene
+python3 /usr/local/lib/atalaya-guardian/guardian.py volver     # a la versión anterior, ahora mismo
+```
+
+### Cuando Atalaya se corrige a sí misma
+
+Si una investigación concluye que el error es de Atalaya, con `corrige` encendido la IA escribe la corrección.
+De fábrica está apagado, y necesita también `activa` y `actua`.
+
+| Qué cambia | Permisos de esa parte | Cómo entra |
+|---|---|---|
+| El **cerebro** (`cerebro/`): cómo se plantea, ordena, recuerda y cuenta una investigación | ninguno: sin red, sin tus claves, sin Proxmox | sola, si pasa todo |
+| El resto del programa | los de Atalaya | con tu botón |
+| Las reglas, el guardián, las comprobaciones y esta misma función | los de Atalaya | **nunca**: solo a mano |
+
+- El cerebro se ejecuta siempre en una jaula de systemd. Antes de cada corrección se intenta salir de ella de
+  verdad; si algo lo consigue, no se instala nada.
+- La IA entrega también una prueba. Tiene que fallar sin el cambio y pasar con él.
+- Se pasan todas las pruebas y los barridos de noches simuladas dentro de la jaula. Las pruebas son las de la
+  versión instalada, no las que escriba la IA. Puede tardar horas; va con la prioridad más baja.
+- Entra una al día como mucho, y solo si el guardián no vigila otro cambio. Así se sabe cuál causa un fallo.
+- Si el guardián la deshace, no se repite. A la segunda vez se apaga sola y te lo dice.
+- **Nada sale a GitHub sin ti.** La tarjeta lleva *Volver atrás* y *Publicarla*, que solo la deja apuntada.
+
+```bash
+python3 aprobaciones.py cerebro                  # comprueba el aislamiento ahora mismo
+python3 aprobaciones.py correcciones             # las que ha hecho y cómo acabaron
+python3 aprobaciones.py correcciones encender    # si se apagó por deshacerse dos
+```
 
 ### Cuando un equipo queda bloqueado
 
@@ -823,6 +970,7 @@ algo a medias.
 | `ips_propias` | vacío | tus IP públicas: sus accesos fallidos no avisan |
 | `ia_diagnostico` | `true` | la IA investiga los errores 5xx |
 | `ia_arreglo_automatico` | `true` | y abre el PR sin preguntar si la causa está en el código |
+| `investigacion` | apagada | `activa`: la IA busca [por qué algo no se arregla](#investigar-por-qué-algo-no-se-arregla). Límites: `al_dia` (10 problemas), `turnos` (30 preguntas, y hasta `maximo` 120 si sigue averiguando cosas), `repaso` (3 de más tras la revisión de las 08:30). `actua`: además, [lleva a cabo lo que decide](#investigar-por-qué-algo-no-se-arregla). `corrige`: además, [se corrige a sí misma](#cuando-atalaya-se-corrige-a-sí-misma) |
 | `acortar` | vacío | trozos que sobran en los nombres de los paneles |
 
 ## 12. Si algo falla
@@ -834,8 +982,10 @@ algo a medias.
 | Paneles vacíos | haz los pasos 04 y 06 de la consola |
 | No llegan avisos | `atalaya` → **Ver el estado**; comprueba que enviaste `/start` al bot |
 | El análisis de CVE falla | comprueba Trivy: `pct exec <CT de Monitoring> -- trivy --version` |
+| Atalaya no arranca tras actualizarla | espera unos minutos: el [guardián](#el-guardián-si-falla-la-propia-atalaya) vuelve a la anterior. A mano: `guardian.py volver` |
 | Una pieza no se instaló | `atalaya` → **Añadir piezas** |
 | «En marcha: CT …» al actualizar Atalaya | hay un cambio a medias: espera a que acabe y repite |
+| El indicador dice «Datos antiguos» | mira el servicio: `systemctl status aprobaciones`; si está en marcha, comprueba que Loki responde |
 | No se actualiza nada solo | escribe `/estado` al bot: puede haber una pausa |
 | Un equipo no se actualiza | mira si está bloqueado: `python3 /opt/atalaya/aprobaciones.py historial <CT>` |
 

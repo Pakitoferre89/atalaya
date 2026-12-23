@@ -536,6 +536,8 @@ class Atalaya:
             self.host('systemctl', 'daemon-reload')
             self.not_busy()             # lo de antes tarda, y ha podido empezar algo
             self.host('systemctl', 'restart', 'aprobaciones.service')
+            self.script('guardian.py', 'instalar')
+            self.script('guardian.py', 'vigilar', 'actualizacion', 'Atalaya actualizada')
         if 'agentes' in pieces and self.agent_container():
             self.send_agents(self.agent_container(), '/opt/agente')
 

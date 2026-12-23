@@ -8,11 +8,36 @@ import copy
 import datetime
 import io
 import json
+import os
 import re
 import subprocess
+import sys
+import types
+from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import ajustes  # noqa: E402
+from bot import cerebro  # noqa: E402
+
 ME = 111
+subprocess_run = subprocess.run          # antes de que ninguna prueba lo sustituya
+
+
+def sin_jaula(command, stdin='', folder=None, **_):
+    """El cerebro de verdad, contestando aquí mismo: en las pruebas no hay systemd."""
+    if os.environ.get('ATALAYA_CEREBRO_APARTE'):        # al juzgar una corrección, su código no entra en quien juzga
+        return subprocess_run([sys.executable, '-I', '-B', str(Path(folder or cerebro.HOME) / 'pensar.py'), command[-1]], input=stdin,
+                              capture_output=True, text=True, encoding='utf-8', check=True).stdout
+    code = types.ModuleType('pensar')
+    exec(compile((Path(folder or cerebro.HOME) / 'pensar.py').read_text(encoding='utf-8'), 'pensar.py', 'exec'), code.__dict__)
+    return json.dumps(code.FUNCTIONS[command[-1]](json.loads(stdin)))
+
+
+cerebro.cage = sin_jaula
+*rest, _, step = ajustes.calm.__defaults__
+ajustes.load5 = lambda *_: 0.0          # la carga de quien prueba no cuenta
+ajustes.calm.__defaults__ = (*rest, ajustes.load5, step)
 
 
 def sitio(args, used=20):
@@ -25,6 +50,19 @@ def sitio(args, used=20):
     if args[0] == 'df':
         return 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 100 12 88 12% /\n'
     return None
+
+
+def comprobado(bot, stay=lambda: (), new=lambda: ()):
+    """Un «examine» que da por quitados los fallos apuntados de esas piezas, menos los «stay»; «new» los trae."""
+    def examine(ct, clone, parts):
+        if stay() is None:
+            return None                         # el análisis del clon ha fallado
+        rows = [dict(row, componente=str(row.get('fuente', '')).removeprefix('Trivy / ')) for row in bot.listed(ct, old=True) or []]
+        rows = [row for row in rows if row['componente'] in parts]
+        gone = [row for row in rows if row['cve'] not in stay()]
+        return dict(fuera=gone, claves=[f"{r['componente']}|{r['paquete']}|{r['cve']}" for r in gone],
+                    siguen=[row for row in rows if row['cve'] in stay()], nuevos=list(new()), ciegas=[])
+    return examine
 
 
 class Corte(BaseException):
@@ -73,6 +111,7 @@ class Casa:
         self.flaws = {}             # etiqueta de imagen -> (críticos, altos) con corrección
         self.orders, self.trap = [], None
         self.copying = ''           # copias de un CT que siguen por debajo
+        self.mirror, self.pruned = {}, False    # versiones que da Debian ahora; ¿se borraron las imágenes viejas?
         self.github = None          # la propuesta abierta: su commit, el código al que se une y cómo está
         self.dead = False
         self.next_id = 0
@@ -132,6 +171,8 @@ class Casa:
         return self.host(argv)
 
     def host(self, argv):
+        if argv[:2] == ['systemctl', 'list-timers']:
+            return json.dumps([])
         line = ' '.join(argv)
         if 'pgrep' in line:
             return self.copying
@@ -282,6 +323,20 @@ class Casa:
             return f"debian {inside.get('debian', 'trixie')}\n"
         if 'cat /etc/apt/sources.list' in line:
             return f"deb http://deb.debian.org/debian {inside.get('debian', 'trixie')} main\n{inside.get('foreign', '')}\n"
+        if argv[0] == 'dpkg-query' and 'Version' in line:
+            return ''.join(f"{name}={p.get('version', '1')} installed\n" for name, p in sorted(inside['packages'].items()))
+        if 'Conffiles' in line:                             # la configuración de lo que se va a quitar
+            files[re.search(r'tar czf (\S+)', line)[1]] = 'configuración'
+            inside['removed'] = {n: dict(p) for n, p in inside['packages'].items()}
+            return ''
+        if 'apt-get install' in line and '=' in line and 'force-conf' not in line:
+            asked = dict(w.split('=') for w in line.split() if re.fullmatch(r'[a-z0-9.+-]+=[\w.+:~-]+', w) and w[0] != '-')
+            there = all(self.mirror.get(name, '1') == v for name, v in asked.items())
+            if 'install -s ' in line:
+                return 'si\n' if there else 'no\n'
+            self.change(ct, 'reinstalar')
+            inside['packages'].update({n: inside['removed'][n] for n in asked})
+            return ''
         if argv[0] == 'dpkg-query':
             return ''.join(f'{name} installed\n' for name in sorted(inside['packages']))
         if line == 'apt-mark showmanual':
@@ -421,6 +476,12 @@ class Casa:
         alive = {n: c for n, c in items.items() if c['state'] == 'running'}
         if not items and 'compose' not in line:
             return ''
+        if 'docker image inspect' in line and '.Id' in line:
+            if self.pruned:
+                raise Falla('No such image')
+            return 'sha256:x\n'
+        if 'git rev-parse HEAD' in line and 'fetch' not in line:
+            return machine['code'] + '\n'
         if 'RestartCount' in line:
             return ''.join(f"/{c['name']} {c['state']} {c['restarts']} {c['started']} {c['health']}\n"
                            for c in alive.values())
@@ -501,6 +562,8 @@ class Casa:
             return ''.join(self.tag(n) + '\n' for n in items)
         if 'rev-list --parents' in line:
             return f"{self.registry['codigo']} {self.github['main']} {self.github['sha']}\n"
+        if 'git merge-tree' in line:                       # solo pregunta cómo quedaría
+            return '0 nuevo viejo\n'
         if 'git diff -U0' in line:
             return ''
         if 'git checkout -q' in line:                      # solo en el clon: la unión que se prueba

@@ -30,6 +30,7 @@ import ajustes
 import historial
 import politicas
 import recuperacion
+from bot import fallos, sincronia
 from recuperacion import settled, worse
 try:
     import inteligencia
@@ -120,10 +121,21 @@ def spread(findings):
     return [f for *_, f in sorted(keyed, key=lambda item: item[:2])]
 
 
+def distinct(findings):
+    """Un fallo es un CVE en un componente, esté en los paquetes o versiones que esté: con su peor gravedad
+    y con corrección si la hay para alguno. Así cuentan también las fichas y Telegram (fallos.once)."""
+    found = {}
+    for f in sorted(findings, key=lambda f: ORDER.get(f.get('prioridad'), 4)):
+        first = found.setdefault((f.get('fuente'), f.get('cve')), dict(f))
+        if first.get('corregida', '—') == '—' and f.get('corregida', '—') != '—':
+            first.update(paquete=f.get('paquete'), version=f.get('version'), corregida=f['corregida'])
+    return list(found.values())
+
+
 def summary(findings, targets):
     """Totales exactos por objetivo: la lista de avisos se recorta, estos no."""
     count = {}
-    for f in group(findings):
+    for f in distinct(findings):
         key = (f.get('fuente', '').removeprefix('Trivy / '), f.get('prioridad'),
                'no' if f.get('corregida', '—') == '—' else 'si')
         count[key] = count.get(key, 0) + 1
@@ -142,7 +154,7 @@ def intelligence(findings, targets, intel, age):
 
     Si una fuente no tiene datos fiables no se pone ninguna fila de ese tipo: no es lo mismo
     «ninguno» que «no lo sé»."""
-    unique = group(findings)
+    unique = distinct(findings)
     kev, scores = intel.kev(), intel.epss()
     other = set()
     if findings:
@@ -528,7 +540,7 @@ def patch(node, ct, simulate=False, who='noche', policy=None, **when):
 
 
 def apply_patches(node, ct, op, policy, details, wanted):
-    packages = [name for name, _, _ in details]
+    packages, began = [name for name, _, _ in details], time.time()
 
     def record(state, result, count=0, failed=None, **data):
         """El resultado queda en el disco; la actuación se cierra lo último."""
@@ -537,6 +549,8 @@ def apply_patches(node, ct, op, policy, details, wanted):
             policy.block(ct, state, data.get('snapshot'), op.id)
         node.save_patch(ct, dict(fecha=stamp(), estado=state, paquetes=count, fallidos=failed,
                                  detalle=[f'{n} {old} → {new}' for n, old, new in details][:20]))
+        if op.changed and result != 'revisar':
+            sincronia.note(ct, 'parches', time.time(), began, op.id)
         op.finish(result, state, **data)
 
     if node.free_mb(ct) < MIN_FREE_MB:
@@ -562,6 +576,7 @@ def apply_patches(node, ct, op, policy, details, wanted):
         restarted = node.needs_restart(ct)
         if restarted:
             node.restart(ct)
+        op.step('comprobar')
         reasons = settled(node, ct, before)
     except politicas.ERRORS as exc:
         reasons = [str(exc)]
@@ -633,47 +648,71 @@ def check_system(data):
         raise RuntimeError('Trivy no reconoció el sistema; no se publica como limpio.')
 
 
+def author(ct):
+    """Lo último que se ha cambiado en ese equipo desde el análisis anterior, para saber de quién es el mérito."""
+    before = fallos.read(ct)
+    done = [op for op in historial.Journal().operations(ct) if before and op.get('resultado') == 'hecho'
+            and op.get('fin', 0) >= int(before['hora'])]
+    return done[-1] if done else None
+
+
 def analyze(node, ct):
+    """Analiza un equipo entero. Guarda todo en el nodo y manda al panel un resumen."""
+    with sincronia.analysing(ct) as say:
+        return analyze_all(node, ct, say)
+
+
+def analyze_all(node, ct, say):
+    found = fallos.Analisis(ct, time.time())
     # Solo descarga las listas: no instala ni cambia ningún programa.
     try:
         node.refresh(ct)
     except (RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f'    CT {ct}: no se pudieron refrescar las listas APT: {exc}', file=sys.stderr)
+    say(0, 0, SYSTEM)
     files = {path: node.read(ct, path) for path in SYSTEM_FILES}
     files = {path: text for path, text in files.items() if text is not None}
     data = node.scan_system(ct, files)
     check_system(data)
+    found.scanner = node.scanner()          # después del primero, que es cuando baja su base si es vieja
+    found.add(SYSTEM, '', data)
     rows, findings = parse(data, SYSTEM)
     candidates = node.apt_candidates(ct, SELECTED)
     for row in rows:
         if row['dependencia'] in candidates:
             row['version'], row['declarada'] = candidates[row['dependencia']]
 
-    targets, cache = [], {}
-    for name, image, size in node.containers(ct):
+    targets, cache, containers = [], {}, node.containers(ct)
+    for number, (name, image, size) in enumerate(containers, 1):
+        say(number, len(containers) + 2, name)
         if image not in cache:
             cache[image] = node.scan_image(ct, image, size)
         if not cache[image].get('Results'):
             raise RuntimeError(f'Trivy no devolvió resultados para {name}.')
-        packages, found = parse(cache[image], name)
+        found.add(name, image, cache[image])
+        packages, flaws = parse(cache[image], name)
         rows += packages
-        findings += found
+        findings += flaws
         targets.append(name)
 
     history = node.history(ct)
     known = history.get('versiones', {})
 
-    unwatched = [(name, 'Contenedor parado: no se analiza') for name in node.stopped(ct)]
+    say(len(containers) + 1, len(containers) + 2, MANUAL)
+    stopped = node.stopped(ct)
+    unwatched = [(name, 'Contenedor parado: no se analiza') for name in stopped]
     try:
         data, programs = node.scan_programs(ct)
     except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         unwatched.append((MANUAL, f'No se pudieron analizar: {exc}'))
+        found.missing(MANUAL, exc)
     else:
         if data:
-            packages, found = parse(data, MANUAL)
+            packages, flaws = parse(data, MANUAL)
             if packages:
+                found.add(MANUAL, '', data)
                 rows += packages
-                findings += found
+                findings += flaws
                 targets.append(MANUAL)
             seen = {r.get('Target') for r in data.get('Results') or [] if r.get('Packages')}
             unwatched += [(path, 'Programa sin datos de versión')
@@ -689,7 +728,17 @@ def analyze(node, ct):
         rows.append(dict(nombre=PATCHES, dependencia=patched['estado'][:96],
                          version=str(patched['paquetes']), declarada=patched['fecha'], origen=MARK))
 
-    # Todo analizado: solo ahora se toca el CT.
+    for name in stopped:
+        found.missing(name, 'Contenedor parado: no se analiza', stopped=True)
+
+    # Todo analizado: solo ahora se guarda, primero entero en el nodo y luego el resumen en el CT.
+    kept = fallos.store(found, lambda name, raw: node.rescan(raw), author(ct))
+    if kept is None:
+        raise RuntimeError('Ya hay un análisis más nuevo de este equipo.')
+    for name in dict.fromkeys(row['fuente'].removeprefix('Trivy / ') for row in kept):      # hoy no se ha podido mirar
+        findings += [{k: row[k] for k in ('paquete', 'version', 'corregida', 'cve', 'prioridad', 'fuente')}
+                     for row in kept if row['fuente'] == f'Trivy / {name}']
+        targets += [name] if name not in (SYSTEM, *targets) else []
     previous = {}
     for path in (APPS, FINDINGS):
         text = node.read(ct, path)
@@ -702,6 +751,7 @@ def analyze(node, ct):
                            merge_findings(previous[FINDINGS], findings))
     node.write(ct, APPS, json.dumps(rows, ensure_ascii=False))
     node.write(ct, FINDINGS, json.dumps(findings, ensure_ascii=False))
+    sincronia.Cola().analyzed(ct, found.at, node.written_at(ct, FINDINGS))
     node.send(ct)
     node.save_history(ct, {'versiones': {**known, **current}, 'cambios': log})
     return len(rows), len(findings)
@@ -854,6 +904,25 @@ class Node:
         return json.loads(self.run(MONITOR, 'trivy', *cache, *args, '--scanners', 'vuln',
                                    '--list-all-pkgs', '--format', 'json', '--quiet',
                                    '--timeout', '20m', timeout=1300))
+
+    def scanner(self):
+        """Qué Trivy es y de cuándo es su base: sin saberlo no se puede comparar un análisis con otro."""
+        cache = [] if inteligencia is None else ['--cache-dir', inteligencia.TRIVY_DB.removesuffix('/db/metadata.json')]
+        seen = json.loads(self.run(MONITOR, 'trivy', *cache, 'version', '--format', 'json'))
+        return dict(version=seen['Version'], base=seen['VulnerabilityDB']['UpdatedAt'])
+
+    def rescan(self, raw):
+        """{(CVE, paquete)} que la base de hoy encuentra en un inventario guardado."""
+        work = self.workdir()
+        try:
+            self.write(MONITOR, work + '/antes.json', json.dumps(raw))
+            self.run(MONITOR, 'trivy', 'convert', '--quiet', '--format', 'cyclonedx', '--output', work + '/lista.json',
+                     work + '/antes.json')
+            data = self.trivy('sbom', work + '/lista.json')
+        finally:
+            self.cleanup(work)
+        return {(flaw['VulnerabilityID'], flaw['PkgName']) for result in data.get('Results') or []
+                for flaw in result.get('Vulnerabilities') or []}
 
     def scan_system(self, ct, files):
         work = self.workdir()
@@ -1123,6 +1192,10 @@ class Node:
         finally:
             half.unlink(missing_ok=True)
         prune(path, keep)
+
+    def written_at(self, ct, path):
+        """Cuándo se escribió: con eso se reconoce después en Prometheus."""
+        return self.run(ct, 'stat', '-c', '%.7Y', path).strip()
 
     def send(self, ct):
         self.run(ct, 'systemctl', 'start', 'infra-report.service')

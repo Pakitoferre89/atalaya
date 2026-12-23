@@ -161,7 +161,7 @@ class Quien(Mandos):
         self.bot.menu()
         method, body = asked[0]
         self.assertEqual(method, 'setMyCommands')
-        self.assertEqual({c['command'] for c in body['commands']}, {'estado', 'pendientes', 'pausar', 'reanudar'})
+        self.assertEqual({c['command'] for c in body['commands']}, {'estado', 'pendientes', 'pausar', 'reanudar', 'volver'})
         self.assertEqual(body['scope'], dict(type='chat', chat_id=ME))
 
 

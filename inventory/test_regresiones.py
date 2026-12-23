@@ -73,6 +73,8 @@ class Escenario(unittest.TestCase):
         self.addCleanup(stack.close)
         self.start()
 
+    stay = ()                   # los fallos que siguen en lo que se construye en el clon; None: no se puede saber
+
     # --- el bot, como lo arranca serve() ---------------------------------------
     def start(self):
         """Arranca (o reinicia) el bot: solo conserva lo que esté en disco."""
@@ -86,6 +88,7 @@ class Escenario(unittest.TestCase):
             hub=self.house.hub if self.house.github else None,
             save=lambda: path.write_text(json.dumps(state), encoding='utf-8'))
         self.state = state
+        self.bot.examine = simulador.comprobado(self.bot, lambda: self.stay)
 
     def latest(self, name):
         if name not in self.house.published:
