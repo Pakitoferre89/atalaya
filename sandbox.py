@@ -17,6 +17,7 @@ import time
 import urllib.parse
 
 import politicas
+import recuperacion
 
 MARK = 'atalaya-sandbox'        # va en la descripción del clon; solo se borra lo que la lleva
 PREFIX = 'sandbox-'
@@ -96,14 +97,21 @@ class Sandbox:
 
     def destroy(self, clone, token=''):
         """Solo borra lo que la propia configuración del CT dice que es un clon nuestro."""
-        if not owned(self.node.pct('config', str(clone)), token):
+        config = self.node.pct('config', str(clone))
+        if not owned(config, token):
             raise RuntimeError(f'el CT {clone} no es el clon de esta prueba; no se ha tocado')
+        if re.search(r'^lock: *create', config, re.M):      # la copia se cortó
+            if recuperacion.copying(self.node):
+                raise RuntimeError(f'el clon {clone} todavía se está copiando')
+            with politicas.grant(clone):
+                self.node.pct('unlock', str(clone))
         with politicas.grant(clone):
             try:
                 self.node.pct('stop', str(clone))
             except RuntimeError:
                 pass                    # ya estaba parado
-            self.node.pct('destroy', str(clone), '--purge')
+            # Lo copiado a medias no llega a constar en su configuración.
+            self.node.pct('destroy', str(clone), '--purge', '--destroy-unreferenced-disks', '1')
 
     # --- sitio --------------------------------------------------------------
     def room(self, config):
@@ -138,7 +146,7 @@ class Sandbox:
             why = str(exc)[-200:]
         if why:
             return self.report(False, False, [f'No se ha probado: {why}.'], began)
-        snapshot, clone, notes = f'sandbox_{int(began)}', None, []
+        snapshot, clone, notes, log = f'sandbox_{int(began)}', None, [], ''
         token, tested = secrets.token_hex(8), False     # hasta aplicar el cambio no se prueba nada
         try:
             note('snapshot', snapshot=snapshot)
@@ -170,10 +178,12 @@ class Sandbox:
             if isinstance(exc, Unproven) or OFFLINE.search(str(exc)):
                 tested = False
             ok, notes = False, [('' if tested else 'No se ha probado: ') + str(exc)[-300:]]
+            log = getattr(exc, 'detail', '')
         finally:
             left = self.cleanup(ct, snapshot, clone, token)
         # «left»: hay algo que borrar todavía; el bot lo reintenta en cada vuelta
-        return dict(self.report(ok, tested, notes + left, began), left=bool(left))
+        # «log»: el final del registro de la orden que falló, para quien tenga que corregirla
+        return dict(self.report(ok, tested, notes + left, began), left=bool(left), log=log)
 
     def settle(self, clone, config, plan):
         quiet = ['docker stop $(docker ps -q) 2>/dev/null || true']

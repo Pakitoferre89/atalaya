@@ -15,6 +15,7 @@ import politicas
 RECENT = 3600           # con más, volver al snapshot perdería demasiado
 PATIENCE = 300          # lo que se espera a que un CT se asiente tras un cambio
 OURS = ('snapshot', 'rollback', 'snapshot-delete')      # bloqueos de Proxmox que deja un corte nuestro
+COPYING = ('disk', 'create')    # los que deja en el equipo y en su clon una copia a medias
 
 
 def worse(before, after):
@@ -59,6 +60,11 @@ def machine_name(node, ct):
     return found[1] if found else ''
 
 
+def copying(node):
+    """¿Sigue Proxmox copiando un equipo por debajo? Entonces sus candados son de verdad."""
+    return bool(node.host('sh', '-c', "pgrep -f ':[v]zclone:' || true").strip())
+
+
 def packed(health):
     """La salud, para guardarla en el historial."""
     return [sorted(map(str, part)) for part in health]
@@ -101,6 +107,10 @@ def _resolve(node, policy, op, sleep, now):
     ct, snapshot = op['ct'], op.get('snapshot')
     config = node.pct('config', str(ct))
     lock = re.search(r'^lock: *(\S+)', config, re.M)
+    if lock and lock[1] in COPYING and op.get('tipo') == 'prueba':
+        if copying(node):
+            return ''                           # se mira otra vez en la próxima vuelta
+        node.pct('unlock', str(ct))
     if lock and lock[1] in OURS:                # solo lo que dejó nuestra propia orden cortada
         node.pct('unlock', str(ct))
     if op.get('tipo') == 'prueba':
@@ -125,7 +135,9 @@ def _resolve(node, policy, op, sleep, now):
         return (f"🟡 {_title(node, op)}\nCT {ct} · {html.escape(str(op.get('tipo')))}\n"
                 'No se había cambiado nada. Se intentará otra vez.')
     recent = 0 <= now - changed[0] < RECENT
-    if op.get('tipo') not in ('parches', 'app', 'plataforma') or not recent or not there:
+    whole = op.get('tipo') in ('parches', 'app', 'plataforma', 'propias', 'sobra', 'sistema') \
+        or any(step == 'base de datos' for step, _ in op['pasos'])
+    if not whole or not recent or not there:
         _resources(node, ct, op)
         why = ('ya no está su snapshot' if not there else
                'el corte fue hace más de una hora y volver atrás perdería datos' if not recent else

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 INCLUDE = ('LICENSE', 'README.md', 'GUIA.md', '.gitignore', '.gitattributes', 'instalar.sh', 'atalaya.py', 'ajustes.py', 'publicar.py',
-           'agente.py', 'propuesta.py', 'aprobaciones.py', 'bot/*.py', 'politicas.py', 'historial.py', 'recuperacion.py',
+           'agente.py', 'imagenes.py', 'propuesta.py', 'aprobaciones.py', 'bot/*.py', 'politicas.py', 'historial.py', 'recuperacion.py',
            'sandbox.py', 'verificacion.py', 'inteligencia.py', 'telegram-elite.py', 'cloudflare-ip.py',
            'grafana-*.py', 'monitoring-71.py', 'inventory/analisis-central.py', 'upgrade/collector.py',
            'upgrade/instalador.py', 'upgrade/dashboards/agentes.json',

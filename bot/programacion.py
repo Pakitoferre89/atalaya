@@ -9,44 +9,60 @@ import subprocess
 import sys
 
 import politicas
-from politicas import WINDOW, next_window
 from .comun import (
-    AGENTS, APPS, DEPLOY, KEEP, MONITOR, PLANNED, PUSH, REMIND, VALID, WAIT, automatic, keyboard, newer)
+    AGENTS, APPS, DEPLOY, KEEP, MONITOR, PLANNED, PUSH, REMIND, VALID, WAIT, automatic, keyboard, market, newer)
 from .telegram import DONE, REPLACED
-from .textos import STEPS, closing_card, digest, links, proposal, short, totals, undeployed
+from .textos import MARKET, STEPS, closing_card, digest, links, short, totals
+
+PROJECT = ('desplegar', 'reconstruir', 'etiqueta', 'base', 'imagen')      # lo que se hace en un proyecto propio
 
 
 class Programacion:
-    def propose(self, kind, target, card, trial, now, button, pin):
+    def slot(self, offer, now):
+        """Cuándo le toca: la próxima hora de aplicar, o la de su día de la semana si tiene uno."""
+        at = self.policy.next_window(now)
+        while offer.get('day', dt.datetime.fromtimestamp(at).weekday()) != dt.datetime.fromtimestamp(at).weekday():
+            at = self.policy.next_window(at)
+        return at
+
+    def propose(self, kind, target, card, trial, now, button, pin, hand='', link='', **facts):
         """La tarjeta de algo que se puede actualizar. Si pasó la prueba del clon y lo
-        automático está puesto, queda programado; si no, espera al botón."""
+        automático está puesto, queda programado; si no, o si «hand» da un motivo, espera al botón."""
         key, offers = f'{kind}:{target}', self.state.setdefault('offers', {})
         passed = bool(trial) and trial['tested'] and trial['ok']
+        self.state.get('refused', {}).pop(str(self.offer_ct(dict(kind=kind, target=target))), None)
         no = self.policy.decide(self.offer_ct(dict(kind=kind, target=target)), kind, 'programada',
                                 now=now, trial=passed)
-        if not automatic() or not passed or no and no.code in ('excluido', 'monitoring') \
+        if not automatic() or not passed or hand or no and no.code in ('excluido', 'monitoring') \
                 or self.state.get('vetoed', {}).get(key) == pin:
-            more = dict(pin=pin) if kind == 'plataforma' else {}        # hay que saber cuáles son
-            return self.offer(kind, target, card + self.tested(trial), now, button, **more)
-        at = next_window(now)
+            more = dict(pin=pin) if kind in ('plataforma', 'sobra', 'propias') else {}        # hay que saber cuáles son
+            more.update({k: v for k, v in facts.items() if k in ('pull', 'sha')})
+            wait = f'\n\n👤 <b>Espera tu botón.</b> {html.escape(hand)}' if hand and passed and automatic() else ''
+            return self.offer(kind, target, card + self.tested(trial) + wait, now, button, link, **more)
+        at = self.slot(facts, now)
         when = dt.datetime.fromtimestamp(at).strftime('%d/%m a las %H:%M')
-        text = (card.replace('No se actualiza sola.\n', '') + self.tested(trial)
+        text = (card.replace('No se actualiza sola.\n', '').replace(MARKET, '') + self.tested(trial)
                 + f'\n\n⏰ <b>Se aplicará sola el {when}.</b> No tienes que hacer nada; pulsa '
                   '«No aplicar» para frenarla.')
         ident = secrets.token_urlsafe(9)
         # Se programa después de entregar el aviso: si no llega, nadie podría frenarla.
-        message = self.say(text, keyboard(('Aplicar ahora', 'a:' + ident), ('No aplicar', 'x:' + ident)))
+        markup = keyboard(('Aplicar ahora', 'a:' + ident), ('No aplicar', 'x:' + ident))
+        if link:
+            markup['inline_keyboard'].append([{'text': 'Ver cambios en GitHub', 'url': link}])
+        message = self.say(text, markup)
         if not message:
             raise OSError('Telegram no ha confirmado el aviso')
         self.withdraw(kind, target, REPLACED)
         offers[ident] = dict(kind=kind, target=target, text=text, made=now, confirm=False, at=at,
-                             pin=pin, message=message)
+                             pin=pin, message=message, **facts)
         self.save()
 
     def refuse(self, kind, target, card, trial):
         """No ha superado la prueba: se cuenta, y lo que se hubiera ofrecido antes se retira."""
         self.say(self.refusal(card, trial))
         self.withdraw(kind, target, REPLACED)
+        ct = self.offer_ct(dict(kind=kind, target=target))
+        self.state.setdefault('refused', {})[str(ct)] = ' '.join(trial['notes'])[:200]
 
     def finished(self, offer):
         """¿Ya está hecho lo que ofrece la tarjeta? Si no se puede saber, no."""
@@ -63,6 +79,10 @@ class Programacion:
                 return self.newest(DEPLOY[name], image)[1]
             if offer['kind'] == 'plataforma':
                 return self.in_place(offer['pin'])
+            if offer['kind'] == 'sobra':
+                return self.stripped(int(name), offer['pin'])
+            if offer['kind'] == 'sistema':
+                return self.release(int(name)) == offer['pin'].split()[1]
         except (RuntimeError, ValueError, KeyError, OSError, IndexError, TypeError,
                 subprocess.TimeoutExpired):
             pass
@@ -87,9 +107,11 @@ class Programacion:
     def offer_ct(self, offer):
         if offer['kind'] == 'parches':
             return offer['target']
-        if offer['kind'] == 'plataforma':
+        if offer['kind'] in ('sobra', 'sistema'):
+            return int(offer['target'])
+        if offer['kind'] in ('plataforma', 'propias'):
             return MONITOR
-        known = DEPLOY if offer['kind'] in ('desplegar', 'reconstruir', 'imagen') else APPS
+        known = DEPLOY if offer['kind'] in PROJECT else APPS
         return known.get(str(offer['target']).split('|')[0], {}).get('ct')
 
     def changed(self, offer):
@@ -102,6 +124,10 @@ class Programacion:
                 return self.remote_digest(DEPLOY[name], image) != offer['pin']
             if offer['kind'] == 'plataforma':
                 return self.replaced(offer['pin'])
+            if offer['kind'] == 'sobra':
+                return not self.still_the_same(int(name), offer['pin'])
+            if offer.get('pull'):
+                return self.moved_on(offer)
         except (RuntimeError, ValueError, KeyError, OSError, IndexError, TypeError,
                 subprocess.TimeoutExpired):
             return None
@@ -109,22 +135,32 @@ class Programacion:
 
     LASTING = ('bloqueado', 'excluido', 'prueba', 'monitoring')       # esperar unas horas no lo arregla
 
+    def in_order(self, offers):
+        """Primero lo que depende del mercado, para acabar antes de que abra. Monitoring, lo último:
+        mientras cambia no hay paneles ni tarjetas con imagen. La imagen fijada, antes que el código de
+        su proyecto: solo tiene un día a la semana, y el código la obligaría a probarse otra vez."""
+        return sorted(offers.items(), key=lambda item: 3 if item[1]['kind'] in ('plataforma', 'propias') else
+                      (0 if market(self.offer_ct(item[1])) else 2) - (item[1]['kind'] == 'etiqueta'))
+
     def run_due(self, now):
         """Aplica una de las programadas a las que les ha llegado la hora (una por vuelta,
         para que entre medias se atiendan los botones)."""
         offers = self.state.get('offers', {})
-        # Monitoring, el último: mientras cambia no hay paneles ni tarjetas con imagen.
-        for ident, offer in sorted(offers.items(), key=lambda item: item[1]['kind'] == 'plataforma'):
+        for ident, offer in self.in_order(offers):
             if 'at' not in offer:
                 continue
             if not automatic():
                 del offer['at']
                 self.save()
                 continue
+            if not self.policy.on_time(offer['at']):        # se ha cambiado la hora en los ajustes
+                offer['at'] = self.slot(offer, now)
+                self.save()
             if now < offer['at']:
                 continue
-            title = html.escape(short(str(offer['target']).split('|')[0]))
-            if now - offer['at'] > WINDOW:
+            title = html.escape(self.titled(offer, self.named()) if offer['kind'] == 'sobra' else
+                                short(str(offer['target']).split('|')[0]))
+            if now - offer['at'] > self.policy.margin:
                 self.postpone(offer, title, now, offer.pop('waits', 'El bot no estaba disponible a su hora.'))
                 continue
             if not offer.get('message'):        # de antes de exigir el aviso entregado
@@ -156,26 +192,33 @@ class Programacion:
             else:
                 offer.pop('waits', None)
                 del offers[ident]               # de un solo uso, antes de ejecutar
+                for other in offers.values():
+                    if other.get('at', now + 1) <= now:
+                        other.setdefault('waits', 'No ha dado tiempo: había otros cambios delante.')
                 self.save()
                 self.run_offer(offer, offer['message'], now, ident)
                 return
 
     SEEN = dict(app='app-', imagen='imagen-', reconstruir='reconstruir-', parches='parches-',
-                desplegar='codigo-', plataforma='plataforma-')
+                desplegar='codigo-', etiqueta='etiqueta-', base='base-', plataforma='plataforma-', sobra='sobra-',
+                propias='propias-', sistema='sistema-')
 
     def forget(self, ident, offer):
         """Como si no se hubiera ofrecido: se vuelve a probar y a avisar."""
         self.state.get('offers', {}).pop(ident, None)
-        self.state.get('seen', {}).pop(self.SEEN.get(offer['kind'], '') + str(offer['target']), None)
+        seen = self.state.get('seen', {})
+        seen.pop(self.SEEN.get(offer['kind'], '') + str(offer['target']), None)
+        if offer.get('pull') and offer['kind'] == 'desplegar':
+            seen.pop('pr-' + offer['target'], None)
         self.state['scanned'] = 0
         self.save()
 
     def postpone(self, offer, title, now, why):
         until = self.policy.paused(now)
-        offer['at'] = next_window(until if until and until != politicas.UNREADABLE else now)
+        offer['at'] = self.slot(offer, until if until and until != politicas.UNREADABLE else now)
         self.save()
         when = dt.datetime.fromtimestamp(offer['at']).strftime('%d/%m a las %H:%M')
-        self.notify(f'🟡 <b>{title}: no se ha aplicado esta noche</b>\n{html.escape(why)} '
+        self.notify(f'🟡 <b>{title}: no se ha aplicado hoy</b>\n{html.escape(why)} '
                     f'Lo intento el {when}.')
 
     def run_offer(self, offer, where, now, scheduled=None):
@@ -223,7 +266,8 @@ class Programacion:
         return key not in seen or seen[key][0] != value or now - seen[key][1] >= REMIND
 
     def mark(self, key, value, now):
-        if key.startswith(('app-', 'imagen-', 'reconstruir-', 'pr-', 'plataforma-')) and self.policy.paused(now):
+        tried = {'pr-', *self.SEEN.values()} - {'parches-', 'codigo-'}      # lo que pasa por un clon
+        if key.startswith(tuple(tried)) and self.policy.paused(now):
             self.state.setdefault('untried', []).append(key)    # se probará al acabar la pausa
         self.state['seen'][key] = [value, now]
         self.save()     # si no, un reinicio repite la tarjeta
@@ -435,7 +479,7 @@ class Programacion:
         errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
         cts = dict(self.node.eligible())
         for name, spec in DEPLOY.items():
-            if spec['ct'] not in cts or self.locked(spec['ct']):
+            if spec['ct'] not in cts or self.locked(spec['ct']) or not spec.get('repo'):
                 continue
             try:
                 found = self.stale(name, spec, now)
@@ -466,56 +510,6 @@ class Programacion:
             self.mark('reconstruir-' + name, 'si', now)
         self.save()
 
-    def projects(self, now):
-        """Ofrece integrar lo que propone el agente o desplegar lo ya integrado."""
-        errors = (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired)
-        cts = dict(self.node.eligible())
-        for name, spec in DEPLOY.items():
-            if spec['ct'] not in cts:
-                continue
-            try:
-                self.project(name, spec, now)
-            except errors as exc:
-                print(f'{name}: {exc}', file=sys.stderr, flush=True)
-
-    def project(self, name, spec, now):
-        pulls = self.hub('GET', f"/repos/{spec['repo']}/pulls?state=all&sort=created"
-                                '&direction=desc&per_page=30') if self.hub else []
-        ours = [p for p in pulls if p['head']['ref'].startswith('agente/')]
-        have, published = self.heads(spec)
-        changes = []
-        if have != published:
-            changes = [c for c in self.git(spec, f'git log --format=%s {have}..{published}')
-                       .split('\n') if c]     # vacío: el CT va por delante
-        waiting = [p for p in ours if p['state'] == 'open']
-        for pull in waiting + [p for p in ours[:1] if p not in waiting]:
-            self.track(name, pull, have == published, now)
-        self.note('codigo:' + name, len(changes), now,
-                  dict(tipo='codigo', repo=name, sin_desplegar=len(changes),
-                       url=f"https://github.com/{spec['repo']}/commits"))   # fija: una serie
-        if self.locked(spec['ct']):
-            return
-        if waiting:
-            pull = waiting[0]
-            sha = pull['head']['sha']
-            if self.due('pr-' + name, sha, now):
-                card = proposal(name, pull, spec.get('market'))
-                trial = self.rehearse_pull(name, spec, pull)
-                if trial is WAIT:
-                    return
-                if self.failed(trial):
-                    self.refuse('desplegar', name, card, trial)
-                else:
-                    self.offer('desplegar', name, card + self.tested(trial), now,
-                               'Integrar y desplegar', pull['html_url'], pull=pull['number'], sha=sha)
-                self.mark('pr-' + name, sha, now)
-                self.state['seen'].pop('codigo-' + name, None)      # si se cierra, vuelve lo que hubiera
-            return
-        if self.due('codigo-' + name, published if changes else None, now):
-            self.offer('desplegar', name, undeployed(name, spec['ct'], changes, ours),
-                       now, 'Desplegar')
-            self.mark('codigo-' + name, published, now)
-
     def track(self, name, pull, current, now):
         url = pull['html_url']
         state = 'pr' if pull['state'] == 'open' else \
@@ -544,7 +538,7 @@ class Programacion:
     def execute(self, offer, now):
         try:
             cts = dict(self.machines())
-            if offer['kind'] in ('desplegar', 'reconstruir') and offer['target'] in DEPLOY \
+            if offer['kind'] in PROJECT[:-1] and offer['target'] in DEPLOY \
                     and DEPLOY[offer['target']]['ct'] in cts:
                 self.deploy(offer, now)
             elif offer['kind'] == 'parches' and offer['target'] in cts:
@@ -560,6 +554,12 @@ class Programacion:
                              offer['target'].partition('|')[2])
             elif offer['kind'] == 'plataforma' and MONITOR in cts:
                 self.platform(offer, now)
+            elif offer['kind'] == 'propias' and MONITOR in cts:
+                self.renew(offer, now)
+            elif offer['kind'] == 'sobra' and int(offer['target']) in cts:
+                self.strip(offer, now)
+            elif offer['kind'] == 'sistema' and int(offer['target']) in cts:
+                self.raise_release(offer, now)
             else:
                 self.notify('No se ha hecho nada: ese equipo no está disponible.')
         except politicas.Refused as no:

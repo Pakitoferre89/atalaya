@@ -1,0 +1,197 @@
+"""Programas que nadie usa y tienen fallos que Debian no ha corregido: la única forma de quitarlos
+es desinstalarlos.
+
+Solo se pide quitar lo de una lista corta. «apt» dice antes qué se llevaría por delante, y si hay
+algo que no esté en ella no se toca. Se prueba en un clon, se aplica con lo demás que pasó la
+prueba y, si algo deja de funcionar, el CT vuelve a su snapshot.
+
+En el CT de agentes sobran además los lenguajes que ningún repositorio usa. El propio agente los
+instala el día que hacen falta.
+"""
+import hashlib
+import html
+import json
+import re
+import subprocess
+import sys
+
+import politicas
+from .comun import AGENTS, APPS, BACK, COMMUNITY, COMPILERS, Untouched, WAIT
+
+# Utilidades de consola que trae la plantilla de Proxmox y las bibliotecas que solo usan ellas.
+ALONG = frozenset((
+    'bind9-dnsutils', 'bind9-host', 'bind9-libs', 'liblmdb0', 'libxml2', 'shared-mime-info', 'vim', 'vim-tiny',
+    'vim-common', 'vim-runtime', 'inetutils-telnet', 'telnet', 'nmap', 'nmap-common', 'reportbug',
+    'python3-reportbug', 'python3-debianbts'))
+LANGUAGES = {
+    'go': ('golang-go',), 'java': ('default-jdk-headless', 'maven'), 'rust': ('cargo',),
+    'php': ('php-cli', 'php-xml', 'php-mbstring', 'composer'), 'ruby': ('ruby-full', 'bundler')}
+SPARE_NODE = ('npm', 'nodejs')          # los de Debian; el agente usa el de /usr/local
+USED = '/var/lib/agente/tecnologias.json'       # lo escribe el agente: lo que usan sus repositorios
+KEEP = re.compile(r'^(ifupdown|openssh|ssh$|docker|containerd|samba|systemd|dbus|python3$|python3-(minimal|apt|venv)'
+                  r'|curl$|git$|sudo$|ca-certificates$|apt$|dpkg$|bash$|libc6$|nginx|openresty|postgres|mariadb'
+                  r'|mysql|alloy)')
+OWN = 'Trivy / Paquetes del CT'
+# Los compiladores que un programa de Community Scripts solo usa al actualizarse. Llevan detrás las
+# cabeceras del núcleo, con sus fallos. Se apuntan, y el actualizador los repone antes de empezar.
+HEADERS = 'linux-libc-dev'
+COMPILER = re.compile(r'^(build-essential|dpkg-dev|rpcsvc-proto|libc-dev-bin|linux-libc-dev|(?:g\+\+|gcc|cpp)[\w.+-]*'
+                      r'|[a-z0-9][\w.+-]*-dev(?:-compat|-bin)?)$')
+NOTE = (f"export LC_ALL=C; apt-get -s purge {HEADERS} | sed -n 's/^Purg \\([^ ]*\\).*/\\1/p' | sort > /tmp/fuera; "
+        f'mkdir -p /etc/infra; apt-mark showmanual | sort | comm -12 - /tmp/fuera > {COMPILERS}; ')
+
+
+class Limpieza:
+    def removal(self, ct, asked, orphans=False):
+        """Todo lo que «apt» quitaría. No cambia nada."""
+        if not asked:
+            return set()
+        options = ['--autoremove'] if orphans else []
+        out = self.node.run(ct, 'env', 'LC_ALL=C', 'apt-get', '-s', 'purge', *options, *asked, timeout=300)
+        return set(re.findall(r'^(?:Purg|Remv) (\S+)', out, re.M))
+
+    def installed_packages(self, ct):
+        out = self.node.run(ct, 'dpkg-query', '-W', '-f', '${Package} ${db:Status-Status}\n')
+        return {line.split()[0] for line in out.splitlines() if line.endswith(' installed')}
+
+    def unused_languages(self, ct, installed):
+        """Los del CT de agentes que no necesita ningún repositorio. Sin saber cuáles usan, ninguno."""
+        used = json.loads(self.node.read(ct, USED) or 'null')
+        if not isinstance(used, list):
+            return []
+        spare = [p for name, packages in LANGUAGES.items() if name not in used for p in packages]
+        if 'si' in self.node.run(ct, 'sh', '-c', 'test -x /usr/local/bin/node && echo si || true'):
+            spare += SPARE_NODE
+        return [p for p in spare if p in installed]
+
+    def spare(self, ct, machine):
+        """(lo que se pide quitar, todo lo que se iría, sus fallos), o None si no hay nada que ganar."""
+        rows = [row for row in json.loads(self.node.read(ct, self.central.FINDINGS) or '[]')
+                if row.get('fuente') == OWN and row.get('prioridad') in ('critica', 'alta')
+                and row.get('corregida', '—') == '—']       # con parche no hace falta quitarlo
+        flawed = {str(row.get('paquete')).split(' (')[0] for row in rows}
+        if not flawed:
+            return None
+        installed = self.installed_packages(ct)
+        every = tools = sorted(flawed & ALONG & installed)
+        gone = self.removal(ct, tools)
+        if not gone <= ALONG:           # alguno arrastra algo que se usa: de uno en uno
+            tools = [p for p in tools if self.removal(ct, [p]) <= ALONG]
+            gone = self.removal(ct, tools)
+        if HEADERS in flawed & installed and any(spec['ct'] == ct and spec['update'] == COMMUNITY for spec in APPS.values()):
+            compilers = self.removal(ct, [HEADERS])
+            if all(COMPILER.match(p) for p in compilers):
+                tools, gone = tools + [HEADERS], gone | compilers
+        asked = tools
+        languages = self.unused_languages(ct, installed) if machine == AGENTS else []
+        if languages:
+            by_hand = set(self.node.run(ct, 'apt-mark', 'showmanual').split())
+            more = self.removal(ct, every + languages, orphans=True)
+            if not any(KEEP.match(p) for p in more) and more & by_hand <= ALONG | set(languages):
+                asked, gone = every + languages, more
+        found = [row for row in rows if str(row['paquete']).split(' (')[0] in gone]
+        return (asked, gone, found) if found else None
+
+    @staticmethod
+    def sealed(asked, gone):
+        """Lo pedido y la huella de todo lo que se va: al aplicarlo tiene que ser lo mismo."""
+        return ' '.join(asked) + ' #' + hashlib.sha256(' '.join(sorted(gone)).encode()).hexdigest()[:16]
+
+    def still_the_same(self, ct, pin):
+        asked = pin.partition(' #')[0].split()
+        return self.sealed(asked, self.removal(ct, asked, self.with_orphans(asked))) == pin
+
+    @staticmethod
+    def with_orphans(asked):
+        return bool(set(asked) - ALONG - {HEADERS})
+
+    def purge(self, pin):
+        asked = pin.partition(' #')[0].split()
+        return ((NOTE if HEADERS in asked else '') + 'DEBIAN_FRONTEND=noninteractive apt-get purge -y -q '
+                + ('--autoremove ' if self.with_orphans(asked) else '') + ' '.join(asked))
+
+    def leftovers(self, ct, pin):
+        """Lo que no quedó bien después de quitarlos."""
+        still = set(pin.partition(' #')[0].split()) & self.installed_packages(ct)
+        reasons = [f"sigue instalado: {', '.join(sorted(still))}"] if still else []
+        if self.node.run(ct, 'dpkg', '--audit').strip():
+            reasons.append('dpkg tiene paquetes a medias')
+        if set(pin.split()) & set(SPARE_NODE):
+            self.node.run(ct, 'sh', '-c', 'export PATH=/usr/local/bin:$PATH; node --version && npm --version '
+                                          '&& git --version')        # si falla, lanza
+        return reasons
+
+    def new_spares(self, now):
+        for ct, machine in self.machines():
+            if self.locked(ct):
+                continue
+            try:
+                with self.lock():
+                    found = self.spare(ct, machine)
+                pin = self.sealed(*found[:2]) if found else None
+                if not found:
+                    self.state.get('spares', {}).pop(str(ct), None)
+                if not self.due(f'sobra-{ct}', pin, now):
+                    continue
+                card, trial = self.spare_card(ct, machine, *found), self.rehearse_spare(ct, pin)
+            except politicas.ERRORS + (TypeError,) as exc:
+                print(f'sobra en el CT {ct}: {type(exc).__name__}: {str(exc)[-200:]}', file=sys.stderr, flush=True)
+                continue
+            if trial is WAIT:
+                continue
+            if self.failed(trial):
+                self.refuse('sobra', str(ct), card, trial)
+                self.state.get('spares', {}).pop(str(ct), None)
+            else:
+                self.propose('sobra', str(ct), card, trial, now, 'Quitarlos', pin)
+                self.state.setdefault('spares', {})[str(ct)] = sorted(found[1])
+            self.mark(f'sobra-{ct}', pin, now)
+        self.save()
+
+    @staticmethod
+    def spare_card(ct, machine, asked, gone, found):
+        critical = sum(row['prioridad'] == 'critica' for row in found)
+        shown = sorted(gone) if len(gone) <= 14 else asked
+        what = ', '.join(shown) + (f' y {len(gone) - len(asked)} más que solo servían para ellos'
+                                   if len(gone) > len(shown) else '')
+        return (f'🔵 <b>{html.escape(machine)}: quitar programas que sobran</b>\nCT {ct}\n\n'
+                f'<blockquote>{html.escape(what)}</blockquote>\nQuita {critical} fallos críticos y '
+                f'{len(found) - critical} altos que Debian no ha corregido. Nada de lo instalado depende de ellos.'
+                + (' Los compiladores solo los usa su actualizador. Se vuelven a poner solos antes de cada versión nueva.'
+                   if HEADERS in asked else ''))
+
+    def rehearse_spare(self, ct, pin):
+        if not self.box:
+            return None
+        back = [self.purge(pin), BACK] if HEADERS in pin.split() else []        # ¿se pueden reponer?
+        return self.rehearse(ct, dict(online=back, start=[self.purge(pin)], check=lambda clone: self.leftovers(clone, pin)))
+
+    def strip(self, offer, now):
+        ct, names = int(offer['target']), dict(self.machines())
+        machine = names.get(ct, f'CT {ct}')
+        dot, text = self.change(ct, 'sobra', 'quitar programas que sobran', lambda op: self.stripping(op, ct, offer, now))
+        self.tell(dot, f'{html.escape(machine)}: programas que sobraban' + (' quitados' if dot == '🟢' else ''), text,
+                  f'{machine} · limpieza', now)
+        self.show(dot, ct)
+
+    def stripping(self, op, ct, offer, now):
+        pin, errors = offer['pin'], (RuntimeError, OSError, subprocess.TimeoutExpired)
+        if not self.still_the_same(ct, pin):
+            raise Untouched('Ahora se quitaría algo distinto de lo que se probó.')
+        try:
+            copies = self.central.backup(self.node, ct)
+        except politicas.ERRORS as exc:
+            raise Untouched(f'No se ha podido copiar la base de datos ({str(exc)[-200:]}).') from exc
+        saved = self.copy_line(copies, now)
+        before, snapshot = self.secured(op, ct, now, copies)
+        try:
+            self.node.run(ct, 'sh', '-c', self.purge(pin), timeout=1800)
+            reasons = self.leftovers(ct, pin) + self.settled(ct, before)
+        except errors as exc:
+            reasons = [str(exc)[-200:]]
+        if not reasons:
+            return '🟢', f'Quitados, y todo sigue en marcha.{saved}{self.undo_line(now)}', {}
+        return self.restored(op, ct, snapshot, before, reasons, saved)
+
+    def stripped(self, ct, pin):
+        return not set(pin.partition(' #')[0].split()) & self.installed_packages(ct)

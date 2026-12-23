@@ -137,6 +137,9 @@ def pinned(body):
     return re.findall(r'^- ([\w.-]+): ', block, re.M)
 
 
+MARKET = '\n➜ Intégrala con el mercado cerrado.'
+
+
 def proposal(name, pull, market):
     """La tarjeta de una propuesta, resumida de su descripción."""
     body = pull.get('body') or ''
@@ -171,12 +174,12 @@ def proposal(name, pull, market):
     if 'Toca el inicio de sesión' in body:
         text += '\n⚠️ Prueba el inicio de sesión después de desplegar.'
     if '**Imagen**' in body:
-        text += '\n🧱 Actualiza el sistema de la imagen; se comprueba al desplegar.'
+        text += '\n🧱 Pone al día la imagen: su base y lo que lleva dentro.'
     if pinned(body):
         text += ('\n📌 Cambia la versión fijada de una imagen (' + ', '.join(pinned(body))
                  + '): se baja y se arranca al desplegar.')
     if '**Cambio de paquete**' in body:
         text += '\n⚠️ Cambia un paquete por otro: prueba lo que lo usa antes de darlo por bueno.'
     if market:
-        text += '\n➜ Intégrala con el mercado cerrado.'
+        text += MARKET
     return text

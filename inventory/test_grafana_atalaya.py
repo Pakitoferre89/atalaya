@@ -758,12 +758,12 @@ class Movil(unittest.TestCase):
     # --- armazón
     def test_la_hora_es_la_de_los_ultimos_datos_buenos(self):
         bien = {'state': 'Done', 'series': [{'refId': 'ficha', 'fields': [columna('Time', 'time', [1]), columna('Value', 'number', [1], equipo='ct-1')]}]}
-        reloj = 'const window = {location: {search: ""}, atalayaMovil: {horas: {"infra-inicioAhora": "09:15"}}};\n'
+        reloj = 'const window = {location: {search: ""}, atalayaMovil: {horas: {"infra-inicioAhora": "88:88"}}};\n'
         hora = lambda data: re.search(r'<small class="hora">([^<]*)</small>', self.pintado(data, reloj))[1]
         self.assertRegex(hora(bien), r'^Actualizado \d\d:\d\d$')
-        self.assertNotEqual(hora(bien), 'Actualizado 09:15')
+        self.assertNotEqual(hora(bien), 'Actualizado 88:88')
         for estado in ('Loading', 'Error'):
-            self.assertEqual(hora(dict(bien, state=estado)), 'Actualizado 09:15')
+            self.assertEqual(hora(dict(bien, state=estado)), 'Actualizado 88:88')
 
     def test_la_vista_del_telefono_no_comparte_estilos_ni_dibujos_con_el_pc(self):
         estilos = lambda panel: panel['vizConfig']['spec']['options']['styles']

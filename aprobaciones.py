@@ -11,6 +11,7 @@ Puede ser el mismo bot de los avisos (es el único que escucha pulsaciones) o un
 import argparse
 import contextlib
 import getpass
+import hashlib
 import html
 import importlib.util
 import json
@@ -32,8 +33,13 @@ from bot.copias import Copias
 from bot.despliegues import Despliegues
 from bot.diagnostico import Diagnostico
 from bot.mandos import HOW, Mandos, duration, moment
+from bot.limpieza import Limpieza
+from bot.propias import Propias
+from bot.sistema import Sistema
 from bot.plataforma import Plataforma
 from bot.programacion import Programacion
+from bot.propuestas import Propuestas
+from bot.rutas import Rutas
 from bot.telegram import Telegram, bot, illustrated, render_in_monitoring
 from bot.textos import reason
 
@@ -42,7 +48,7 @@ STATE = Path('/var/lib/aprobaciones/estado.json')
 UNIT = Path('/etc/systemd/system/aprobaciones.service')
 
 
-class Service(Telegram, Despliegues, Plataforma, Programacion, Diagnostico, Mandos, Copias):
+class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Programacion, Propuestas, Rutas, Diagnostico, Mandos, Copias):
     """El bot: sus piezas están en bot/ y aquí queda lo que las une."""
     order = dict(who='boton')         # quién ha pedido lo que se está haciendo
 
@@ -59,6 +65,7 @@ class Service(Telegram, Despliegues, Plataforma, Programacion, Diagnostico, Mand
         self.policy, self.outbox = central.rules(node), historial.Outbox()
         self.trylock, self.clock = trylock or (now_or_never if lock is shared_lock else lock), clock
         self.relayed, self.swept = 0, False
+        self.remember()
         self.asking, self.claiming, self.claimed = threading.Lock(), threading.Lock(), []
 
     def machines(self):
@@ -115,13 +122,15 @@ class Service(Telegram, Despliegues, Plataforma, Programacion, Diagnostico, Mand
         self.attempt(self.tidy, now)
         if now - self.relayed >= RELAY_EVERY:
             self.relayed = now
-            for task in (self.relay, self.projects, self.closing):
-                self.attempt(task, now)
+            self.attempt(self.relay, now)
+            if self.attempt(self.drain, now):       # quizá hayas pedido pausa: probar en un clon también espera
+                self.attempt(self.projects, now)
+            self.attempt(self.closing, now)
         # Sin Telegram no se buscan novedades: probarlas en un clon para no poder contarlas sobra.
         if now - self.state.get('scanned', 0) >= SCAN_EVERY and self.attempt(self.drain, now):
             done = [self.attempt(task, now) for task in (
-                self.scan, self.new_images, self.new_rebuilds, self.new_fixes, self.new_exploited,
-                self.new_copy_failures, self.new_platform)]
+                self.discover, self.scan, self.new_images, self.new_rebuilds, self.new_fixes, self.new_exploited,
+                self.new_copy_failures, self.new_spares, self.new_releases, self.new_platform, self.new_homegrown, self.assign)]
             self.state['scanned'] = now if all(done) else now - SCAN_EVERY + 3600     # otra vez en una hora
         self.attempt(self.diagnose, now)
         self.attempt(self.weekly_copies, self.clock())
@@ -144,6 +153,19 @@ def load_central():
 
 def write_private(path, data):
     historial.write_atomic(path, json.dumps(data, ensure_ascii=False))
+
+
+def version():
+    """La huella del programa y de los ajustes."""
+    here, text = Path(__file__).resolve().parent, json.dumps(CFG, sort_keys=True, default=str)
+    files = [Path(__file__).resolve(), *sorted((here / 'bot').glob('*.py'))]
+    return hashlib.sha256(b''.join(f.read_bytes() for f in files) + text.encode()).hexdigest()[:16]
+
+
+def renewed(state, current):
+    """Con otro programa u otros ajustes puede haber algo nuevo que ofrecer: se busca ya."""
+    if state.get('version') != current:
+        state.update(version=current, scanned=0)
 
 
 def read_state(path):
@@ -275,6 +297,7 @@ def serve():
     central = load_central()
     STATE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     state = read_state(STATE)
+    renewed(state, version())
     import sandbox
     node, writing = central.Node(), threading.Lock()
 

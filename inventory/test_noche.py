@@ -19,9 +19,13 @@ from simulador import Corte, Equipo, contenedor
 
 import historial
 import politicas
+import test_limpieza
 import test_plataforma
 
 STEP = int(os.environ.get('ATALAYA_BARRIDO') or 8)      # una de cada ocho órdenes en cada noche; con 1, todas (antes de publicar)
+
+
+LEFT = set(test_limpieza.PLAIN) - {'libxml2', 'bind9-libs', 'bind9-dnsutils'}      # lo que queda tras la limpieza
 
 
 class Noche(Escenario):
@@ -45,6 +49,11 @@ class Noche(Escenario):
             patcher.start()
             self.addCleanup(patcher.stop)
         house.published['adguard'] = '0.108.0'
+        house.cts[112].inside['packages'] = {n: dict(p) for n, p in test_limpieza.PLAIN.items()}
+        house.cts[112]['files'][central.FINDINGS] = json.dumps([test_limpieza.finding('libxml2')])
+        house.cts[102].inside['code'] = 'aaa0001'
+        house.github = dict(sha='f00d001', main='aaa0001', state='open')
+        self.start()
         self.mine = {ct: dict(machine.conf) for ct, machine in house.cts.items()}
 
     def act(self, task, *args):
@@ -116,6 +125,20 @@ class Noche(Escenario):
             told = [m['at'] for m in house.messages.values() if re.search(word, m['first']) and 'Se aplicará sola' in m['first']]
             if changed and not any(at < changed[0] for at in told):
                 found.append(f'CT {ct}: aplicado sin aviso entregado')
+        done = [when for when, who, what in house.touched if who == 102 and what == 'codigo']
+        told = [m['at'] for m in house.messages.values() if 'Propuesta #7' in m['first'] and 'Se aplicará sola' in m['first']]
+        if done and not any(at < done[0] for at in told):
+            found.append('CT 102: código nuevo sin aviso entregado')
+        if house.github['state'] == 'merged' and house.cts[102]['code'] != 'fff0001' and '102' not in blocks \
+                and not any('listo para desplegar' in t for t in house.texts()):
+            found.append('CT 102: integrado en GitHub, sin desplegar y sin decirlo')
+        done = [when for when, who, what in house.touched if who == 112 and what == 'sobra']
+        told = [m['at'] for m in house.messages.values()
+                if 'programas que sobran' in m['first'] and 'Se aplicará sola' in m['first']]
+        if done and not any(at < done[0] for at in told):
+            found.append('CT 112: programas quitados sin aviso entregado')
+        if set(house.cts[112]['packages']) not in (set(test_limpieza.PLAIN), LEFT):
+            found.append(f"CT 112: limpieza a medias: {sorted(house.cts[112]['packages'])}")
         found += [f"actuación sin cerrar: {op['tipo']} del CT {op['ct']}" for op in historial.Journal().open()]
         if json.loads(self.read('avisos.json') or '[]'):
             found.append('quedan avisos sin entregar')
@@ -140,12 +163,16 @@ class UnaNoche(Noche):
         house = self.house
         self.assertEqual(house.cts[112]['pending'], [])                          # parcheado
         self.assertEqual(house.cts[100]['version'], '0.108.0')                   # actualizada sola
+        self.assertEqual(set(house.cts[112]['packages']), LEFT)                  # sin lo que sobra
         self.assertEqual(house.cts[102]['containers']['tienda-db-1']['image'], 'sha256:nueva')
+        self.assertEqual(house.cts[102]['code'], 'fff0001')                      # la propuesta, integrada
+        self.assertGreater(sum(map(sum, self.state['routes']['totals'].values())), 0)      # cada fallo, repartido
+        self.assertNotRegex(self.noise.getvalue(), 'discover:|assign:|aplicaciones del CT')
         self.assertIn('Deshecho', central.Node().patch_status(113)['estado'])    # vuelve atrás
         self.assertEqual(list(json.loads(self.read('bloqueos.json'))), ['114'])  # y este, a mano
         done = {(op['ct'], op['tipo'], op['resultado']) for op in historial.Journal().operations()}
         self.assertLessEqual({(112, 'parches', 'hecho'), (113, 'parches', 'deshecho'), (114, 'parches', 'revisar'),
-                              (100, 'app', 'hecho'), (102, 'imagen', 'hecho')}, done)
+                              (100, 'app', 'hecho'), (102, 'imagen', 'hecho'), (102, 'desplegar', 'hecho'), (112, 'sobra', 'hecho')}, done)
 
     def test_a_paused_night_changes_nothing_even_with_cuts(self):
         self.house.write('/pausar 24h')
@@ -262,7 +289,8 @@ class NocheMonitoring(test_plataforma.Plataforma, Noche):
         refs = self.refs()
         if refs['grafana'] != 'grafana/grafana:13.4.0':
             found.append('Grafana cambiado sin botón')
-        if (refs['front'] == 'nginx:1.28-alpine') != (refs['prometheus'] == 'prom/prometheus:v3.5.1') \
+        alone = any('Monitoring: una imagen con' in m['first'] for m in house.messages.values())    # la otra no se pudo mirar
+        if (refs['front'] == 'nginx:1.28-alpine') != (refs['prometheus'] == 'prom/prometheus:v3.5.1') and not alone \
                 and '110' not in json.loads(self.read('bloqueos.json') or '{}'):
             found.append(f'Monitoring a medio cambiar: {refs}')
         return found

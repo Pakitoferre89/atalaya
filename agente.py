@@ -138,6 +138,12 @@ def final(releases):
             and files and not all(f.get('yanked') for f in files)]
 
 
+def mature(releases, days=3):
+    """Sin lo publicado en los últimos días: una versión envenenada suele retirarse antes."""
+    limit = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(time.time() - days * 86400))
+    return {v: files for v, files in releases.items() if not files or min(f.get('upload_time', '') for f in files) <= limit}
+
+
 def osv_json(ident):
     with urllib.request.urlopen('https://api.osv.dev/v1/vulns/' + ident, timeout=20) as response:
         return json.load(response)
@@ -174,10 +180,11 @@ def review_python(folder, fetch=pypi_json, osv=osv_json):
     for name, current in sorted(pinned.items(), key=lambda item: item[0].lower()):
         data = fetch(f'{name}/json')
         latest = data['info']['version']
-        same = [v for v in final(data.get('releases', {}))
+        flaws_ = fetch(f'{name}/{current}/json').get('vulnerabilities') or []
+        releases = data.get('releases', {})
+        same = [v for v in final(releases if flaws_ else mature(releases))
                 if jump(current, v) != 'mayor' and parts(v) > parts(current)]
         compatible = max(same, key=parts, default='')
-        flaws_ = fetch(f'{name}/{current}/json').get('vulnerabilities') or []
         newer = parts(latest) > parts(current)
         if not flaws_ and not newer:
             continue
@@ -314,6 +321,19 @@ def refresh_units(script, folder=Path('/etc/systemd/system'), run=subprocess.run
     run(['systemctl', 'daemon-reload'])
 
 
+def local_first():
+    """El Node bueno está en /usr/local, y «pct exec» no mira ahí."""
+    path = os.environ.get('PATH', '')
+    if '/usr/local/bin' not in path.split(':'):
+        os.environ['PATH'] = '/usr/local/bin:' + path
+
+
+def drop_node_cache(local=Path('/usr/local')):
+    """«n» guarda entera cada versión que baja, con su npm viejo: solo sirve para no volver a bajarla."""
+    if (local / 'bin/node').is_file():
+        shutil.rmtree(local / 'n', ignore_errors=True)
+
+
 def install():
     missing = [p for p in ('git', 'npm') if not shutil.which(p)]
     if missing:
@@ -388,7 +408,9 @@ def main():
     parser.add_argument('accion', choices=('instalar', 'revisar', 'unidades'))
     parser.add_argument('--carpeta')
     args = parser.parse_args()
+    local_first()
     if args.accion == 'unidades':
+        drop_node_cache()
         return refresh_units(HOME.joinpath('agente.py').as_posix())
     install() if args.accion == 'instalar' else check(args.carpeta)
 

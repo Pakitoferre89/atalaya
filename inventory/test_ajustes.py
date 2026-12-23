@@ -41,6 +41,18 @@ class Load(unittest.TestCase):
         self.assertEqual(ajustes.load5(Path('/no/existe/loadavg')), 0.0)
 
 
+class Hour(unittest.TestCase):
+    def test_a_wrong_hour_is_not_guessed(self):
+        for wrong in (dict(hora='7'), dict(hora='25:00'), dict(hora='07:00', minutos=0),
+                      dict(hora='07:00', minutos='mucho'), dict(hora=7), 'a las siete'):
+            with self.subTest(wrong), self.assertRaises(SystemExit):
+                ajustes.hour(dict(horario=wrong))
+
+    def test_without_saying_it_is_half_past_four(self):
+        self.assertEqual(ajustes.hour(ajustes.DEFAULTS), (4, 30, 150 * 60))
+        self.assertEqual(ajustes.hour(dict(horario=dict(hora='07:00'))), (7, 0, 150 * 60))
+
+
 class OwnContainers(unittest.TestCase):
     def test_a_project_names_its_containers_by_folder_and_service(self):
         cfg = {'despliegues': {

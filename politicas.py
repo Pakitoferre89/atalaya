@@ -20,8 +20,6 @@ from pathlib import Path
 import ajustes
 import historial
 
-AT = (4, 30)                    # hora a la que se aplica lo que pasó la prueba
-WINDOW = 150 * 60               # hasta las 07:00; después, a la noche siguiente
 WARN, STOP = 85, 92             # % de almacenamiento: se avisa / no se cambia nada
 AUTOMATIC = ('noche', 'programada')      # quién lo lanza sin que nadie pulse
 PAUSE, LONGEST = 86400, 7 * 86400       # lo que dura una pausa si no se dice, y como mucho
@@ -57,21 +55,31 @@ def check(ct):
         raise Refused(No('permiso', f'CT {ct}: cambio sin permiso de la política; no se ha hecho.'))
 
 
-def next_window(now):
-    """Las próximas 04:30, hora del nodo."""
-    day = dt.datetime.fromtimestamp(now)
-    at = day.replace(hour=AT[0], minute=AT[1], second=0, microsecond=0)
-    if at <= day:
-        at += dt.timedelta(days=1)
-    return at.timestamp()
-
-
 class Policy:
     def __init__(self, cfg, node, excluded=(), old=None):
         self.cfg, self.node, self.excluded, self.old = cfg, node, set(excluded), old
         self.journal = historial.Journal()
         self.path = historial.folder() / 'bloqueos.json'
         self.pause_path = historial.folder() / 'pausa.json'
+
+    # --- la hora de aplicar lo que pasó la prueba -------------------------------
+    @property
+    def margin(self):
+        return ajustes.hour(self.cfg)[2]
+
+    def next_window(self, now):
+        """La próxima vez que toca aplicar, en la hora del nodo."""
+        hour, minute, _ = ajustes.hour(self.cfg)
+        day = dt.datetime.fromtimestamp(now)
+        at = day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if at <= day:
+            at += dt.timedelta(days=1)
+        return at.timestamp()
+
+    def on_time(self, at):
+        """¿Se programó para la hora que hay puesta ahora?"""
+        when = dt.datetime.fromtimestamp(at)
+        return (when.hour, when.minute) == ajustes.hour(self.cfg)[:2]
 
     # --- la decisión ------------------------------------------------------------
     def decide(self, ct, kind, who='boton', now=None, at=None, trial=True, delivered=True):
@@ -112,7 +120,7 @@ class Policy:
                 return No('prueba', 'No ha superado la prueba en un clon.')
             if not delivered:
                 return No('aviso', 'Su aviso no se llegó a entregar.')
-            if at is not None and not 0 <= now - at <= WINDOW:
+            if at is not None and not 0 <= now - at <= self.margin:
                 return No('horario', 'Está fuera de su horario.')
             if ajustes.load5() > (self.cfg.get('carga') or {}).get('maxima', 5.0):
                 return No('carga', 'El nodo está cargado.')

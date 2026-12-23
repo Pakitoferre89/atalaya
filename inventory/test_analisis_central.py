@@ -557,6 +557,16 @@ class Watch(unittest.TestCase):
             central.Node().install(central.MONITOR)
         self.assertEqual(done, [(str(central.MONITOR), 'alta', True, str(central.MONITOR))])
 
+    def test_copying_a_big_machine_has_all_the_time_it_needs(self):
+        """Cortarla deja la copia en marcha y el equipo con candado: 55 GB tardaron más de 15 minutos."""
+        done = mock.Mock(returncode=0, stdout='', stderr='')
+        with mock.patch.object(central.subprocess, 'run', return_value=done) as run:
+            node = central.Node()
+            with central.politicas.grant(112):
+                node.pct('clone', '112', '113')
+            node.pct('status', '112')
+        self.assertEqual([call.kwargs['timeout'] for call in run.call_args_list], [3 * 3600, 900])
+
     def test_the_policy_lets_monitoring_have_an_agent(self):
         private(self)
         node = types.SimpleNamespace(pct=lambda *a: 'rootfs: local-lvm:vm-1-disk-0,size=8G\n',

@@ -13,7 +13,8 @@ from pathlib import Path
 
 import politicas
 import recuperacion
-from .comun import APPS, CFG, DEPLOY, KEEP, MONITOR, RISKY, USELESS, Untouched, WAIT, newer, number
+from .comun import APPS, CFG, DATABASES, DEPLOY, KEEP, MONITOR, USELESS, Untouched, WAIT, newer, number
+from .propuestas import COMPOSE, images_only
 from .textos import pinned, reason, short
 
 
@@ -143,6 +144,27 @@ class Despliegues:
                 counts[container] = None
         return counts
 
+    def rows(self, spec):
+        """{(contenedor, tabla): filas} de las bases que se saben contar. Falla si alguna no contesta."""
+        counts = {}
+        for container, server in self.databases(spec):
+            if server in self.central.ROWS:
+                out = self.node.run(spec['ct'], 'docker', 'exec', container, 'sh', '-c', self.central.ROWS[server],
+                                    timeout=900)
+                counts.update({(container, line.split('\t')[0]): int(line.split('\t')[1])
+                               for line in out.strip().splitlines()})
+        return counts
+
+    def changed_rows(self, spec, clone, before):
+        """(problemas, tablas, filas) del clon. La de verdad sigue en uso mientras se copia, así que cada
+        tabla tiene que estar entre lo que tenía antes de la prueba y lo que tiene ahora."""
+        after, copy = self.rows(spec), self.rows(dict(spec, ct=clone))
+        if not before or not copy:
+            return ['no se han podido contar las filas de la base'], 0, 0
+        wrong = [table for (container, table), n in before.items() if (container, table) in after and not
+                 min(n, after[container, table]) <= copy.get((container, table), -1) <= max(n, after[container, table])]
+        return [f'la tabla {table} no tiene las mismas filas' for table in wrong[:5]], len(copy), sum(copy.values())
+
     def lost(self, spec, before):
         """Espera a que las bases contesten y avisa si alguna tiene menos tablas que antes."""
         errors = (RuntimeError, OSError, subprocess.TimeoutExpired)
@@ -188,26 +210,6 @@ class Despliegues:
         return self.rehearse(spec['ct'], dict(online=[spec['update']], services=spec['services'],
                                               resources=raised, check=check))
 
-    def rehearse_pull(self, name, spec, pull):
-        sha = pull['head']['sha']
-        if pull.get('title') not in RISKY or not re.fullmatch(r'[0-9a-f]{3,40}', sha):
-            return None
-        day = dt.datetime.now().strftime('%Y-%m-%d')
-
-        def check(clone):
-            if not spec.get('url'):
-                return []
-            local = urllib.parse.urlsplit(spec['url'])
-            host = f'localhost:{local.port}' if local.port else 'localhost'
-            return self.pages(dict(spec, ct=clone, url=local._replace(netloc=host).geturl()), 3)
-
-        raised, _ = self.resources(spec['ct'], name)
-        return self.rehearse(spec['ct'], dict(resources=raised,
-            online=[self.inside(spec, f'git checkout -q {sha}'),
-                    self.inside(spec, f"docker compose build --pull --build-arg PARCHES={day} "
-                                      f"{spec['service']}")],
-            start=[self.inside(spec, 'docker compose up -d')], check=check))
-
     def rehearse_image(self, name, spec):
         def check(clone):
             return self.healthy(spec, clone)
@@ -222,16 +224,23 @@ class Despliegues:
                                 f"'{{{{json .Manifest}}}}' '{image}'")
         return json.loads(remote)['digest']
 
+    def standing(self, spec):
+        """[(contenedor, imagen, servicio)] de los que hay en marcha."""
+        lines = self.git(spec, "docker inspect --format '{{.Name}} {{.Config.Image}} "
+                               '{{index .Config.Labels "com.docker.compose.service"}}\' $(docker compose ps -q)')
+        rows = [line.strip().lstrip('/').split() for line in lines.split('\n')]
+        return [row for row in rows if len(row) == 3]
+
+    def serving(self, spec, services):
+        return {name for name, _, service in self.standing(spec) if service in services} if services else set()
+
     def homemade(self, spec):
         """Los contenedores del proyecto cuya imagen se construye en el propio CT.
 
         Lo dice Compose. La huella de la imagen no sirve: desde Docker 29 también la llevan las
         construidas en casa."""
         services = json.loads(self.git(spec, 'docker compose config --format json'))['services']
-        lines = self.git(spec, "docker inspect --format '{{.Name}} {{.Config.Image}} "
-                               '{{index .Config.Labels "com.docker.compose.service"}}\' $(docker compose ps -q)')
-        rows = [line.strip().lstrip('/').split() for line in lines.split('\n')]
-        rows = [row for row in rows if len(row) == 3]
+        rows = self.standing(spec)
         built = {image for _, image, service in rows if services.get(service, {}).get('build')}
         return {name for name, image, _ in rows if image in built}
 
@@ -452,7 +461,11 @@ class Despliegues:
             if not pull.get('merged'):
                 if pull['state'] != 'open' or pull['head']['sha'] != offer['sha']:
                     raise Untouched('La propuesta ha cambiado desde el aviso.')
+                if 'main' in offer and set(self.heads(spec)) != {offer['main']}:
+                    raise Untouched('El código de GitHub ha cambiado desde la prueba; la repito antes.')
                 self.hub('PUT', path + '/merge', {'sha': offer['sha']})
+                if 'main' in offer and not self.joined(spec, offer, self.heads(spec)[1]):
+                    raise Untouched('Ha entrado otro código en GitHub a la vez; te lo ofrezco con botón.')
             pins = pinned(pull.get('body') or '')
         have, published = self.heads(spec)
         if have == published and not rebuild:
@@ -462,11 +475,21 @@ class Despliegues:
         before, snapshot = self.secured(op, ct, now, copies)
         every = ' '.join([service] + pins)      # el servicio y las imágenes fijadas que cambian
         whole, up = dict(spec, service=every), f'docker compose up -d {every}'
+        # Otra imagen auxiliar (la que prepara la base, por ejemplo) no está en esa lista: se arranca todo.
+        lines = [] if rebuild else [x for x in self.git(
+            spec, f"git diff -U0 {have} {published} -- '*compose*.yml' '*compose*.yaml'").split('\n')
+            if re.match(r'[+-]\s*image:', x)]
+        # Si solo cambian imágenes de otros, la aplicación no se reconstruye: tampoco se hizo en la prueba.
+        borrowed = bool(lines) and self.only_compose(spec, have, published)
+        helpers, engine = bool(lines) and not pins, any(DATABASES.search(x) for x in lines)
+        up = 'docker compose up -d' if helpers else up
 
         def working():
             return self.started(whole) or self.lost(spec, tables) or (self.pages(spec, 3) if web else []) \
                 or self.settled(ct, before)
 
+        if engine:      # la base ya no se abre con la versión anterior: solo vale volver al snapshot
+            op.step('base de datos')
         with self.boost(ct, name, op):
             images = self.images(whole)
             try:
@@ -474,12 +497,15 @@ class Despliegues:
                     self.git(spec, self.rebuild_command(spec, now), timeout=3600)
                 else:
                     self.git(spec, 'git merge --ff-only @{u}')
+                if not rebuild and not borrowed:
                     # «--pull»: la imagen base al día, con sus fallos corregidos.
                     day = dt.datetime.fromtimestamp(now).strftime('%Y-%m-%d')
                     self.git(spec, f'docker compose build --pull --build-arg PARCHES={day} '
                                    f'{service}', timeout=3600)
                 if pins:
                     self.git(spec, 'docker compose pull ' + ' '.join(pins), timeout=3600)
+                if helpers:
+                    self.git(spec, self.MISSING, timeout=3600)
             except errors as exc:
                 self.git(spec, f'git reset --hard {have}')
                 return '🟠', f'No compila; {name} sigue como estaba. {str(exc)[-200:]}', {}
@@ -494,6 +520,8 @@ class Despliegues:
                 unchecked = ' La dirección de comprobación ya no respondía antes: no se ha ' \
                             'comprobado la web.' if spec.get('url') and not web else ''
                 return '🟢', f'Desplegado y en marcha.{unchecked}{saved}{self.undo_line(now)}', {}
+            if engine:
+                return self.restored(op, ct, snapshot, before, reasons, saved)
             # Se vuelve al código anterior; restaurar el CT perdería lo guardado desde entonces.
             op.step('vuelta atrás')
             try:
@@ -513,6 +541,25 @@ class Despliegues:
             return '🟠', f"Ha vuelto la versión anterior: {'; '.join(reasons)}. Snapshot " \
                          f'guardado: {snapshot}.{saved}', \
                 self.kept(snapshot, recuperacion='versión anterior, comprobada')
+
+    def only_compose(self, spec, have, published):
+        names = self.git(spec, f'git diff --name-only {have} {published}').split()
+        return bool(names) and all(COMPOSE.search(name) for name in names) and images_only(
+            self.git(spec, f'git diff -U0 {have} {published}'))
+
+    def restored(self, op, ct, snapshot, before, reasons, saved):
+        """El equipo entero, al snapshot de antes."""
+        op.step('vuelta atrás')
+        try:
+            self.node.rollback(ct, snapshot)
+            missing = self.settled(ct, before)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            missing = [str(exc)[-200:]]
+        if missing:
+            return '🔴', f"REVISAR A MANO: {'; '.join(missing)}.{saved}", \
+                self.kept(snapshot, recuperacion='no ha funcionado')
+        return '🟠', f"Ha vuelto a como estaba: {'; '.join(reasons)}.{saved}", \
+            dict(recuperacion='vuelta al snapshot, comprobado')
 
     def forward(self, ct, now, name, key):
         """Envía un fichero de sucesos si es nuevo. Devuelve lo enviado."""

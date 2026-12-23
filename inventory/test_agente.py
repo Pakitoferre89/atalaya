@@ -5,6 +5,7 @@ import tempfile
 import shutil
 import unittest
 from pathlib import Path
+from unittest import mock
 
 root = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('agente', root / 'agente.py')
@@ -241,6 +242,37 @@ PYPI = {
     'pytz/json': {'info': {'version': '2024.1'}, 'releases': {'2024.1': [{}]}},
     'pytz/2024.1/json': {'vulnerabilities': []},
 }
+
+
+class NodeCopies(unittest.TestCase):
+    def tree(self, node=True):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        (root / 'n/versions/node/22.24.0/lib').mkdir(parents=True)
+        (root / 'bin').mkdir()
+        if node:
+            (root / 'bin/node').write_text('x', encoding='utf-8')
+        return root
+
+    def test_the_download_cache_of_n_goes_away_because_it_keeps_an_old_npm(self):
+        root = self.tree()
+        agent.drop_node_cache(root)
+        self.assertFalse((root / 'n').exists())
+        self.assertTrue((root / 'bin/node').exists())
+        agent.drop_node_cache(root)         # otra vez no falla
+
+    def test_it_stays_when_it_is_the_only_node(self):
+        root = self.tree(node=False)
+        agent.drop_node_cache(root)
+        self.assertTrue((root / 'n/versions/node/22.24.0').exists())
+
+    def test_local_programs_come_first_whoever_starts_it(self):
+        with mock.patch.dict(agent.os.environ, PATH='/sbin:/bin'):
+            agent.local_first()
+            self.assertEqual(agent.os.environ['PATH'], '/usr/local/bin:/sbin:/bin')
+            agent.local_first()
+            self.assertEqual(agent.os.environ['PATH'], '/usr/local/bin:/sbin:/bin')
 
 
 class Python(unittest.TestCase):

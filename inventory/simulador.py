@@ -51,7 +51,7 @@ class Equipo:
                               'ip=192.168.1.30/24,gw=192.168.1.1,type=veth')
         self.inside = dict(dict(files={}, pending=[], failed=set(), ports={'22'}, containers={},
                                 version='', servers=[], rows=3, code='aaa111', web=True,
-                                stopped=set()), **inside)
+                                packages={}, stopped=set()), **inside)
         if key:
             self.inside['files']['/etc/infra/key'] = 'x'
         self.snaps = {}
@@ -72,6 +72,8 @@ class Casa:
         self.published = {}         # aplicación -> versión publicada
         self.flaws = {}             # etiqueta de imagen -> (críticos, altos) con corrección
         self.orders, self.trap = [], None
+        self.copying = ''           # copias de un CT que siguen por debajo
+        self.github = None          # la propuesta abierta: su commit, el código al que se une y cómo está
         self.dead = False
         self.next_id = 0
         self.broken_rollback = set()
@@ -100,6 +102,9 @@ class Casa:
         self.orders.append(argv)
         what = self.trap(argv) if self.trap else None
         if what == 'corte':
+            if argv[:2] == ['pct', 'clone']:        # la copia a medias deja el candado en los dos
+                self.do(argv, input)
+                self.cts[int(argv[2])].lock, self.cts[int(argv[3])].lock = 'disk', 'create'
             self.dead = True
             raise Corte
         if what == 'falla':
@@ -122,10 +127,14 @@ class Casa:
     def do(self, argv, input):
         if argv[0] == 'pct':
             return self.exec(int(argv[2]), argv[4:], input) if argv[1] == 'exec' else self.pct(argv[1:])
+        if argv[0] == 'github':
+            return json.dumps(self.answer(argv[1], argv[2]))
         return self.host(argv)
 
     def host(self, argv):
         line = ' '.join(argv)
+        if 'pgrep' in line:
+            return self.copying
         if argv[0] == 'nproc':
             return '8\n'
         if argv[0] == 'awk':
@@ -255,11 +264,52 @@ class Casa:
             return files[argv[1]]
         if argv[0] == 'python3' and argv[-1] == '/':            # qué bases de datos hay
             return json.dumps(dict(servidores=inside['servers'], nativos=[], ficheros=[]))
+        if 'full-upgrade' in line:
+            self.guarded(ct, 'antes_app_', 'sistema')
+            inside['debian'] = re.search(r"/(\w+)/g'", line)[1]
+            self.breaks(machine, self.bad.get(('debian', inside['debian'])))
+            return ''
         if 'apt-get update' in line:
             return ''
         if line == 'apt-get -s upgrade':
             return ''.join(f'Inst {name} [{old}] ({new} Debian-Security:13/stable-security [amd64])\n'
                            for name, old, new in inside['pending'])
+        if line.endswith('cat /usr/bin/update 2>/dev/null || true'):
+            return ''
+        if 'FROM //p' in line:
+            return 'python:3.13-slim-trixie\n'
+        if 'VERSION_CODENAME' in line:
+            return f"debian {inside.get('debian', 'trixie')}\n"
+        if 'cat /etc/apt/sources.list' in line:
+            return f"deb http://deb.debian.org/debian {inside.get('debian', 'trixie')} main\n{inside.get('foreign', '')}\n"
+        if argv[0] == 'dpkg-query':
+            return ''.join(f'{name} installed\n' for name in sorted(inside['packages']))
+        if line == 'apt-mark showmanual':
+            return '\n'.join(name for name, p in inside['packages'].items() if not p.get('auto'))
+        if line == 'dpkg --audit':
+            return ''
+        if 'test -x /usr/local/bin/npm' in line:
+            return 'si\n' if '/usr/local/bin/npm' in files else ''
+        if 'test -x /usr/local/bin/node' in line:
+            return 'si\n' if '/usr/local/bin/node' in files else ''
+        if 'node --version && npm --version' in line:
+            return 'v24\n'
+        if line.startswith('sh -c [ ! -s /etc/infra/compiladores ]') and 'update </dev/null' not in line:
+            inside['packages'].update(inside.pop('away'))
+            return ''
+        if 'apt-get' in line and ' purge ' in line:
+            if 'showmanual | sort' in line:             # antes apunta los compiladores que se van
+                away = self.purged(inside['packages'], ['linux-libc-dev'], False)
+                inside['away'] = {p: inside['packages'][p] for p in away}
+                inside['noted'] = sorted(p for p in away if not inside['packages'][p].get('auto'))
+            gone = self.purged(inside['packages'], [w for w in line.split(' purge ')[-1].split() if w[0] != '-'],
+                               '--autoremove' in line)
+            if ' -s ' not in line.split(';')[-1]:
+                self.guarded(ct, 'antes_app_', 'sobra')
+                for name in gone:
+                    del inside['packages'][name]
+                    self.breaks(machine, self.bad.get(('sin', name)))
+            return ''.join(f'Purg {name} [1]\n' for name in sorted(gone))
         if 'apt-get install' in line:
             self.guarded(ct, 'antes_parches_', 'parches')
             wanted = argv[argv.index('Dpkg::Options::=--force-confold') + 1:]
@@ -316,6 +366,19 @@ class Casa:
             return self.docker(ct, machine, line)
         raise AssertionError(f'orden del CT sin simular: {line[:200]}')
 
+    @staticmethod
+    def purged(packages, asked, orphans):
+        """Lo que apt se llevaría: lo pedido, lo que lo necesita y, si se pide, lo que queda huérfano."""
+        gone = set(asked) & set(packages)
+        while True:
+            more = {n for n, p in packages.items() if n not in gone and gone & set(p.get('needs', ()))}
+            if orphans:
+                left = {need for n, p in packages.items() if n not in gone | more for need in p.get('needs', ())}
+                more |= {n for n, p in packages.items() if p.get('auto') and n not in gone | left}
+            if not more:
+                return gone
+            gone |= more
+
     def guarded(self, ct, prefix, what):
         """Antes de cambiar un CT de verdad tiene que haber snapshot y copia de su base."""
         self.change(ct, what)
@@ -361,6 +424,16 @@ class Casa:
         if 'RestartCount' in line:
             return ''.join(f"/{c['name']} {c['state']} {c['restarts']} {c['started']} {c['health']}\n"
                            for c in alive.values())
+        if 'pip download' in line:              # las imágenes propias de Monitoring
+            machine.inside['ready'] = re.search(r'cryptography==([\d.]+)', line)[1]
+            return ''
+        if 'mv app.new/wheels' in line:
+            self.guarded(ct, 'antes_app_', 'propias')
+            machine.inside['built'] = machine.inside.pop('ready')
+        if 'cryptography.fernet' in line:
+            if self.bad.get(machine.inside.get('built')) == 'mudo':
+                raise Falla('no cifra')
+            return ''
         if 'docker ps --format' in line:
             return ''.join(name + '\n' for name in alive)
         if 'docker stop' in line:
@@ -371,6 +444,8 @@ class Casa:
             return ''.join(f'/{n} ["{dict(machine["servers"]).get(n, "node")}"]\n' for n in items)
         if 'docker exec' in line:                          # cuántas tablas hay
             return f"{machine['rows']}\n"
+        if 'compose.project.working_dir' in line:
+            return ''
         if '.State.Status' in line:
             return ''.join(f"{c['state']} {c['health']}".strip() + '\n' for c in items.values())
         composed = {n: c for n, c in machine['containers'].items() if c.get('ref')}
@@ -424,6 +499,15 @@ class Casa:
             return '2026-12-20T10:00:00Z\n'
         if "'{{.Config.Image}}'" in line:
             return ''.join(self.tag(n) + '\n' for n in items)
+        if 'rev-list --parents' in line:
+            return f"{self.registry['codigo']} {self.github['main']} {self.github['sha']}\n"
+        if 'git diff -U0' in line:
+            return ''
+        if 'git checkout -q' in line:                      # solo en el clon: la unión que se prueba
+            if not machine.name.startswith('sandbox-'):
+                raise AssertionError('código de prueba en un CT de verdad')
+            machine.inside['code'] = 'c10'
+            return ''
         if 'git status' in line or 'git reset' in line:
             if 'git reset' in line:
                 machine.inside['code'] = line.rsplit(' ', 1)[-1]
@@ -433,9 +517,12 @@ class Casa:
         if 'git log' in line:
             return 'cambio\n'
         if 'git merge' in line:
+            self.guarded(ct, 'antes_app_', 'codigo')
             machine.inside['code'] = self.registry['codigo']
             return ''
-        if 'compose build' in line or 'compose pull' in line:
+        if 'compose build' in line:             # solo cambia la imagen propia
+            return ''
+        if 'compose pull' in line:
             machine.inside['pulled'] = True
             return ''
         if 'docker tag' in line:
@@ -462,6 +549,30 @@ class Casa:
     @staticmethod
     def tag(name):
         return {'tienda-db-1': 'mysql:8', 'tienda-app-1': 'tienda-app'}.get(name, name)
+
+    # --- GitHub --------------------------------------------------------------
+    def hub(self, method, path, body=None):
+        """Una propuesta del agente en el repositorio de la tienda, si la casa la tiene."""
+        return json.loads(self.order(['github', method, path, json.dumps(body)]))
+
+    def answer(self, method, path):
+        mine = self.github
+        if not mine or '/tienda/' not in path:
+            return []
+        if method == 'PUT':
+            mine['state'], self.registry['codigo'] = 'merged', 'fff0001'
+            return dict(merged=True)
+        if method == 'PATCH':
+            mine['state'] = 'closed'
+        if method != 'GET' and '/pulls/' not in path:
+            return {}
+        done = mine['state'] == 'merged'
+        pull = dict(number=7, state='closed' if done else mine['state'], merged=done, title='Imagen al día', body='',
+                    merged_at='2026-12-20T10:00:00Z' if done else None, html_url='https://github.com/usuario/tienda/pull/7',
+                    head=dict(ref='agente/imagen-1', sha=mine['sha'], repo=dict(full_name='usuario/tienda')))
+        if '/files' in path:
+            return [dict(filename='Dockerfile', status='modified', patch='@@\n-FROM a:1\n+FROM a:2')]
+        return [pull] if 'state=all' in path else pull
 
     # --- Telegram -----------------------------------------------------------
     def post(self, method, body, files=None):

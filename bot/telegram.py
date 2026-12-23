@@ -301,7 +301,7 @@ class Telegram:
         return lock
 
     def warning(self, offer):
-        if offer['kind'] == 'desplegar':
+        if offer['kind'] in ('desplegar', 'etiqueta', 'base'):
             spec = DEPLOY.get(offer['target'], {})
             merge = 'Se integra la propuesta, se' if offer.get('pull') else 'Se'
             text = f'{merge} hace un snapshot y se reconstruye con Docker. La web se corta un momento.'
@@ -318,15 +318,21 @@ class Telegram:
                 text += ' Comprueba que el mercado esté cerrado.'
         elif offer['kind'] == 'imagen':
             text = 'Se hace un snapshot, se baja la imagen nueva y el servicio se reinicia.'
-        elif offer['kind'] == 'plataforma':
+        elif offer['kind'] in ('plataforma', 'propias'):
             text = ('Se hace un snapshot y se cambian las imágenes: unos minutos sin paneles ni avisos. Si algo no '
                     'responde, Monitoring vuelve entero a como estaba.')
+        elif offer['kind'] == 'sobra':
+            text = ('Se hace un snapshot y se desinstalan. Si algo deja de funcionar, el equipo vuelve a como estaba. '
+                    'Cualquiera de ellos se recupera con «apt install».')
+        elif offer['kind'] == 'sistema':
+            text = ('Se hace un snapshot y se cambia el sistema entero: unos minutos sin servicio y un reinicio. Lo '
+                    'que se guarde en el equipo mientras tanto se perdería si hay que volver atrás.')
         else:
             text = 'Se hace un snapshot antes y puede reiniciar el equipo.'
             if market(offer['target']):
                 text += ' Comprueba que el mercado esté cerrado.'
         if offer['kind'] != 'arreglo':
-            project = offer['kind'] in ('desplegar', 'reconstruir', 'imagen')
+            project = offer['kind'] in ('desplegar', 'reconstruir', 'imagen', 'etiqueta')
             note = self.database_note(self.offer_ct(offer))
             if project and note.startswith('Tiene'):
                 note += ' Si hay que deshacer, la base no se restaura sola.'

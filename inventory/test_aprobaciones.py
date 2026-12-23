@@ -1286,6 +1286,7 @@ class Project(Node):
         self.head, self.remote = 'aaa1111', 'aaa1111'
         self.broken, self.dirty, self.state_of_app = None, '', 'running healthy'
         self.images = 'sha256:vieja tienda-app\n'
+        self.parents = 'bbb2222 aaa1111 f00\n'
 
     def run(self, ct, *args, timeout=120, input=None):
         command = args[-1]
@@ -1298,6 +1299,10 @@ class Project(Node):
             return f'{self.head} {self.remote}\n'
         if 'log --format' in command:
             return 'Actualizar dependencias\n'
+        if 'rev-list --parents' in command:
+            return self.parents
+        if 'git diff -U0' in command or 'compose config' in command:
+            return ''
         if '.Config.Image' in command:
             return self.images
         if 'docker inspect' in command:
@@ -1337,7 +1342,7 @@ class Hub:
         return dict(number=7, state='closed' if done else self.state, merged=done,
                     merged_at='2026-12-20T10:00:00Z' if done else None,
                     html_url='https://github.com/x/tienda/pull/7', title=self.title,
-                    head=dict(ref=self.ref, sha=self.sha), body=self.body)
+                    head=dict(ref=self.ref, sha=self.sha, repo={'full_name': 'usuario/tienda'}), body=self.body)
 
     def __call__(self, method, path, body=None):
         if method == 'PUT':
@@ -1346,7 +1351,7 @@ class Hub:
             return {'merged': True}
         if '/pulls?state=all' in path:
             return [self.pull()]
-        return self.pull()
+        return [] if '/files' in path else self.pull()
 
 
 class DeployBase(Base):
@@ -2083,17 +2088,17 @@ class RehearsalProjects(DeployBase):
         self.assertEqual(len(self.box.asked), 1)
         self.assertTrue(self.bot.buttons())
 
-    def test_a_normal_update_is_not_tried(self):
+    def test_a_normal_update_is_tried_too(self):
         self.service.projects(NOW)
-        self.assertEqual(self.box.asked, [])
+        self.assertEqual(len(self.box.asked), 1)
 
     def test_the_clone_checks_out_the_proposal_builds_and_starts_it_without_network(self):
         self.hub.title = 'Cambio de paquete'
         self.service.projects(NOW)
         ct, plan = self.box.asked[0]
         self.assertEqual(ct, 102)
-        self.assertIn('git checkout -q f00', plan['online'][0])
-        self.assertIn('docker compose build --pull --build-arg PARCHES=20', plan['online'][1])
+        self.assertIn('merge -q --no-edit f00', plan['online'][0])
+        self.assertIn('docker compose build --pull --no-cache --build-arg PARCHES=20', plan['online'][1])
         self.assertIn('cd /root/tienda', plan['online'][1])
         self.assertEqual(len(plan['start']), 1)
         self.assertIn('docker compose up -d', plan['start'][0])
@@ -2243,6 +2248,7 @@ class Rebuild(DeployBase):
         super().setUp()
         self.box = FakeBox()
         self.service.box = self.box
+        self.hub.state = 'closed'       # sin propuestas: aquí solo se reconstruye
         # Docker 29 da huella también a lo construido en casa: no sirve para distinguirlo.
         self.services = dict(app=dict(build=dict(context='.')), db=dict(image='mysql:8'))
         self.left = []                  # fallos que siguen en la imagen reconstruida
@@ -2666,6 +2672,37 @@ class Automatic(DeployBase):
         self.assertNotIn('No se actualiza sola', card)
         self.assertEqual([b.split(':')[0] for b in self.bot.buttons()], ['a', 'x'])
 
+    def at_seven(self):
+        for cfg in (app.CFG, central.CFG):
+            switch = mock.patch.dict(cfg, horario=dict(hora='07:00', minutos=90))
+            switch.start()
+            self.addCleanup(switch.stop)
+
+    def test_the_hour_and_how_long_it_may_wait_are_settings(self):
+        self.at_seven()
+        ident, offer = self.schedule()
+        at = datetime.datetime.fromtimestamp(offer['at'])
+        self.assertEqual((at.hour, at.minute), (7, 0))
+        self.assertIn('a las 07:00', ' '.join(self.bot.texts()))
+        self.service.run_due(offer['at'] + 91 * 60)
+        self.assertFalse(self.applied())
+        self.assertIn('no se ha aplicado hoy', self.bot.texts()[-1])
+
+    def test_what_was_waiting_for_the_old_hour_moves_to_the_new_one(self):
+        ident, offer = self.schedule()
+        self.at_seven()
+        self.service.run_due(offer['at'] + 60)
+        self.assertFalse(self.applied())
+        moved = datetime.datetime.fromtimestamp(self.mine()[1]['at'])
+        self.assertEqual((moved.hour, moved.minute, moved.day),
+                         (7, 0, datetime.datetime.fromtimestamp(offer['made'] + 86400).day))
+
+    def test_what_depends_on_the_market_goes_first_and_monitoring_last(self):
+        waiting = dict(a=dict(kind='plataforma', target='monitoring'), b=dict(kind='app', target='adguard'),
+                       c=dict(kind='reconstruir', target='tienda'))
+        with mock.patch.dict(app.DEPLOY, tienda=dict(app.DEPLOY['tienda'], market=True)):
+            self.assertEqual([i for i, _ in self.service.in_order(waiting)], ['c', 'b', 'a'])
+
     def test_it_applies_itself_at_that_time_and_not_before(self):
         ident, offer = self.schedule()
         self.service.run_due(offer['at'] - 60)
@@ -2734,7 +2771,7 @@ class Automatic(DeployBase):
     def test_a_night_it_could_not_be_applied_is_said(self):
         ident, offer = self.schedule()
         self.service.run_due(offer['at'] + 6 * 3600)
-        self.assertIn('no se ha aplicado esta noche', self.bot.texts()[-1])
+        self.assertIn('no se ha aplicado hoy', self.bot.texts()[-1])
 
 
 class AutomaticApps(Base):

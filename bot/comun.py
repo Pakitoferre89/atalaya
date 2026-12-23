@@ -22,7 +22,11 @@ PUSH = ("import sys,urllib.request;urllib.request.urlopen(urllib.request.Request
         "'http://loki:3100/loki/api/v1/push',sys.stdin.buffer.read(),"
         "{'Content-Type':'application/json'}),timeout=30)")
 # Los actualizadores de Community Scripts descargan código y preguntan: PHS_SILENT elige solo.
-COMMUNITY = ('export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; '
+# Los compiladores que se quitaron por tener fallos y que esos actualizadores necesitan.
+COMPILERS = '/etc/infra/compiladores'
+BACK = (f'[ ! -s {COMPILERS} ] || {{ apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q '
+        f'$(cat {COMPILERS}) && rm {COMPILERS}; }} || exit 1; ')
+COMMUNITY = (BACK + 'export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; '
              'PHS_SILENT=1 TERM=dumb /usr/bin/update </dev/null')
 
 CATALOG = {      # aplicaciones que sabe actualizar; en qué CT están lo dice la configuración
@@ -42,6 +46,10 @@ CATALOG = {      # aplicaciones que sabe actualizar; en qué CT están lo dice l
         services=['vaultwarden'],
         warning='Compila durante mucho rato. Hasta que acabe no guardes contraseñas nuevas: '
                 'si hay que deshacer, se perderían.'),
+    'npm-agente': dict(
+        title='npm de los agentes', registry='npm', space=500, version='/usr/local/bin/npm --version',
+        update='export HOME=/root PATH=/usr/local/bin:$PATH; npm install -g npm@latest && npm --version', services=[],
+        warning='El agente no puede revisar dependencias mientras se cambia.'),
     'omniroute': dict(
         title='OmniRoute', repo='diegosouzapw/OmniRoute', space=2000,
         version='docker exec "$(docker ps --format "{{.Names}} {{.Image}}" | grep -i omniroute '
@@ -60,7 +68,6 @@ FIXES_PER_DAY = 2
 SUSPECTS = '/var/lib/infra/avisos/state.json'     # estado de telegram-elite, en el CT de Monitoring
 DIAGNOSES_PER_DAY = 6
 FIXABLE = re.compile(r'^\s*arreglo en c[oó]digo:\s*s[ií]\s*\.?\s*$', re.I | re.M)
-RISKY = ('Saltos de versión mayor', 'Cambio de paquete')    # propuestas que se prueban antes
 
 
 def market(ct):
@@ -85,10 +92,12 @@ def newer(latest, installed):
 
 
 def github(name):
-    url = f"https://api.github.com/repos/{APPS[name]['repo']}/releases/latest"
+    package = APPS[name].get('registry')
+    url = f'https://registry.npmjs.org/{package}/latest' if package else \
+        f"https://api.github.com/repos/{APPS[name]['repo']}/releases/latest"
     request = urllib.request.Request(url, headers={'User-Agent': 'monitoring'})
     with urllib.request.urlopen(request, timeout=20) as response:
-        return json.load(response)['tag_name'].lstrip('v')
+        return json.load(response)['version' if package else 'tag_name'].lstrip('v')
 
 
 @contextlib.contextmanager
@@ -111,6 +120,9 @@ def automatic():
 
 def keyboard(*buttons):
     return {'inline_keyboard': [[{'text': text, 'callback_data': data} for text, data in buttons]]}
+# Las imágenes que guardan datos: cambiar su versión no tiene vuelta atrás sin restaurar.
+DATABASES = re.compile(r'\b(?:mysql|mariadb|percona|postgres\w*|postgis|pgvector|timescale\w*|mongo\w*|redis|valkey|'
+                       r'influxdb|elasticsearch|opensearch|clickhouse|mssql)\b', re.I)
 
 
 class Untouched(RuntimeError):

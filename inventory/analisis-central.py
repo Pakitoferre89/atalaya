@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -299,6 +300,12 @@ DATABASES = {
     'mysqld': (_MYSQL + _DUMP, _MYSQL + _COUNT),
     'mariadbd': (_MYSQL + _DUMP, _MYSQL + _COUNT),
 }
+# Las filas de cada tabla: primero escribe las preguntas y luego las hace.
+_ASK = ('select concat("select \'", table_schema, ".", table_name, "\', count(*) from `", table_schema, "`.`", table_name, '
+        '"`;") from information_schema.tables where table_type = "BASE TABLE" and table_schema not in '
+        '("mysql","sys","information_schema","performance_schema")')
+ROWS = {server: _MYSQL + 't=$(command -v mysql || command -v mariadb); q=$("$t" -uroot -N -e ' + shlex.quote(_ASK)
+        + ') && printf %s "$q" | "$t" -uroot -N' for server in ('mysqld', 'mariadbd')}
 # Instaladas en el propio CT, sin Docker: se vuelcan como root por el socket.
 NATIVE = {'postgresql': 'exec su postgres -c pg_dumpall',
           'mariadb': 'exec mariadb-dump --all-databases --single-transaction',
@@ -749,7 +756,9 @@ class Node:
         done = subprocess.run(['pct', 'exec', str(ct), '--', *args], input=input,
                               capture_output=True, text=True, errors='replace', timeout=timeout)
         if done.returncode:
-            raise RuntimeError(f'CT {ct}: {args[0]} falló: {done.stderr.strip()[-300:]}')
+            failure = RuntimeError(f'CT {ct}: {args[0]} falló: {done.stderr.strip()[-300:]}')
+            failure.detail = done.stderr.strip()[-6000:]
+            raise failure
         return done.stdout
 
     def read(self, ct, path):
@@ -965,7 +974,9 @@ class Node:
     def pct(self, *args):
         if args[0] in politicas.CHANGES:
             politicas.check(args[1])
-        done = subprocess.run(['pct', *args], capture_output=True, text=True, timeout=900)
+        # Rendirse con un clon no lo para: seguiría copiando por debajo, con el equipo bloqueado.
+        limit = 3 * 3600 if args[0] == 'clone' else 900
+        done = subprocess.run(['pct', *args], capture_output=True, text=True, timeout=limit)
         if done.returncode:
             raise RuntimeError(f'pct {args[0]}: {done.stderr.strip()[-200:]}')
         return done.stdout

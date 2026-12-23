@@ -53,6 +53,7 @@ Se abre un menú. Después se vuelve a él con `atalaya`.
 | 💾 | **Copias verificadas** (opcional) | cada domingo restaura la última copia de cada base en un clon sin red y te dice si vale |
 | 🛡️ | **CVE y parches** | analiza cada contenedor e imagen con Trivy, destaca lo que se explota de verdad (CISA KEV, EPSS) y parchea de madrugada |
 | 🚀 | **Botones** | actualiza aplicaciones y despliega tus proyectos, con snapshot y marcha atrás |
+| 🧭 | **Reparto de fallos** | cada fallo grave de cada equipo tiene quien lo quite; lo que no avanza se dice, con el motivo |
 | 🤖 | **Agentes** | revisan tus dependencias, arreglan el código si hace falta y abren la propuesta |
 | 🩺 | **Diagnóstico con IA** | si una web da errores 5xx, la IA investiga el porqué y te lo cuenta; si la causa está en el código, abre un PR con el arreglo |
 | ☁️ | **Cloudflare** (opcional) | detalle de ataques bloqueados; sin él, los intentos que ve Nginx Proxy Manager |
@@ -88,10 +89,10 @@ flowchart TD
 | 06:00 | análisis de vulnerabilidades de todo |
 | 07:00 | repaso de las dependencias de tus proyectos |
 | 09:00 | resumen del día en Telegram |
-| 04:30 | lo que pasó la prueba en un clon, si lo has activado |
+| 04:30 | lo que pasó la prueba en un clon, si lo has activado (la hora se elige con `horario`) |
 | domingo, desde las 09:00 | se restauran y comparan las copias, si tienes activado el clon de pruebas |
 | cada hora | se analiza lo nuevo o cambiado |
-| cada 6 horas | se buscan parches, versiones nuevas y correcciones que antes no existían |
+| cada 6 horas | se buscan parches, versiones nuevas, aplicaciones nuevas y correcciones que antes no existían |
 
 Los horarios del análisis, los parches y los agentes se cambian en el menú. Lo pesado va con
 prioridad baja, con tope de CPU y espera a que el nodo esté tranquilo
@@ -115,12 +116,14 @@ la [guía](GUIA.md#diagnóstico-de-errores-5xx-opcional).
 
 | ✅ Solo | ✋ Con tu botón | 📣 Solo avisa |
 |---|---|---|
-| parches del sistema, con snapshot | desplegar un proyecto | imágenes de bases de datos con versión nueva (sin clon de pruebas) |
+| parches del sistema, con snapshot | desplegar tu código | imágenes de bases de datos con versión nueva (sin clon de pruebas) |
 | análisis e inventario | actualizar una aplicación o una imagen | fallos críticos sin corrección, y cuándo sale |
-| vigilar caídas y picos de tráfico | integrar una propuesta del agente | si un fallo sin arreglo te afecta |
+| vigilar caídas y picos de tráfico | integrar lo que haya escrito la IA | si un fallo sin arreglo te afecta |
 | diagnosticar errores 5xx y abrir un PR con el arreglo (máx. 2 al día) | integrar ese PR y desplegarlo | |
 | 🧪 probar en un clon sin red lo que más riesgo tiene (opcional) | parches del propio Monitoring | el almacenamiento del nodo se está llenando |
-| 🌙 a las 04:30, aplicaciones e imágenes que pasaron esa prueba, también las de Monitoring (opcional, apagado) | Grafana y los saltos grandes de versión de Monitoring | |
+| 🌙 a las 04:30 o a la hora que elijas, aplicaciones e imágenes que pasaron esa prueba, también las de Monitoring (opcional, apagado) | Grafana y los saltos grandes de versión de Monitoring | |
+| 🧹 quitar programas que nadie usa y tienen fallos sin corregir (opcional) | cambiar la versión de una base de datos o de Debian | lo que lleva una semana sin avanzar, y por qué |
+| 🔁 integrar y desplegar las propuestas que solo cambian versiones y pasaron la prueba (opcional) | | el balance de fallos de cada semana |
 | 💾 comprobar que las copias se pueden restaurar (opcional) | | una copia que no vale |
 | deshacer lo que no queda bien o se cortó a medias | desbloquear lo que no se pudo deshacer | |
 

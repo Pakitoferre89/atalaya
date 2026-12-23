@@ -3,6 +3,7 @@ import importlib.util
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -58,6 +59,18 @@ class World:
     """Un repositorio, su npm, su GitHub y su modelo, todo de mentira."""
 
     osv = staticmethod(lambda ident: {})
+    lifetimes = {}                  # {producto: ciclos}; sin ellos nadie contesta
+
+    def cycles(self, product):
+        if product not in self.lifetimes:
+            raise OSError('sin red')
+        return self.lifetimes[product]
+
+    def tags(self, image):
+        return []
+
+    def image(self, name, tag):
+        return 'sha256:' + tag.encode().hex().ljust(64, '0')[:64], '2020-01-01T00:00:00Z'
 
     def __init__(self, scripts=None, new=None, broken=(), pulls=(), model=None, vulns=None):
         self.vulns = vulns or {}
@@ -154,8 +167,9 @@ class Images(unittest.TestCase):
     def test_old_node_keeps_its_npm(self):
         self.assertNotIn('npm@11', p.refresh_image('FROM node:18-alpine\n'))
 
-    def test_it_is_proposed_when_there_is_nothing_else(self):
+    def test_it_goes_first_because_it_removes_the_most_flaws(self):
         world = ImageWorld()
+        world.new = {'kysely': '0.28.21', 'zod': '3.0.0'}
         event = world.propose()
         self.assertEqual(event['estado'], 'pr')
         self.assertEqual(sorted(world.published['files']), ['front/Dockerfile'])
@@ -239,15 +253,18 @@ class PinWorld(World):
         return self.catalog.get(image, [])
 
     def api(self, method, path, body=None):
-        if 'state=closed' in path:
+        if 'state=closed' in path or 'state=all' in path:
             return self.closed
         return super().api(method, path, body)
+
+    def pin(self):
+        return p.propose_aside('etiqueta', 'yo/app', self, NOW) or dict(estado='nada')
 
 
 class PinnedProposal(unittest.TestCase):
     def test_a_pinned_image_with_a_newer_version_is_proposed(self):
         world = PinWorld()
-        self.assertEqual(world.propose()['estado'], 'pr')
+        self.assertEqual(world.pin()['estado'], 'pr')
         self.assertTrue(world.published['branch'].startswith('agente/etiqueta-'))
         text = world.published['files']['docker-compose.yml']
         self.assertIn('image: ghcr.io/gnzsnz/ib-gateway:10.50.1l', text)
@@ -255,7 +272,7 @@ class PinnedProposal(unittest.TestCase):
 
     def test_only_the_pinned_lines_change(self):
         world = PinWorld()
-        world.propose()
+        world.pin()
         text = world.published['files']['docker-compose.yml']
         self.assertIn('image: postgres:16-alpine', text)
         self.assertIn('image: "redis:7.4.1"' if False else 'image: "redis:7.2.5"', text)
@@ -263,38 +280,56 @@ class PinnedProposal(unittest.TestCase):
 
     def test_the_body_names_the_service_the_image_and_the_other_series(self):
         world = PinWorld()
-        world.propose()
+        world.pin()
         body = world.body()
         self.assertIn('**Imagen fijada**', body)
         self.assertIn('- ib-gateway: ghcr.io/gnzsnz/ib-gateway 10.50.1f → 10.50.1l', body)
         self.assertIn('- cache: redis 7.2.4 → 7.2.5', body)
         self.assertIn('10.54.1b', body)            # otra serie: solo se cuenta
 
-    def test_it_is_only_proposed_when_there_is_nothing_else(self):
-        world = PinWorld()
+    def test_with_the_image_current_the_dependencies_have_their_turn(self):
+        world = PinWorld(compose='services:\n  a:\n    image: postgres:16-alpine\n')
         world.new = {'kysely': '0.28.21', 'zod': '3.0.0'}
-        event = world.propose()
-        self.assertEqual(event['estado'], 'pr')
+        self.assertEqual(world.propose()['estado'], 'pr')
         self.assertTrue(world.published['branch'].startswith('agente/dependencias-'))
+
+    def test_a_version_just_published_waits_and_the_one_before_goes(self):
+        world = PinWorld(compose='services:\n  a:\n    image: x/y:1.2.3\n', tags={'x/y': ['1.2.4', '1.2.5']})
+        recent = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(NOW - 86400))
+        world.image = lambda name, tag: ('sha256:' + 'c' * 64, recent if tag == '1.2.5' else '2020-01-01T00:00:00.123456789Z')
+        world.pin()
+        self.assertIn('image: x/y:1.2.4', world.published['files']['docker-compose.yml'])
+
+    def test_tag_and_fingerprint_change_together(self):
+        world = PinWorld(compose=f"services:\n  a:\n    image: x/y:1.2.3f@sha256:{'a' * 64}\n", tags={'x/y': ['1.2.3l']})
+        world.image = lambda name, tag: ('sha256:' + 'b' * 64, '2020-01-01T00:00:00Z')
+        world.pin()
+        self.assertIn(f"image: x/y:1.2.3l@sha256:{'b' * 64}\n", world.published['files']['docker-compose.yml'])
+
+    def test_without_the_new_fingerprint_it_stays_as_it_was(self):
+        world = PinWorld(compose=f"services:\n  a:\n    image: x/y:1.2.3@sha256:{'a' * 64}\n", tags={'x/y': ['1.2.4']})
+        for answer in (lambda name, tag: (_ for _ in ()).throw(OSError('sin red')), lambda name, tag: ('otra cosa', '2020-01-01T00:00:00Z')):
+            world.image = answer
+            self.assertEqual(world.pin()['estado'], 'nada')
 
     def test_a_closed_one_is_not_proposed_again(self):
         world = PinWorld(closed=[{'head': {'ref': 'agente/etiqueta-1'}, 'merged_at': None}])
-        self.assertEqual(world.propose()['estado'], 'nada')
+        self.assertEqual(world.pin()['estado'], 'nada')
 
     def test_nothing_to_do_when_everything_is_current_or_floating(self):
         compose = 'services:\n  a:\n    image: postgres:16-alpine\n  b:\n    image: ghcr.io/gnzsnz/ib-gateway:10.50.1l\n'
         world = PinWorld(compose=compose)
-        self.assertEqual(world.propose()['estado'], 'nada')
+        self.assertEqual(world.pin()['estado'], 'nada')
 
     def test_a_registry_that_does_not_answer_is_not_a_failure(self):
         world = PinWorld()
         world.tags = lambda image: (_ for _ in ()).throw(OSError('sin red'))
-        self.assertEqual(world.propose()['estado'], 'nada')
+        self.assertEqual(world.pin()['estado'], 'nada')
 
     def test_variables_and_digests_are_left_alone(self):
         compose = 'services:\n  a:\n    image: x/y:${TAG}\n  b:\n    image: x/z@sha256:abc\n'
         world = PinWorld(compose=compose)
-        self.assertEqual(world.propose()['estado'], 'nada')
+        self.assertEqual(world.pin()['estado'], 'nada')
         self.assertEqual(world.asked, [])
 
     def test_only_compose_files_are_read(self):
@@ -305,8 +340,179 @@ class PinnedProposal(unittest.TestCase):
             original(repo, target)
             (Path(target) / 'notas.md').write_text('image: redis:7.2.4\n', encoding='utf-8')
         world.clone = clone
-        world.propose()
+        world.pin()
         self.assertEqual(list(world.published['files']), ['docker-compose.yml'])
+
+
+class Declined(unittest.TestCase):
+    """Lo que se cerró sin entrar no se repite cada noche, pero tampoco se olvida para siempre."""
+
+    def closed(self, prefix, days, **more):
+        when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(NOW - days * 86400))
+        return dict(dict(head={'ref': f'agente/{prefix}-1'}, state='closed', merged_at=None, closed_at=when), **more)
+
+    def test_it_comes_back_after_some_days(self):
+        for prefix, rest in (('dependencias', 7), ('imagen', 30), ('etiqueta', 30), ('base', 30), ('mayores', 30)):
+            self.assertTrue(p.declined([self.closed(prefix, rest - 1)], prefix, NOW), prefix)
+            self.assertFalse(p.declined([self.closed(prefix, rest + 1)], prefix, NOW), prefix)
+
+    def test_only_its_own_kind_counts_and_only_if_it_did_not_go_in(self):
+        self.assertFalse(p.declined([self.closed('imagen', 1)], 'dependencias', NOW))
+        self.assertFalse(p.declined([self.closed('imagen', 1, merged_at='2026-01-01T00:00:00Z')], 'imagen', NOW))
+        self.assertFalse(p.declined([self.closed('imagen', 1, state='open', closed_at=None)], 'imagen', NOW))
+
+    def test_without_a_date_it_counts_as_recent(self):
+        self.assertTrue(p.declined([self.closed('imagen', 1, closed_at=None)], 'imagen', NOW))
+
+    def retry(self, pulls, said='No ha superado la prueba en un clon. El detalle está en Telegram.', moved=1):
+        """¿Se descarta? «moved»: hace cuántas horas cambió el código; la propuesta se cerró hace 24."""
+        world = ImageWorld()
+        when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(NOW - moved * 3600))
+
+        def api(method, path, body=None):
+            return [dict(body=said)] if '/comments' in path else [dict(commit=dict(committer=dict(date=when)))]
+        world.api = api
+        return p.declined(pulls, 'base', NOW, world, 'yo/app')
+
+    def test_a_failed_trial_is_repeated_when_the_code_has_changed(self):
+        """Pudo fallar por algo que ya se ha corregido: nadie tiene que acordarse de reabrirla."""
+        one = self.closed('base', 1, number=10)
+        self.assertFalse(self.retry([one]))
+        self.assertTrue(self.retry([one], moved=48))                    # el código sigue igual
+        self.assertTrue(self.retry([one], said='No me interesa'))       # la cerró una persona
+        self.assertTrue(self.retry([one, dict(one, number=9)]))         # dos fallos seguidos: descansa
+
+    def test_what_the_bot_says_when_it_closes_is_what_is_looked_for(self):
+        self.assertIn(p.FAILED, (Path(p.__file__).parent / 'bot/propuestas.py').read_text(encoding='utf-8'))
+
+    def test_dependencies_that_failed_leave_the_turn_to_the_next(self):
+        world = ImageWorld(closed=[self.closed('imagen', 1), self.closed('dependencias', 1)])
+        world.new = {'kysely': '0.28.21', 'zod': '3.0.0'}
+        world.propose()
+        self.assertFalse((world.published or {'branch': ''})['branch'].startswith(('agente/imagen-', 'agente/dependencias-')))
+
+
+class DatabaseWorld(PinWorld):
+    lifetimes = {'mysql': [dict(cycle='8.4', lts=True, eol='2099-04-30'), dict(cycle='8.0', lts=False, eol='2020-04-30')]}
+
+    def __init__(self, history=(), **more):
+        super().__init__(compose='services:\n  db:\n    image: mysql:8.0\n', tags={'mysql': ['8.0', '8.4']}, **more)
+        self.history = list(history)
+
+    def api(self, method, path, body=None):
+        return self.history if 'state=all' in path else super().api(method, path, body)
+
+
+class DatabaseProposal(unittest.TestCase):
+    def test_it_goes_in_a_proposal_of_its_own(self):
+        world = DatabaseWorld()
+        event = p.propose_aside('base', 'yo/app', world, NOW)
+        self.assertEqual(event['estado'], 'pr')
+        self.assertTrue(world.published['branch'].startswith('agente/base-'))
+        self.assertIn('image: mysql:8.4', world.published['files']['docker-compose.yml'])
+        self.assertIn('snapshot', world.body())
+
+    def test_it_is_proposed_once(self):
+        for state, merged in (('open', None), ('closed', None)):
+            world = DatabaseWorld([{'head': {'ref': 'agente/base-1'}, 'state': state, 'merged_at': merged}])
+            self.assertIsNone(p.propose_aside('base', 'yo/app', world, NOW))
+            self.assertIsNone(world.published)
+
+    def test_nothing_to_do_or_no_answer_says_nothing(self):
+        self.assertIsNone(p.propose_aside('base', 'yo/app', PinWorld(), NOW))
+        world = DatabaseWorld()
+        world.lifetimes = {}
+        self.assertIsNone(p.propose_aside('base', 'yo/app', world, NOW))
+
+    def test_waiting_on_its_own_does_not_stop_the_other_proposals(self):
+        for ref in ('agente/base-1', 'agente/etiqueta-1'):
+            world = World(pulls=[{'head': {'ref': ref}, 'html_url': 'x'}])
+            self.assertEqual(world.propose()['estado'], 'pr')
+
+    def test_the_round_makes_both(self):
+        world = DatabaseWorld()
+        world.new = {'kysely': '0.28.21', 'zod': '3.0.0'}
+        events = p.propose_all(['yo/app'], world, NOW, True, {}, calm=lambda: True)
+        self.assertEqual([e['estado'] for e in events], ['pr', 'pr'])
+
+
+class Fresh(unittest.TestCase):
+    """Lo recién publicado espera tres días: una versión envenenada suele durar menos."""
+
+    def commands(self, world):
+        real, seen = world.run, []
+        world.run = lambda folder, *args: (seen.append(args), real(folder, *args))[1]
+        event = world.propose()
+        return event, seen
+
+    def test_the_ordinary_update_only_takes_what_has_been_out_for_days(self):
+        _, seen = self.commands(World())
+        limit = time.strftime('%Y-%m-%d', time.gmtime(NOW - 3 * 86400))
+        self.assertIn(f'--before={limit}', next(a for a in seen if a[0] == 'update'))
+
+    def test_a_fix_for_a_flaw_does_not_wait(self):
+        world = World(vulns={'zod': {'fixAvailable': {'name': 'zod', 'version': '3.0.1'}}})
+        _, seen = self.commands(world)
+        self.assertFalse([a for a in next(a for a in seen if a[0] == 'install') if a.startswith('--before')])
+
+    def test_going_back_is_not_an_update(self):
+        world = World(new={'kysely': '0.28.17', 'zod': '3.0.0'})
+        self.assertEqual(self.commands(world)[0]['estado'], 'nada')
+
+    def test_too_new_is_not_a_failure(self):
+        world = World()
+        real = world.run
+        world.run = lambda folder, *args: (1, 'npm error notarget No matching version found for x@2 with a date before') \
+            if args[0] == 'update' else real(folder, *args)
+        self.assertEqual(world.propose()['estado'], 'nada')
+
+
+class RecipeWorld(ImageWorld):
+    LOG = 'npm error code EINTEGRITY'
+    PULL = {'number': 7, 'state': 'open', 'html_url': 'x', 'body': 'antes', 'title': 'Imagen al día',
+            'head': {'ref': 'agente/imagen-1', 'sha': 'd' * 40, 'repo': {'full_name': 'yo/app'}}}
+
+    def __init__(self, path='front/Dockerfile', pull=None, **more):
+        super().__init__(**more)
+        self.pull, self.moved = pull or self.PULL, None
+        written = iter([reply('escribir', ruta=path, contenido='FROM nginx:alpine\nRUN true\n'),
+                        reply('terminar', explicacion='Faltaba un paso.')])
+        self.model = lambda messages, tools: next(written)
+
+    def checkout(self, folder, repo, sha):
+        self.moved = (repo, sha)
+
+    def api(self, method, path, body=None):
+        return self.pull if method == 'GET' and path.endswith('/pulls/7') else super().api(method, path, body)
+
+
+def reply(name, **inputs):
+    return {'content': [{'type': 'tool_use', 'id': 'a', 'name': name, 'input': inputs}]}
+
+
+class Recipe(unittest.TestCase):
+    def test_a_build_that_fails_is_corrected_on_top_of_the_same_proposal(self):
+        world = RecipeWorld()
+        event = p.correct('yo/app', 7, world.LOG, world, now=NOW)
+        self.assertEqual(event['estado'], 'pr')
+        self.assertEqual(world.moved, ('yo/app', 'd' * 40))
+        self.assertTrue(world.published['branch'].startswith('agente/receta-'))
+        self.assertEqual(list(world.published['files']), ['front/Dockerfile'])
+        self.assertIn('Faltaba un paso.', world.body())
+        self.assertIn('IA', world.body())
+
+    def test_the_model_can_only_write_recipes_that_already_exist(self):
+        for path in ('docker-compose.yml', 'src/a.ts', 'otro/Dockerfile', '../Dockerfile', '.github/workflows/x.yml', 'package.json'):
+            world = RecipeWorld(path=path)
+            self.assertEqual(p.correct('yo/app', 7, world.LOG, world, now=NOW)['estado'], 'nada', path)
+            self.assertIsNone(world.published)
+
+    def test_only_a_proposal_of_the_agent_that_is_still_open(self):
+        head = RecipeWorld.PULL['head']
+        for change in (dict(state='closed'), dict(head=dict(head, ref='otra')), dict(head=dict(head, repo={'full_name': 'ajeno/app'}))):
+            world = RecipeWorld(pull=dict(RecipeWorld.PULL, **change))
+            self.assertEqual(p.correct('yo/app', 7, world.LOG, world, now=NOW)['estado'], 'fallo')
+            self.assertIsNone(world.published)
 
 
 class Gentle(unittest.TestCase):
@@ -851,6 +1057,23 @@ PINS = {'flask/json': {'info': {'version': '3.1.0'},
         'flask/2.0.0/json': {'vulnerabilities': [{'fixed_in': ['2.3.0']}]}}
 
 
+class FreshPython(unittest.TestCase):
+    def found(self, flaws=()):
+        when = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(time.time() - 86400))
+        answers = {'flask/json': {'info': {'version': '2.3.1'}, 'releases': {
+            '2.0.0': [{}], '2.3.0': [{'upload_time': '2020-01-01T00:00:00'}], '2.3.1': [{'upload_time': when}]}},
+            'flask/2.0.0/json': {'vulnerabilities': list(flaws)}}
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, 'requirements.txt').write_text('flask==2.0.0\n', encoding='utf-8')
+            return p.agente.review_python(Path(folder), answers.__getitem__, lambda ident: {})[0]['compatible']
+
+    def test_what_was_published_yesterday_waits(self):
+        self.assertEqual(self.found(), '2.3.0')
+
+    def test_unless_there_is_a_flaw_to_fix(self):
+        self.assertEqual(self.found([{'id': 'x', 'fixed_in': ['2.3.1']}]), '2.3.1')
+
+
 class PyWorld(World):
     def __init__(self, requirements='flask==2.0.0\n', bad=(), model=None):
         super().__init__(model=model)
@@ -1265,6 +1488,56 @@ class Languages(unittest.TestCase):
         for package in ('golang-go', 'default-jdk-headless', 'maven', 'php-cli', 'composer',
                         'ruby-full', 'cargo'):
             self.assertIn(package, installed)
+
+    def test_only_what_is_asked_for(self):
+        ran = []
+        p.install_languages(['Ruby'], run=lambda command, **kw: ran.append(command),
+                            disk=lambda path: mock.Mock(free=20 * 1024 ** 3))
+        self.assertIn('ruby-full', ran[-1])
+        self.assertNotIn('golang-go', ran[-1])
+
+    def test_a_missing_language_is_installed_when_a_repository_needs_it(self):
+        asked, tools = [], {'npm'}
+
+        def install(names):
+            asked.extend(names)
+            tools.add('go')
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(p.shutil, 'which', lambda name: name in tools or None):
+            Path(folder, 'go.mod').write_text('module x', encoding='utf-8')
+            self.assertEqual(p.steps_for(Path(folder)), ('Go', []))
+            tech, steps = p.steps_for(Path(folder), install)
+        self.assertEqual((tech, asked), ('Go', ['Go']))
+        self.assertTrue(steps)
+
+    def test_if_it_cannot_be_installed_it_goes_on_without_checking(self):
+        def install(names):
+            raise p.subprocess.CalledProcessError(100, 'apt-get')
+        with tempfile.TemporaryDirectory() as folder, with_tools('npm'):
+            Path(folder, 'go.mod').write_text('module x', encoding='utf-8')
+            self.assertEqual(p.steps_for(Path(folder), install), ('Go', []))
+
+    def used(self, repos):
+        def clone(repo, target):
+            if repos[repo] is None:
+                raise RuntimeError('GitHub no contesta')
+            for name in repos[repo]:
+                path = Path(target, name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('x', encoding='utf-8')
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder, 'tecnologias.json')
+            p.note_technologies(list(repos), mock.Mock(clone=clone), target)
+            return json.loads(target.read_text(encoding='utf-8')) if target.exists() else None
+
+    def test_it_writes_down_what_the_repositories_use(self):
+        self.assertEqual(self.used({'yo/a': ['package.json', 'node_modules/x/go.mod'],
+                                    'yo/b': ['servicios/api/composer.json', 'tool/Cargo.toml']}), ['php', 'rust'])
+        self.assertEqual(self.used({'yo/a': ['package.json']}), [])
+
+    def test_if_one_could_not_be_read_nothing_is_written(self):
+        self.assertIsNone(self.used({'yo/a': ['package.json'], 'yo/b': None}))
+        self.assertIsNone(self.used({}))
 
     def test_it_does_not_install_without_room(self):
         ran = []

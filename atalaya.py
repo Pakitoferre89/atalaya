@@ -427,7 +427,7 @@ class Atalaya:
                              '/root/propuesta.py', 'lenguajes')
 
     def send_agents(self, ct, folder='/root'):
-        for name in ('agente.py', 'propuesta.py'):
+        for name in ('agente.py', 'imagenes.py', 'propuesta.py'):
             self.host('pct', 'push', str(ct), str(HERE / name), f'{folder}/{name}')
 
     def run_pieces(self, keys):

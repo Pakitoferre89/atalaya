@@ -22,8 +22,9 @@ COMMANDS = dict(estado='Cómo está todo y qué se está haciendo',
                 pausar='Nada automático durante un tiempo: /pausar 24h',
                 reanudar='Quita la pausa')
 KINDS = dict(parches='parches', app='actualización', imagen='imagen nueva', desplegar='despliegue',
-             reconstruir='reconstrucción', prueba='prueba en un clon', alta='alta del agente',
-             limpieza='limpieza de snapshots', plataforma='imágenes de Monitoring', verificar='comprobación de copias')
+             reconstruir='reconstrucción', etiqueta='imagen fijada', base='versión de la base de datos', prueba='prueba en un clon', alta='alta del agente',
+             limpieza='limpieza de snapshots', plataforma='imágenes de Monitoring',
+             sobra='quitar lo que sobra', propias='imágenes propias de Monitoring', sistema='versión de Debian', verificar='comprobación de copias')
 RESULTS = {'hecho': '✅', 'deshecho': '↩️', 'revisar': '🔴'}
 HOW = ('Escribe cuánto: <b>/pausar 24h</b>, /pausar 3h o /pausar 2d. Sin número son 24 horas, y como '
        'mucho 7 días.')
@@ -251,19 +252,26 @@ class Mandos:
                 more = [f'… y {len(rows) - 12} más'] if len(rows) > 12 else []
                 parts.append('\n'.join([f'<b>{title}</b>'] + rows[:12] + more))
         tone = '🟠' if blocked else '🔵' if scheduled or buttons else '🟢'
-        return f'{tone} <b>Pendiente</b>\n' + '\n\n'.join(parts) if scheduled or buttons or blocked else \
-            '🟢 <b>No hay nada pendiente</b>' + ('\n' + hold if hold else '')
+        shares = '\n\n<b>Fallos graves: quién los quita</b>\n' + '\n'.join(self.shares()) if self.shares() else ''
+        return (f'{tone} <b>Pendiente</b>\n' + '\n\n'.join(parts) if scheduled or buttons or blocked else
+                '🟢 <b>No hay nada pendiente</b>' + ('\n' + hold if hold else '')) + shares
 
     def titled(self, offer, names):
         kind, (name, _, image) = offer['kind'], str(offer['target']).partition('|')
         if kind == 'parches':
             return f"Parches · {names.get(int(name), ('CT ' + name,))[0] if name.isdigit() else name}"
+        if kind == 'sobra':
+            return f"Quitar lo que sobra · {names.get(int(name), ('CT ' + name,))[0]}"
+        if kind == 'sistema':
+            return f"Cambio de Debian · {names.get(int(name), ('CT ' + name,))[0]}"
         if kind == 'app':
             pin = f" {offer['pin']}" if offer.get('pin') else ''
             return APPS.get(name, {}).get('title', name) + pin
+        if kind == 'propias':
+            return 'Monitoring · imágenes propias'
         if kind == 'plataforma':
             return 'Monitoring · ' + ('imágenes' if name == 'monitoring' else name)
         if kind == 'imagen':
             return f'{image} · {short(name)}'
-        return {'desplegar': 'Desplegar ', 'reconstruir': 'Reconstruir ',
+        return {'desplegar': 'Desplegar ', 'etiqueta': 'Imagen fijada de ', 'base': 'Base de datos de ', 'reconstruir': 'Reconstruir ',
                 'arreglo': 'Proponer arreglo de '}.get(kind, '') + short(name)

@@ -5,11 +5,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_regresiones import DAY, FOUR, Escenario, app, central, root
+from test_regresiones import DAY, FOUR, Escenario, app, box, central, root
 
 import ajustes
 import historial
 import politicas
+import recuperacion
 
 NIGHT = dict(now=FOUR + 1800, at=FOUR + 1800)
 
@@ -64,6 +65,58 @@ class Decidir(Escenario):
     def test_an_unfinished_change_stops_the_next_one(self):
         self.bot.policy.journal.begin(112, 'parches', 'noche').step('cambio')
         self.assertEqual(self.why(), 'abierta')
+
+
+class Cortes(Escenario):
+    def cut(self, *steps):
+        """Un despliegue que se corta después de esos pasos, y el arranque siguiente."""
+        policy, node = self.bot.policy, central.Node()
+        op = policy.journal.begin(102, 'desplegar', 'boton')
+        with politicas.grant(102):
+            op.step('snapshot', snapshot='antes_app_1')
+            node.snapshot(102, 'antes_app_1')
+        for step in steps:
+            op.step(step)
+        recuperacion.recover(node, policy, self.house.sleep, self.house.now)
+        return [what for what in self.changes(102) if what.startswith('rollback')], policy.blocks().get('102')
+
+    def test_new_code_is_not_undone_alone_but_a_new_database_version_is(self):
+        """Con los datos ya convertidos, la versión de antes no arranca: solo vale el snapshot."""
+        back, block = self.cut('cambio')
+        self.assertEqual((back, bool(block)), ([], True))
+        self.setUp()
+        back, block = self.cut('cambio', 'base de datos')
+        self.assertEqual((len(back), block), (1, None))
+
+
+class Copias(Escenario):
+    def cut(self):
+        self.house.trap = lambda argv: 'corte' if argv[:2] == ['pct', 'clone'] else None
+        self.house.cts[112].inside['pending'] = []
+        node, policy = central.Node(), self.bot.policy
+        with self.assertRaises(BaseException), policy.permit(112, 'prueba') as op:
+            box.Sandbox(node, central.worse, sleep=self.house.sleep, clock=self.house.time).probe(112, {}, op.step)
+        self.house.trap = None
+        self.house.reboot()
+        self.assertEqual(self.house.cts[112].lock, 'disk')
+
+    def test_a_copy_cut_halfway_leaves_no_clone_nor_locks(self):
+        self.cut()
+        recuperacion.recover(central.Node(), self.bot.policy, self.house.sleep, self.house.now)
+        self.assertEqual((self.house.cts[112].lock, sorted(self.house.cts), dict(self.house.cts[112].snaps)),
+                         ('', [100, 102, 110, 112, 150], {}))
+        self.assertEqual(self.bot.policy.journal.open(), [])
+
+    def test_while_it_is_still_copying_underneath_nothing_is_unlocked(self):
+        self.cut()
+        self.house.copying = '3122307\n'
+        for _ in range(2):
+            recuperacion.recover(central.Node(), self.bot.policy, self.house.sleep, self.house.now)
+        self.assertEqual(self.house.cts[112].lock, 'disk')
+        self.assertEqual(self.bot.policy.blocks(), {})
+        self.house.copying = ''
+        recuperacion.recover(central.Node(), self.bot.policy, self.house.sleep, self.house.now)
+        self.assertEqual(self.house.cts[112].lock, '')
 
 
 class Permiso(Escenario):
@@ -191,6 +244,16 @@ class DeAntes(Escenario):
         self.turn()
         self.assertIn('ha perdido su memoria', self.text())
         self.assertEqual(app.read_state(self.folder / 'no-existe.json'), {})
+
+    def test_after_an_update_it_searches_at_once(self):
+        """Con otro programa u otros ajustes puede haber algo nuevo que ofrecer: no espera seis horas."""
+        state = dict(scanned=1000)
+        app.renewed(state, 'v1')
+        self.assertEqual(state, dict(scanned=0, version='v1'))
+        state['scanned'] = 2000
+        app.renewed(state, 'v1')
+        self.assertEqual(state['scanned'], 2000)
+        self.assertEqual(app.version(), app.version())
 
 
 class Historial(Escenario):

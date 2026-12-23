@@ -326,11 +326,41 @@ los puede arreglar:
 
 | Causa | Quién lo cierra |
 |---|---|
-| Sin corrección publicada | nadie todavía; Atalaya avisa cuando salga |
+| Sin corrección publicada | si el programa sobra, se quita; si no, nadie todavía. Atalaya avisa cuando salga |
 | Parche del sistema | el parche de las 04:00 |
-| Imagen propia | desplegar de nuevo el proyecto |
-| Imagen de terceros | actualizar la imagen (bases de datos y demás) |
-| Programas a mano | actualizarlos a mano |
+| Imagen propia | el agente propone la versión nueva, o se reconstruye |
+| Imagen de terceros | la imagen nueva de su creador |
+| Programas a mano | la versión nueva del programa, si Atalaya lo conoce |
+
+Con los botones instalados, `/pendientes` dice cuántos hay de cada tipo y quién los quita, y los lunes llega
+el balance de la semana. Lo que tiene corrección y lleva siete días sin moverse se avisa, con el motivo
+([ADR 0011](ADRs/0011-cada-fallo-tiene-quien-lo-quite.md)). No llegará a cero: OpenSSH, Python o SQLite hacen
+falta y esperan a Debian.
+
+### Quitar lo que sobra
+
+Las plantillas de Proxmox traen utilidades que casi nadie usa dentro de un contenedor (`dig`, `host`, `vim`,
+`telnet`, `reportbug`) y acumulan fallos que Debian no corrige. Atalaya las desinstala cuando tienen
+alguno:
+
+- solo las de una lista corta, y solo si `apt` confirma que no arrastran nada más;
+- con prueba en un clon, snapshot, comprobación y marcha atrás. Con `automatico`, solas; si no, con botón;
+- en el contenedor de los agentes, también los lenguajes que ningún repositorio usa. Si un día hacen falta,
+  el agente los instala;
+- en Nginx Proxy Manager y Vaultwarden de Community Scripts, los compiladores, que solo se usan al actualizar.
+  Vuelven solos antes de cada versión nueva.
+
+Si echas alguna en falta: `apt install vim`. Para que un contenedor no se toque, ponlo en `no_parchear`.
+
+Un contenedor en una versión anterior de Debian, sin aplicaciones ni Docker, recibe además una tarjeta para
+pasar a la siguiente, ya probada en un clon. Esa siempre espera tu botón.
+
+### Aplicaciones nuevas
+
+No hace falta apuntarlas. Cada seis horas se buscan proyectos de Docker Compose y programas de Community
+Scripts que Atalaya sepa actualizar, y se dice qué se ha encontrado. Los de terceros se vigilan desde ese
+momento. Si es un proyecto tuyo de GitHub, hay que [añadirlo](#instalar-3): el agente necesita permiso para
+escribir en ese repositorio.
 
 El 08 solo revisa las dependencias de tus proyectos; su fila **Fuera de tu código** muestra lo
 demás y enlaza al 06, para que un cero ahí no parezca que no queda nada.
@@ -375,7 +405,9 @@ Marca **Agentes de dependencias**. Pedirá, en este orden:
 1. repositorios a revisar (`usuario/repositorio`, separados por espacios) y el token de **lectura**
 2. repositorios para proponer cambios, el token de **escritura**, la dirección y la clave de la IA
 
-Los agentes proponen cambios en una rama. **Nada se integra sin que tú lo apruebes.**
+Los agentes proponen cambios en una rama. De fábrica, **nada se integra sin que tú lo apruebes**. Si activas
+[que se actualice solo](#que-se-actualice-solo-opcional), entran solas las propuestas que únicamente cambian
+versiones y han pasado la prueba en un clon.
 
 ### Diagnóstico de errores 5xx (opcional)
 
@@ -524,17 +556,18 @@ tienen arreglo automático: dependen de que el fabricante saque versión.
 
 **Las imágenes del propio Monitoring** (nginx, Prometheus, Loki, Alertmanager y Blackbox) también se
 vigilan. Si una versión nueva quita fallos críticos o altos, se prueba en un clon y llega una sola
-tarjeta para todas. Con `"automatico": true` y `"parchear_monitoring": true` se aplica a las 04:30,
-la última de la noche; si no, con botón. Son unos minutos sin paneles ni avisos, y si algo no
+tarjeta para todas. Con `"automatico": true` y `"parchear_monitoring": true` se aplica a la hora
+de [`horario`](#todos-los-ajustes) (04:30 de fábrica), la última; si no, con botón. Son unos minutos sin paneles ni avisos, y si algo no
 responde, Monitoring vuelve entero a como estaba. Grafana y los saltos de versión mayor esperan
 siempre tu botón: después conviene mirar los paneles
-([ADR 0010](ADRs/0010-las-imagenes-de-monitoring.md)).
+([ADR 0010](ADRs/0010-las-imagenes-de-monitoring.md)). El recolector y la IA, que se construyen en tu propio
+contenedor, se rehacen con la misma prueba cuando tienen fallos con corrección.
 
 Las que están fijadas a una versión exacta (por ejemplo `ghcr.io/ejemplo/gateway:10.50.1f`) no
 tienen «una nueva» con la misma etiqueta. Para esas, cuando no hay otra propuesta, el agente mira
 las etiquetas publicadas de la propia imagen y abre una propuesta que cambia la etiqueta en el
 `docker-compose.yml` por la más nueva **de la misma serie**. Las series posteriores solo se
-cuentan en la descripción. Tú la integras y despliegas con el botón de siempre: el despliegue baja
+cuentan en la descripción. La integras y despliegas con un botón, o entra sola si pasó la prueba: el despliegue baja
 esa imagen y arranca su servicio junto al del proyecto, y si no arranca vuelve la anterior. Con el clon de pruebas activado (ver abajo) el aviso llega ya probado y con un
 botón.
 
@@ -613,14 +646,22 @@ tenga menos tablas que antes.
 ### Que se actualice solo (opcional)
 
 Con `"sandbox": {"activo": true, "automatico": true}`, las aplicaciones, las imágenes de terceros y
-las reconstrucciones **que pasan la prueba del clon** quedan programadas para las 04:30. La tarjeta
-llega con **No aplicar** y **Aplicar ahora**; si no pulsas nada, se aplica, con la misma copia de la
+las reconstrucciones **que pasan la prueba del clon** quedan programadas para la hora de `horario`, las 04:30
+de fábrica. La tarjeta llega con **No aplicar** y **Aplicar ahora**; si no pulsas nada, se aplica, con la misma copia de la
 base, snapshot y marcha atrás que con botón.
 
 - Lo que no se pudo probar sigue esperando tu botón; lo que falla la prueba no se ofrece.
-- El código nuevo de tus proyectos (propuestas de GitHub) siempre espera tu botón.
-- Si a las 04:30 hay una versión distinta de la probada, no se aplica: se prueba de nuevo.
-- Solo entre las 04:30 y las 07:00. Si no se puede, avisa y queda para la noche siguiente.
+- Las propuestas del agente que **solo cambian versiones** se unen y se despliegan solas. Antes se construyen
+  desde cero en el clon, y tienen que arrancar, responder y no añadir fallos. Si no se construyen, el agente
+  corrige la receta dos veces como mucho. Si una propuesta se cierra porque falló la prueba y el código cambia
+  después, la vuelve a proponer él.
+- Espera siempre tu botón lo que haya escrito la IA, el arreglo de un error 5xx, el cambio de versión de una base de
+  datos o de Debian, Grafana y cualquier propuesta si tienes código en GitHub sin desplegar.
+- Para que un proyecto vaya siempre con botón, ponle `"boton": true` en su entrada de `despliegues`.
+- Si a esa hora hay una versión distinta de la probada, no se aplica: se prueba de nuevo.
+- Solo dentro de su margen: 150 minutos de fábrica, de 04:30 a 07:00. Si no se puede, avisa y queda para
+  el día siguiente. Al cambiar `horario`, lo que ya estaba programado pasa a la hora nueva.
+- Primero lo que depende de la bolsa, para terminar antes de que abra; Monitoring, lo último.
 - Un equipo [bloqueado para revisar](#cuando-un-equipo-queda-bloqueado) o excluido no recibe nada.
 - Solo se programa lo que Telegram confirma que te ha llegado. Justo antes de aplicarlo se miran tus
   botones; si no hay conexión con Telegram, se deja para la noche siguiente.
@@ -696,7 +737,7 @@ En el chat del bot, tú y nadie más:
 | `/pausar 24h` | nada cambia solo durante ese tiempo. Admite horas (`3h`) y días (`2d`); sin número, 24 horas; como mucho 7 días |
 | `/reanudar` | quita la pausa |
 
-- La pausa frena los parches de las 04:00, lo programado de las 04:30, las altas de equipos nuevos y las
+- La pausa frena los parches de las 04:00, lo programado, las altas de equipos nuevos y las
   pruebas en un clon. **Siguen** los botones, los avisos, los análisis y las copias de cada noche.
 - Siempre tiene final, avisa al terminar y sobrevive a un reinicio. No corta lo que ya esté a medias.
 - `/reanudar` **no desbloquea** un equipo que espera tu revisión.
@@ -767,11 +808,12 @@ algo a medias.
 | `agentes_ct`, `agentes_nombre` | `0`, `agentes` | contenedor de los agentes |
 | `piezas` | vacío | lo que marcaste al instalar |
 | `apps` | vacío | aplicaciones que se actualizan y su contenedor: `{"adguard": 100}` |
-| `despliegues` | vacío | tus proyectos con docker compose; se añaden desde el menú |
+| `despliegues` | vacío | tus proyectos con docker compose; se añaden desde el menú. `"boton": true` en uno: nada entra solo en él |
 | `webs` | vacío | dominio y proyecto que hay detrás, si no se encuentra solo |
 | `no_parchear` | vacío | contenedores que no se cambian solos; con botón sí |
 | `parchear_monitoring` | `false` | los parches de Monitoring entran también de noche |
-| `sandbox` | apagado | `activo`: probar en un clon; `automatico`: aplicar a las 04:30 lo que pase la prueba |
+| `sandbox` | apagado | `activo`: probar en un clon; `automatico`: aplicar solo lo que pase la prueba |
+| `horario` | `{"hora": "04:30", "minutos": 150}` | a qué hora se aplica solo y cuántos minutos puede esperar |
 | `carga` | `{"maxima": 5.0}` | carga del nodo a partir de la cual lo pesado espera |
 | `recursos_actualizar` | 4 núcleos, 6 GB, 2 GB | máquina prestada mientras algo se actualiza o se construye |
 | `apps_recursos` | Vaultwarden | lo mismo, para una aplicación concreta |

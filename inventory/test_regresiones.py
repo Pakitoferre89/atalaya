@@ -83,6 +83,7 @@ class Escenario(unittest.TestCase):
             central, node, self.house.post, ME, state, latest=self.latest,
             lock=contextlib.nullcontext, sleep=self.house.sleep, quiet=lambda: True, clock=self.house.time,
             box=box.Sandbox(node, central.worse, sleep=self.house.sleep, clock=self.house.time),
+            hub=self.house.hub if self.house.github else None,
             save=lambda: path.write_text(json.dumps(state), encoding='utf-8'))
         self.state = state
 

@@ -53,7 +53,7 @@ class Pausa(Mandos):
         self.order('/pausar 1d')
         self.night()
         self.assertEqual(self.house.cts[100]['version'], '0.107.1')
-        self.assertIn('no se ha aplicado esta noche', self.text())
+        self.assertIn('no se ha aplicado hoy', self.text())
         self.night(FOUR + DAY)
         self.assertEqual(self.house.cts[100]['version'], '0.108.0')
 

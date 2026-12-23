@@ -1,7 +1,7 @@
 # ADR 0002 · Qué se actualiza solo y qué pide permiso
 
-- **Estado:** aceptada e implementada; las propuestas de imagen faltan por estrenar
-- **Fecha:** 2026-12-20; puesta al día el 2026-12-22
+- **Estado:** aceptada; el [ADR 0011](0011-cada-fallo-tiene-quien-lo-quite.md) amplía lo que entra solo
+- **Fecha:** 2026-12-20; puesta al día el 2026-12-23
 
 ## Contexto
 
@@ -30,7 +30,8 @@ El panel de seguridad mostraba fallos con corrección publicada que nada instala
 - El agente propone una vez que la última fase de cada `Dockerfile` actualice el sistema de su
   base, y `npm` si es Node. El despliegue pasa `PARCHES=<fecha>` para que Docker no reutilice la
   capa. Si la propuesta se cierra sin integrar, no se repite.
-- Desplegar código nuevo y cambiar un paquete por otro: siempre.
+- Desplegar código escrito por una persona o por la IA y cambiar un paquete por otro: siempre. Las propuestas
+  que solo cambian versiones pueden entrar solas ([ADR 0011](0011-cada-fallo-tiene-quien-lo-quite.md)).
 - Actualizar aplicaciones e imágenes de terceros, mientras `sandbox.automatico` esté apagado o si no
   se pudieron probar en un clon.
 - Subir una imagen fijada a una versión exacta a la más nueva de su serie. El agente propone el

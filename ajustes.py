@@ -27,6 +27,7 @@ DEFAULTS = dict(
         'actualizar': {'cores': 4, 'memory': 8192, 'swap': 2048},
         'normal': {'cores': 2, 'memory': 2048, 'swap': 1024}}},
     sandbox={'activo': False, 'automatico': False},   # CT clon para probar antes de tocar
+    horario={'hora': '04:30', 'minutos': 150},     # cuándo se aplica lo probado y cuánto puede esperar
     recursos_actualizar={'cores': 4, 'memory': 6144, 'swap': 2048},   # para toda app o despliegue
     verificar_copias=None,        # restaurarlas cada domingo en un clon; sin decirlo, como «sandbox»
     copias_segundo_disco='',    # otro disco montado en el nodo para repetir las copias de las bases
@@ -66,6 +67,19 @@ def load(path=None):
         except ValueError as exc:
             raise SystemExit(f'{path} está mal escrito ({exc}). No se sigue a ciegas.') from exc
     return result
+
+
+def hour(cfg):
+    """(hora, minuto, segundos de margen) para aplicar lo que pasó la prueba. Mal escrito, no se adivina."""
+    try:
+        chosen = dict(DEFAULTS['horario'], **(cfg.get('horario') or {}))
+        found = re.fullmatch(r'([01]\d|2[0-3]):([0-5]\d)', chosen['hora'])
+        margin = chosen['minutos']
+        if found and type(margin) is int and 1 <= margin <= 720:
+            return int(found[1]), int(found[2]), margin * 60
+    except (TypeError, ValueError):
+        pass
+    raise SystemExit('«horario» está mal escrito. Ejemplo: {"hora": "04:30", "minutos": 150}')
 
 
 def save(values, path=None):
