@@ -58,7 +58,7 @@ const PREPARA = {
   }),
   aprendizaje: v => v.filas.map(r => ({
     k: `${r.problema}|${r.hora}`, tono: TONO_SABER[r.estado] || 'info', titulo: r.problema, sub: r.objetivo, estado: r.estado,
-    grupo: r.estado === 'Solución verificada' ? 'Verificadas' : r.estado === 'Hipótesis' ? 'Hipótesis' : 'Descartadas', cuando: fecha(r.hora), nota: r.usos ? `reutilizada ${varios(r.usos, 'vez', 'veces')}` : '', url: '',
+    grupo: r.estado === 'Solución verificada' ? 'Verificadas' : r.estado === 'Hipótesis' ? 'Hipótesis' : 'Descartadas', cuando: fecha(r.hora), nota: r.usos ? `ha dado una pista ${varios(r.usos, 'vez', 'veces')}` : '', url: '',
     detalle: [...apartado(r.confianza === 'confirmada' ? 'Causa confirmada' : 'Causa probable, sin confirmar', h.esc(r.causa)), ...apartado('Solución', h.esc(r.solucion)), ...apartado('Cómo se comprobó', h.esc(r.resultado))],
     lados: [...apartado('Solo vale si', lineas_(r.vale)),
       ...apartado('Historial', h.esc([r.verificada ? `verificada el ${fecha(r.verificada)}` : 'sin verificar', r.intentos ? varios(r.intentos, 'intento', 'intentos') : ''].filter(Boolean).join(' · ')))]}))
@@ -84,7 +84,7 @@ const CUENTAS = {
     {label: 'Pendientes de verificar', v: v.verificar, tono: v.verificar ? 'viola' : ''}, {label: 'Reaparecidas', v: v.reaparecidas, tono: v.reaparecidas ? 'bad' : ''}, {label: 'Revertidas', v: v.revertidas, tono: v.revertidas ? 'viejo' : ''},
     {label: 'Mitigadas', v: v.mitigadas}, {label: 'Críticos y altos sin corrección', v: v.sin_correccion}, {label: 'Sin analizar', v: v.sin_analizar, tono: v.sin_analizar ? 'warn' : ''}],
   aprendizaje: v => [
-    {label: 'Soluciones verificadas', v: v.verificadas, tono: v.verificadas ? 'good' : ''}, {label: 'Reutilizadas', v: v.reutilizadas}, {label: 'Problemas que se repiten', v: v.recurrentes, tono: v.recurrentes ? 'warn' : ''},
+    {label: 'Soluciones verificadas', v: v.verificadas, tono: v.verificadas ? 'good' : ''}, {label: 'Soluciones reutilizadas', v: v.reutilizadas}, {label: 'Problemas que se repiten', v: v.recurrentes, tono: v.recurrentes ? 'warn' : ''},
     {label: 'Sin solución todavía', v: v.sin_solucion, tono: v.sin_solucion ? 'viejo' : ''}, {label: 'Ya no valen', v: v.invalidadas}, {label: 'Por volver a mirar', v: v.revisar}]
 };
 const GRUPOS = {investigaciones: ['En curso', 'Bloqueadas', 'Abiertas', 'Cerradas'], reparacion: ['Correctas', 'Sin verificar', 'Fallidas o deshechas'], aprendizaje: ['Verificadas', 'Hipótesis', 'Descartadas']};

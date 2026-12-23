@@ -158,6 +158,6 @@
 .at .sinc:is(.info,.viola)>i::after,.pulso:is(.info,.viola) h2>i::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--tone);animation:late 1.6s ease-out infinite}
 @keyframes late{to{transform:scale(2.6);opacity:0}}
 .at .sinc b{display:block;font-size:1.02em}.at .sinc small{display:block;max-width:17em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft);font-size:.82em}
-.at .sinc,.at .sinc>div{min-width:0}.at .sinc b{white-space:nowrap}.at .sinc+.verdict{margin-left:0;flex:none;white-space:nowrap}
+.at .sinc,.at .sinc>span{min-width:0}.at .sinc b{white-space:nowrap}.at .sinc+.verdict{margin-left:0;flex:none;white-space:nowrap}
 .at.suelta{height:auto;width:auto;container-type:normal;font-size:14px}
 .at.suelta .pulso{max-height:min(74vh,720px);overflow:auto;padding:18px;border-radius:18px;background:linear-gradient(165deg,#17234a,#0c1430 75%);border:1px solid color-mix(in srgb,var(--tone) 36%,transparent);box-shadow:0 24px 70px rgba(2,6,20,.65)}
