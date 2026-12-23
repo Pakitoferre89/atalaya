@@ -63,7 +63,31 @@ def machine_name(node, ct):
 
 def copying(node):
     """¿Sigue Proxmox copiando un equipo por debajo? Entonces sus candados son de verdad."""
-    return bool(node.host('sh', '-c', "pgrep -f ':[v]zclone:' || true").strip())
+    return bool(node.host('sh', '-c', "pgrep -f ':[v]zclone:|/[.]copy-volume-[0-9]' || true").strip())
+
+
+def tidy(node, policy):
+    """Lo que dejó una prueba ya cerrada: su snapshot y el candado de su copia. ¿Ha quedado todo limpio?"""
+    kept, clean = {}, True
+    for op in policy.journal.operations():
+        if 'fin' in op and isinstance(op.get('ct'), int) and str(op.get('snapshot', '')).startswith('sandbox_'):
+            kept.setdefault(op['ct'], []).append(op['snapshot'])
+    for ct, names in kept.items():
+        try:
+            left = [name for name in names if name in node.pct('listsnapshot', str(ct))]
+            if not left:
+                continue
+            if copying(node):
+                return False                    # se mira otra vez en la próxima vuelta
+            lock = re.search(r'^lock: *(\S+)', node.pct('config', str(ct)), re.M)
+            with politicas.grant(ct):
+                if lock and lock[1] in COPYING:
+                    node.pct('unlock', str(ct))
+                for name in left:
+                    _drop(node, ct, name)
+        except politicas.ERRORS:
+            clean = False
+    return clean
 
 
 def packed(health):

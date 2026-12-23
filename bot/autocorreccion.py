@@ -37,7 +37,8 @@ BRAIN = 'cerebro/pensar.py'
 # Lo que pone los límites, vigila o comprueba. No lo cambia la IA ni con tu botón.
 UNTOUCHABLE = {'politicas.py', 'historial.py', 'recuperacion.py', 'sandbox.py', 'verificacion.py', 'guardian.py', 'publicar.py', 'atalaya.py',
                'ajustes.py', 'aprobaciones.py', 'bot/__init__.py', 'bot/cerebro.py', 'bot/autocorreccion.py', 'bot/comprobacion.py',
-               'bot/telegram.py', 'bot/reversion.py', 'bot/investigador.py', 'bot/mecanico.py', 'bot/consultas.py', 'bot/ejecutor.py'}
+               'bot/telegram.py', 'bot/reversion.py', 'bot/investigador.py', 'bot/mecanico.py', 'bot/consultas.py', 'bot/ejecutor.py',
+               'bot/lector.py', 'bot/fuentes.py', 'bot/aplicabilidad.py', 'bot/afectados.py', 'bot/retroportes.py'}
 TURNS, REJECTED, LINES, PAGE = 25, 4, 120, 160
 CUTS = 3
 OFF_AFTER = 2                           # reversiones que la apagan

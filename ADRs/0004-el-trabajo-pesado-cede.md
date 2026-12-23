@@ -12,7 +12,7 @@ esto tiene prisa: si tarda el doble, da igual, y peor sería dejar los fallos si
 
 ## Decisión
 
-Cuatro medidas, todas pensadas para tardar más antes que estorbar:
+Cinco medidas, todas pensadas para tardar más antes que estorbar:
 
 1. **Prioridad y tope.** Las unidades del agente llevan `Nice=15`, `IOSchedulingClass=idle`,
    `CPUQuota=400%` y `CPUWeight=20`; las del análisis y los parches del nodo, prioridad baja.
@@ -27,6 +27,10 @@ Cuatro medidas, todas pensadas para tardar más antes que estorbar:
    repositorio. El tiempo máximo sube de 30 a 45 minutos.
 4. **Horarios sin solaparse.** Las propuestas pasan a la noche (01:00), lejos de los parches
    (04:00), el análisis (06:00) y el repaso (07:00).
+
+5. **Los clones de prueba no copian el disco** (añadida el 2026-12-23). Un ensayo que copiaba 58 GB en
+   el mismo disco que una base de datos dejó las escrituras de los demás en casi un segundo. El clon
+   comparte ahora el disco de la instantánea; donde no se puede, se copia con un tope de velocidad.
 
 ## Consecuencias
 

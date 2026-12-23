@@ -331,6 +331,9 @@ class Telegram:
         elif offer['kind'] == 'sobra':
             text = ('Se hace un snapshot y se desinstalan. Si algo deja de funcionar, el equipo vuelve a como estaba. '
                     'Cualquiera de ellos se recupera con «apt install».')
+        elif offer['kind'] == 'retroporte':
+            text = ('Se hace un snapshot, se añade el repositorio oficial de backports solo para esos paquetes y se instalan. Si algo deja de '
+                    'funcionar, el equipo vuelve a como estaba. Después podrás «Volver atrás».')
         elif offer['kind'] == 'sistema':
             text = ('Se hace un snapshot y se cambia el sistema entero: unos minutos sin servicio y un reinicio. Lo '
                     'que se guarde en el equipo mientras tanto se perdería si hay que volver atrás.')

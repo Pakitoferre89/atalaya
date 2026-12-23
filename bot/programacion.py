@@ -82,6 +82,8 @@ class Programacion:
                 return self.in_place(offer['pin'])
             if offer['kind'] == 'sobra':
                 return self.stripped(int(name), offer['pin'])
+            if offer['kind'] == 'retroporte':
+                return self.backport_in(int(name), offer['pin'])
             if offer['kind'] == 'sistema':
                 return self.release(int(name)) == offer['pin'].split()[1]
         except (RuntimeError, ValueError, KeyError, OSError, IndexError, TypeError,
@@ -108,8 +110,8 @@ class Programacion:
     def offer_ct(self, offer):
         if offer['kind'] == 'parches':
             return offer['target']
-        if offer['kind'] in ('sobra', 'sistema'):
-            return int(offer['target'])
+        if offer['kind'] in ('sobra', 'sistema', 'retroporte'):
+            return int(str(offer['target']).split('|')[0])
         if offer['kind'] in ('plataforma', 'propias'):
             return MONITOR
         if offer['kind'] == 'reversion':
@@ -566,6 +568,8 @@ class Programacion:
                 self.strip(offer, now)
             elif offer['kind'] == 'sistema' and int(offer['target']) in cts:
                 self.raise_release(offer, now)
+            elif offer['kind'] == 'retroporte' and self.offer_ct(offer) in cts:
+                self.install_backport(offer, now)
             elif offer['kind'] == 'reversion' and offer['ct'] in cts:
                 self.go_back(offer, now)
             else:

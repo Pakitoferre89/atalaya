@@ -115,15 +115,44 @@ class Cycle(unittest.TestCase):
         self.assertEqual((result['ok'], result['tested']), (True, True))
         self.assertEqual(self.clones(), [])
 
-    def test_the_clone_is_a_full_copy_of_a_fresh_snapshot_with_its_mark(self):
+    def test_the_clone_shares_the_disk_of_a_fresh_snapshot_and_has_its_mark(self):
         self.probe()
         clone = next(row for row in self.node.log if row[:2] == ('pct', 'clone'))
-        self.assertIn('--full', clone)
+        self.assertEqual(clone[clone.index('--full') + 1], '0')      # copiarlo entero satura el disco
         self.assertEqual(clone[clone.index('--hostname') + 1], 'sandbox-103')
         self.assertRegex(clone[clone.index('--description') + 1], box.MARK + r' [0-9a-f]{16}$')
         snapshot = next(row for row in self.node.log if row[0] == 'snapshot')
         self.assertEqual(clone[clone.index('--snapname') + 1], snapshot[2])
         self.assertLess(self.node.log.index(snapshot), self.node.log.index(clone))
+
+    def test_a_storage_that_cannot_share_is_copied_slowly_so_that_the_real_ones_do_not_notice(self):
+        real = self.node.pct
+
+        def old(*args):
+            if args[0] == 'clone' and args[args.index('--full') + 1] == '0':
+                self.node.log.append(('pct', *args))
+                raise RuntimeError("pct clone: Linked clone feature for 'viejo:vm-103-disk-0' is not available")
+            return real(*args)
+        self.node.pct = old
+        self.assertTrue(self.probe()['ok'])
+        first, second = [row for row in self.node.log if row[:2] == ('pct', 'clone')]
+        self.assertEqual(second[second.index('--full') + 1], '1')
+        self.assertLessEqual(int(second[second.index('--bwlimit') + 1]), 8192)
+        self.assertNotIn('--bwlimit', first)
+
+    def test_any_other_clone_error_is_not_tried_again(self):
+        real = self.node.pct
+
+        def broken(*args):
+            if args[0] == 'clone':
+                self.node.log.append(('pct', *args))
+                raise RuntimeError('pct clone: CT is locked (backup)')
+            if args[0] == 'config' and int(args[1]) not in self.node.cts:
+                raise RuntimeError('Configuration file does not exist')
+            return real(*args)
+        self.node.pct = broken
+        self.assertFalse(self.probe()['tested'])
+        self.assertEqual(self.node.verbs().count('clone'), 1)
 
     def test_an_order_that_runs_out_of_time_is_reported_and_leaves_nothing_behind(self):
         real = self.node.run
@@ -154,9 +183,14 @@ class Cycle(unittest.TestCase):
         nets = [row[row.index('--net0') + 1] for row in self.node.log
                 if row[:2] == ('pct', 'set') and '--net0' in row]
         for net in nets:
-            self.assertIn('ip=dhcp', net)
             self.assertNotIn('192.168.1.30', net)
             self.assertNotIn('gw=', net)
+
+    def test_unplugged_it_has_an_address_that_goes_nowhere_so_that_network_services_start(self):
+        self.probe(online=['true'])
+        nets = [row[row.index('--net0') + 1] for row in self.node.log if row[:2] == ('pct', 'set') and '--net0' in row]
+        self.assertEqual([('link_down=1' in net, 'ip=192.0.2.2/24' in net, 'ip=dhcp' in net) for net in nets],
+                         [(True, True, False), (False, False, True), (True, True, False)])
 
     def test_the_network_is_up_only_while_downloading_and_things_run_after_it_closes(self):
         self.probe(online=['docker compose pull'], start=['docker compose up -d'])

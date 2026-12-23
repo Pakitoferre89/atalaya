@@ -342,13 +342,21 @@ por lo que puede tener arreglo y, a igualdad, por lo que afecta a más equipos.
   lo lleva por los caminos de siempre: vuelve a probar en un clon, reconstruye la imagen, pide el cambio en un
   PR u ofrece quitar un paquete que sobra. Pasa por las mismas pruebas, horas y botones que lo demás; la IA no
   puede saltarse ninguno. Un mismo remedio se intenta dos veces como mucho.
+- **Lee las fuentes oficiales.** Qué dice de cada CVE quien mantiene el paquete (Debian, Ubuntu, Alpine, Red
+  Hat…), NVD, CISA, OSV, avisos de GitHub, notas de versión y documentación. Es una lista cerrada, se lee desde un
+  proceso que no llega a tu red y fuera solo salen nombres públicos: CVE, paquete, versión y repositorio.
 - **Tiene que demostrarlo.** Una conclusión sin pruebas vistas en la investigación, o que se contradice, se
   rechaza. Si deja de averiguar cosas nuevas, se corta sola.
+- **La confianza la pone Atalaya, no la IA.** «Verificado» exige la frase de quien mantiene el paquete y la condición
+  comprobada en cada equipo. Los otros niveles son documentado, probable, contradictorio e indeterminado.
+- **Para pedirte ayuda** tiene que haber estudiado todas las salidas y decir qué le ha faltado. Si es una fuente, la
+  propone; añadirla es cosa tuya.
 - **No lo da por resuelto ella.** Cada caso fija al empezar qué lo demostrará: que un análisis posterior ya
   no encuentre el fallo, o que la misma prueba salga bien después.
 - **Aprende.** Lo averiguado se guarda como hipótesis y pasa a verificado cuando se demuestra. Si cambia la
   versión o el equipo, deja de valer y se vuelve a mirar.
-- Si la IA no contesta, el caso espera 15 minutos, 1 hora y 6 horas. Lo demás sigue igual.
+- Si la IA no contesta, el caso espera 15 minutos, 1 hora y 6 horas, o lo que diga ella si ha llegado a su límite de
+  uso. Lo demás sigue igual.
 
 **Cada día a las 08:30** repasa la noche: qué cambió, qué falló, qué sigue pendiente y qué tarea no se ha
 ejecutado, y puede investigar tres casos más de su límite diario. El informe de las 09:00 en Telegram lo resume.
@@ -357,13 +365,32 @@ En el panel **08 · Agentes** se ve todo:
 
 | Pestaña | Qué enseña |
 |---|---|
-| Hoy | fallos eliminados y verificados, investigaciones abiertas, lo que espera tu botón y lo bloqueado |
-| Investigaciones | qué mira, desde cuándo, por qué, alternativas comprobadas, qué ha decidido y qué falta |
+| Hoy | fallos eliminados y verificados, investigaciones abiertas, las que se resolvieron sin intervención, lo que espera tu botón y lo bloqueado |
+| Investigaciones | qué mira, desde cuándo, por qué, fuentes con su enlace y su fecha, qué se ha comprobado en cada equipo, alternativas, qué ha decidido y qué falta |
 | Autorreparación | cada corrección y si un análisis posterior la confirma; lo que ha vuelto y lo deshecho |
-| Aprendizaje | soluciones verificadas, reutilizadas, las que ya no valen y lo que toca volver a mirar |
+| Aprendizaje | soluciones verificadas, reutilizadas y las que ya no valen; qué le falta para resolver más, fuentes que propone y lo que tuvo que arreglar una persona |
+
+«Sin intervención» cuenta solo las que acaban con la solución verificada sin que nadie pulse ni arregle nada. Lo que
+no nos afecta va aparte.
 
 Si los datos tienen más de siete horas, la pestaña lo dice en vez de parecer al día. Los casos están en
 `/var/lib/atalaya/investigaciones.json` y lo aprendido en `memoria.json`.
+
+### Lo que de verdad nos afecta
+
+Trivy avisa por la versión: no sabe si en tu equipo se dan las condiciones del fallo. En **06 · Seguridad**, la
+pestaña **Nos afecta** reparte los mismos fallos en tres, que siempre suman el total:
+
+| Grupo | Qué hace falta |
+|---|---|
+| Nos afectan | lo dice quien mantiene el paquete |
+| No nos afectan | lo dice quien mantiene el paquete **y** se ha comprobado en ese equipo |
+| Por determinar | todo lo demás, también si las fuentes se contradicen |
+
+- Se filtra por equipo, contenedor, imagen, proyecto, paquete y CVE. En el móvil, con el buscador.
+- Las demás pestañas siguen contando todo. «No nos afecta» no quita el fallo ni baja su gravedad.
+- La etiqueta se retira sola si cambia la versión, lo que dice la fuente, la configuración o el catálogo de CISA.
+- Al principio casi todo está por determinar. Va bajando según se investiga.
 
 ### De dónde salen los CVE
 
@@ -767,7 +794,10 @@ CT de verdad no se ha tocado.
   demostrar que un clon es suyo, no lo toca y avisa.
 - El clon **no tiene red** mientras corre lo que se prueba: lleva los secretos del CT original y no
   debe hablar con nadie. Solo se le abre la red para descargar, con todo parado y con una
-  dirección propia por DHCP, nunca la del CT real.
+  dirección propia por DHCP, nunca la del CT real. Desconectado lleva una de ejemplo que no va a ninguna
+  parte, para que arranquen los servicios que la esperan (Samba, por ejemplo).
+- El clon **comparte el disco** de la instantánea y solo guarda lo que cambia: tarda segundos y no
+  castiga el disco. Si el almacenamiento no sabe hacerlo, se copia entero a 6 MB/s como mucho.
 - Hace falta sitio en el almacenamiento (el disco del CT más un 20 % y 2 GB). Si no cabe, no se
   clona y el botón sale marcado «sin probar».
 - Un clon a la vez, bajo el mismo cerrojo que el análisis y los parches. Mientras prueba, el bot
@@ -830,6 +860,18 @@ En el chat del bot, tú y nadie más:
 - No frena los PR del agente en GitHub: no cambian ningún equipo.
 
 Sin Telegram, desde el nodo: `python3 /opt/atalaya/aprobaciones.py pausar 24h` y `reanudar`.
+
+### Backports, con tu botón
+
+Si un fallo grave afecta de verdad, Debian estable no lo corrige y *backports* sí, llega una tarjeta con la versión
+ya ensayada en un clon. Dice por qué hace falta, qué se ha descartado y qué fallos no corrige.
+
+- Se añade el repositorio oficial, limitado a ese paquete. Si la versión nueva trae alguna pieza más, la tarjeta lo
+  dice. Si hubiera que quitar algo, no se propone.
+- Nunca para el núcleo, la librería de C, systemd ni las bases de datos.
+- Los backports no tienen la misma cobertura de seguridad que Debian estable.
+- Trivy puede seguir avisando después: no mira la versión de los paquetes que Debian aún no ha corregido.
+- «Volver atrás» devuelve la versión y los repositorios de antes, y quita solo las piezas que trajo el backport.
 
 ### Volver atrás
 
@@ -971,7 +1013,7 @@ algo a medias.
 | `ips_propias` | vacío | tus IP públicas: sus accesos fallidos no avisan |
 | `ia_diagnostico` | `true` | la IA investiga los errores 5xx |
 | `ia_arreglo_automatico` | `true` | y abre el PR sin preguntar si la causa está en el código |
-| `investigacion` | apagada | `activa`: la IA busca [por qué algo no se arregla](#investigar-por-qué-algo-no-se-arregla). Límites: `al_dia` (10 problemas), `turnos` (30 preguntas, y hasta `maximo` 120 si sigue averiguando cosas), `repaso` (3 de más tras la revisión de las 08:30). `actua`: además, [lleva a cabo lo que decide](#investigar-por-qué-algo-no-se-arregla). `corrige`: además, [se corrige a sí misma](#cuando-atalaya-se-corrige-a-sí-misma) |
+| `investigacion` | apagada | `activa`: la IA busca [por qué algo no se arregla](#investigar-por-qué-algo-no-se-arregla). Límites: `al_dia` (10 problemas), `a_ciegas` (40; los ya concluidos se repiten una vez si cambia la manera de investigar), `turnos` (30 preguntas, y hasta `maximo` 120 si sigue averiguando cosas), `repaso` (3 de más tras la revisión de las 08:30). `actua`: además, [lleva a cabo lo que decide](#investigar-por-qué-algo-no-se-arregla). `corrige`: además, [se corrige a sí misma](#cuando-atalaya-se-corrige-a-sí-misma) |
 | `acortar` | vacío | trozos que sobran en los nombres de los paneles |
 
 ## 12. Si algo falla

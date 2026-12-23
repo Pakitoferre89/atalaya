@@ -48,6 +48,21 @@ class Diagnosis(unittest.TestCase):
             self.ask(status=500)
 
 
+class Limite(unittest.TestCase):
+    """El límite de uso dice cuándo vuelve, y eso llega a quien espera."""
+    def told(self, code, body, headers=None):
+        error = p.urllib.error.HTTPError('u', code, 'x', headers or {}, __import__('io').BytesIO(body))
+        with mock.patch.object(p.urllib.request, 'urlopen', side_effect=error), self.assertRaises(RuntimeError) as seen:
+            p.ask({}, dict(url='http://ia:1/', key='k'), 5)
+        return str(seen.exception)
+
+    def test_it_says_when_it_comes_back(self):
+        self.assertIn('429 (vuelve en 10887 s)', self.told(429, b'{"error":{"message":"quota","retry_after":10887}}'))
+        self.assertIn('(vuelve en 60 s)', self.told(429, b'no', {'retry-after': '60'}))
+        self.assertNotIn('vuelve', self.told(429, b'no'))
+        self.assertNotIn('vuelve', self.told(500, b'{"retry_after":5}'))
+
+
 class Thinking(unittest.TestCase):
     """Atalaya lleva la conversación desde el nodo; aquí solo se entrega al modelo, y la clave no sale."""
 

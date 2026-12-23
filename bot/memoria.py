@@ -19,6 +19,11 @@ def changed(before, now):
     return [name for name, value in (before or {}).items() if now.get(name) is not None and now[name] != value]
 
 
+def told_by(entry):
+    """Qué fuentes sirvieron. Otra vez hay que leerlas: aquí no se guarda lo que decían."""
+    return 'Lo decía: ' + ', '.join(url for _, url in entry['fuentes']) if entry.get('fuentes') else ''
+
+
 class Memoria:
     def __init__(self):
         self.path = historial.folder() / 'memoria.json'
@@ -38,6 +43,7 @@ class Memoria:
             causa=found['causa'], confianza=found['confianza'], alternativas=[
                 dict(via=v['via'], estado=v['estado'], motivo=v['motivo']) for v in found['vias'] if v['estado'] in ('sirve', 'no sirve')],
             accion=found['accion'], objetivo=found['objetivo'], solucion=found['explicacion'], condiciones=case.get('circunstancias', {}),
+            fuentes=[[d['quien'], d['url']] for d in found.get('fuentes', []) if d.get('citada')][:6],
             intentos=before.get('intentos', []), usos=before.get('usos', 0), estado='hipotesis', verificada=0, resultado='')
         self.save()
 
@@ -73,7 +79,7 @@ class Memoria:
             entry['usos'] += 1
             tried = '; '.join(f"{v['via']}: {v['estado']} ({v['motivo']})" for v in entry['alternativas'])
             out.append(f"- [{STATES[entry['estado']]}] {entry['problema']}. Causa: {entry['causa']} Se eligió: {entry['accion']} "
-                       f"{entry['objetivo']}. {entry['resultado']} {tried}"[:900])
+                       f"{entry['objetivo']}. {entry['resultado']} {tried} {told_by(entry)}"[:900])
         if out:
             self.save()
         return out

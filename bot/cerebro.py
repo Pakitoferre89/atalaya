@@ -43,10 +43,10 @@ print("fin")
 ''' % INSIDE
 
 
-def cage(command, stdin='', folder=None, limits=SMALL, timeout=30, extra=(), unit=''):
+def cage(command, stdin='', folder=None, limits=SMALL, timeout=30, extra=(), unit='', bars=CAGE):
     """Ejecuta algo dentro de la jaula. Lanza un fallo si la jaula no se puede montar: fuera de ella no se ejecuta."""
     args = ['systemd-run', '--pipe', '--wait', '--quiet', '--collect', *([f'--unit={unit}'] if unit else [])]
-    for one in (*CAGE, *limits, f'BindReadOnlyPaths={folder or HOME}:{INSIDE}', f'WorkingDirectory={INSIDE}', *extra):
+    for one in (*bars, *limits, f'BindReadOnlyPaths={folder or HOME}:{INSIDE}', f'WorkingDirectory={INSIDE}', *extra):
         args += ['-p', one]
     done = subprocess.run([*args, *command], input=stdin, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
     if done.returncode:

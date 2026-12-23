@@ -12,6 +12,7 @@ import sys
 import politicas
 from .comun import APPS, DEPLOY, MONITOR, Untouched, WAIT
 from .limpieza import OWN
+from .retroportes import LIST, PINS
 from .rutas import amount, serious, tally
 
 NEXT = {'bullseye': 'bookworm', 'bookworm': 'trixie'}
@@ -26,7 +27,8 @@ def raising(old, new):
     """Las órdenes del cambio. Con «confold» se respeta la configuración que haya."""
     apt = ('DEBIAN_FRONTEND=noninteractive apt-get -y -q -o Dpkg::Options::=--force-confdef '
            '-o Dpkg::Options::=--force-confold ')
-    return ('set -e; export LC_ALL=C; find /etc/apt/sources.list /etc/apt/sources.list.d -type f '
+    # La versión nueva ya trae lo que se puso de backports, y su repositorio puede no existir todavía.
+    return (f'set -e; export LC_ALL=C; rm -f {LIST} {PINS}; find /etc/apt/sources.list /etc/apt/sources.list.d -type f '
             f"\\( -name '*.list' -o -name '*.sources' \\) -exec sed -i 's/\\b{old}\\b/{new}/g' {{}} + ; "
             f'apt-get update -q; {apt}upgrade --without-new-pkgs; {apt}full-upgrade; {apt}autoremove; apt-get clean')
 

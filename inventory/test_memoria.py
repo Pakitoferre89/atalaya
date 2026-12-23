@@ -35,6 +35,13 @@ class Memory(unittest.TestCase):
         self.assertEqual((self.entry()['estado'], self.entry()['verificada']), ('hipotesis', 0))
         self.assertEqual([v['via'] for v in self.entry()['alternativas']], ['paquete'])
 
+    def test_it_remembers_which_sources_helped_but_not_as_a_proof(self):
+        fresh = case()
+        fresh['decision']['fuentes'] = [dict(quien='Debian', url='https://www.debian.org/a', citada=True), dict(quien='X', url='https://x.org', citada=False)]
+        self.memory.learn(fresh, NOW)
+        self.assertEqual(self.entry()['fuentes'], [['Debian', 'https://www.debian.org/a']])
+        self.assertIn('Lo decía: https://www.debian.org/a', self.memory.hints(case('cve|blog|npm', 'Fallos graves de lodash en blog'))[0])
+
     def test_only_a_proof_makes_it_verified(self):
         self.memory.result('cve|web|npm', True, 'El análisis ya no lo encuentra', NOW + 9)
         self.assertEqual((self.entry()['estado'], self.entry()['verificada']), ('verificada', NOW + 9))

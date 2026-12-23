@@ -47,6 +47,7 @@ from bot.sistema import Sistema
 from bot.plataforma import Plataforma
 from bot.programacion import Programacion
 from bot.propuestas import Propuestas
+from bot.retroportes import Retroportes
 from bot.reversion import Reversion
 from bot.rutas import Rutas
 from bot.sincronia import Sincronia
@@ -58,7 +59,7 @@ STATE = Path('/var/lib/aprobaciones/estado.json')
 UNIT = Path('/etc/systemd/system/aprobaciones.service')
 
 
-class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Programacion, Propuestas, Rutas, Diagnostico, Mandos, Copias, Sincronia, Actividad, Investigador, Comprobacion, Dependencias, Reversion, Ejecutor, Cuaderno, Guardia, Autocorreccion):
+class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Retroportes, Programacion, Propuestas, Rutas, Diagnostico, Mandos, Copias, Sincronia, Actividad, Investigador, Comprobacion, Dependencias, Reversion, Ejecutor, Cuaderno, Guardia, Autocorreccion):
     """El bot: sus piezas están en bot/ y aquí queda lo que las une."""
     order = dict(who='boton')         # quién ha pedido lo que se está haciendo
     giving = None                     # la tarjeta que se está aplicando
@@ -116,7 +117,7 @@ class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Pro
             recuperacion.recover(self.node, self.policy, self.sleep, now)
             if self.box and not self.swept:
                 self.box.sweep()        # un clon que quedó de un corte no se queda para siempre
-            self.swept = True
+            self.swept = recuperacion.tidy(self.node, self.policy)
 
     def attempt(self, task, now):
         """Que falle una tarea no deja sin botones ni sin avisos al resto."""

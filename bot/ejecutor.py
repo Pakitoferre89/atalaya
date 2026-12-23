@@ -15,6 +15,7 @@ from . import cerebro, fallos
 from .comun import AGENTS, DEPLOY, PANEL
 from .investigador import SETTLED, Casos, limits
 from .limpieza import KEEP, OWN
+from .mecanico import REASONS
 
 TWICE = 2               # veces que se intenta el mismo remedio para el mismo problema
 DETAIL = 'Investigaciones'
@@ -36,6 +37,14 @@ class Acciones:
         for name in sorted(self.rows, key=lambda n: self.rows[n]['hora'])[:-400]:
             del self.rows[name]
         historial.write_atomic(self.path, json.dumps(dict(acciones=self.rows), ensure_ascii=False))
+
+
+def because(case):
+    """Por qué se te pide y qué se ha descartado antes de pedírtelo."""
+    found = case.get('decision') or {}
+    ruled = [f"{v['que']}: {v['motivo']}" for v in found.get('vias') or [] if v['estado'] == 'no sirve' and v['motivo']]
+    return ([f"<b>Por qué hace falta:</b> {told(REASONS[found['motivo']])}."] if found.get('motivo') in REASONS else []) + (
+        [f"<b>Qué se ha descartado:</b> {told('; '.join(ruled[:3])[:500])}"] if ruled else [])
 
 
 def told(text):
@@ -120,6 +129,14 @@ class Ejecutor:
     def update_it(self, case, now):
         """Lo que se actualiza por su camino, se vuelve a probar; si hay que tocar tu repositorio, es un PR."""
         facts = case.get('hechos', {})
+        if case['decision'].get('via') == 'retroporte':
+            done, left = self.offer_backport(case, now)
+            why = '; '.join(f'CT {ct}: {text}' for ct, text in left.items())
+            if not done:
+                raise Unable(f'No se propone ningún backport. {why}'[:600])
+            return dict(que=f"Backport probado en un clon. Espera tu botón (CT {', '.join(map(str, done))}).{' Sin él: ' + why if why else ''}"[:600])
+        if facts.get('sistema') and not facts.get('imagen') and not facts.get('corregida'):
+            raise Unable('La versión normal de la distribución todavía no trae la corrección: repetir la actualización no cambiaría nada.')
         return self.change_code(case, now) if facts.get('repo') and not facts.get('sistema') else self.retry(case, now)
 
     def change_code(self, case, now):
@@ -136,6 +153,7 @@ class Ejecutor:
     def remove_it(self, case, now):
         """Quitar un paquete con fallos, si nada de lo que se usa depende de él. Siempre con tu botón."""
         asked_for, done, why = set(re.findall(r'[a-z0-9][a-z0-9.+_-]+', case['decision']['objetivo'].lower())), [], ''
+        waiting = []
         for ct in case['cts']:
             rows = [row for row in self.listed(ct) or [] if row.get('fuente') == OWN or row.get('componente') in self.parts(case, ct)]
             with self.lock():
@@ -143,14 +161,27 @@ class Ejecutor:
                 asked = sorted(p for p in asked_for & flawed & self.installed_packages(ct) if not KEEP.match(p))
                 gone = self.removal(ct, asked, self.with_orphans(asked)) if asked else set()
                 kept = {p for p in gone if KEEP.match(p)} | (gone & self.manual_packages(ct) - set(asked)) if gone else set()
+            if self.coming_off(ct, asked):
+                waiting.append(str(ct))
+                continue
             if not gone or kept:
                 why = f"Se llevaría por delante {', '.join(sorted(kept))[:150]}." if kept else 'Eso no se puede quitar: no está instalado o hace falta.'
                 continue
             self.offer_removal(ct, case, asked, gone, [r for r in rows if str(r['paquete']).split(' (')[0] in gone], now)
             done.append(str(ct))
+        if waiting and not done:
+            return dict(estado='espera', que=f"Ya hay una limpieza preparada que lo quita (CT {', '.join(waiting)}).")
         if not done:
             raise Unable(why)
         return dict(que=f"Probado en un clon. Espera tu botón (CT {', '.join(done)}).")
+
+    def coming_off(self, ct, asked):
+        """¿Lo quita ya otra tarjeta? Entonces no se hace otra."""
+        return bool(asked) and any(o['kind'] == 'sobra' and str(o['target']) == str(ct) and set(asked) <= set(str(o.get('pin', '')).partition(' #')[0].split())
+                                   for o in self.state.get('offers', {}).values())
+
+    def leave_noted(self, case, now):
+        return dict(estado='documentado', que='Está demostrado que no nos afecta. Sigue abierto y se vuelve a mirar si algo cambia.')
 
     @staticmethod
     def parts(case, ct):
@@ -162,7 +193,8 @@ class Ejecutor:
         if not trial or self.failed(trial) or not trial['ok']:
             raise RuntimeError('; '.join(trial['notes']) if trial else 'No se ha podido probar en un clon.')
         machine = dict(self.machines()).get(ct, f'CT {ct}')
-        self.propose('sobra', str(ct), self.spare_card(ct, machine, asked, gone, rows), trial, now, 'Quitarlos', pin, hand=BY_AI,
+        card = '\n'.join([self.spare_card(ct, machine, asked, gone, rows), *because(case)])
+        self.propose('sobra', str(ct), card, trial, now, 'Quitarlos', pin, hand=BY_AI,
                      esperado=[key for where, key in case.get('claves', []) if where == ct and key.split('|')[1] in gone], caso=case['firma'])
 
     def mend_atalaya(self, case, now):
@@ -170,7 +202,8 @@ class Ejecutor:
             raise Unable(case['decision']['explicacion'])
         return self.correct_itself(case, now)           # bot/autocorreccion.py
 
-    WAYS = dict(repetir=retry, reconstruir=rebuild_again, actualizar=update_it, cambiar_codigo=change_code, quitar=remove_it, corregir_atalaya=mend_atalaya)
+    WAYS = dict(repetir=retry, reconstruir=rebuild_again, actualizar=update_it, cambiar_codigo=change_code, quitar=remove_it, corregir_atalaya=mend_atalaya,
+                documentar=leave_noted)
 
     # --- contarlo -----------------------------------------------------------------------
     def detail(self, *more):
@@ -194,7 +227,7 @@ class Ejecutor:
         same = f"{row['estado']}|{row['accion']}|{row['objetivo']}"
         if not title or same == row['dicho']:
             return
-        lines = [title, told(case['que']), '', f"<b>Equipo:</b> {told(case['equipo'])}", *self.worded(case, row, False)]
+        lines = [title, told(case['que']), '', f"<b>Equipo:</b> {told(case['equipo'])}", *self.worded(case, row, False), *because(case)]
         self.notify('\n'.join(lines), self.detail(('Ver el PR', row['url'])))
         book.rows[case['firma']]['dicho'] = same
         book.save()

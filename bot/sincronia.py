@@ -14,7 +14,7 @@ import time
 import historial
 import politicas
 
-from . import comprobacion, fallos
+from . import afectados, comprobacion, fallos
 from .comun import MONITOR
 
 WAITS = (60, 300, 900, 3600)    # entre intentos; después, cada hora
@@ -170,6 +170,7 @@ def verdict(ct, since, expected=()):
              + (f' ({more})' if more else '') + '.' if gone else
              '✅ Comprobado con un análisis nuevo: no se ha eliminado ningún fallo.']
     lines.append(f'Quedan {left}.' if left else 'No queda ninguno crítico ni alto.')
+    lines += filter(None, [afectados.told(afectados.tally(afectados.census(fallos.records(ct))))])
     for name, one, many in (('nuevos', 'Ha entrado 1 fallo nuevo', 'Han entrado {} fallos nuevos'),
                             ('reaparecidos', 'Ha vuelto 1 fallo ya corregido', 'Han vuelto {} fallos ya corregidos')):
         rows = found[name]

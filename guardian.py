@@ -33,7 +33,7 @@ except ImportError:                 # las pruebas también corren en Windows
 HOME = Path('/usr/local/lib/atalaya-guardian/guardian.py')
 SERVICE = 'aprobaciones.service'
 # Lo que es código de Atalaya. Lo demás que haya en la carpeta no se guarda ni se toca.
-CODE = ('*.py', 'bot/*.py', 'cerebro/*.py', 'cerebro/*.json', 'inventory/*.py', 'atalaya-ui/*.js', 'atalaya-ui/*.css', 'upgrade/*.py', 'upgrade/dashboards/*.json',
+CODE = ('*.py', 'bot/*.py', 'cerebro/*.py', 'cerebro/*.json', 'lector/*.py', 'inventory/*.py', 'inventory/lecciones.json', 'atalaya-ui/*.js', 'atalaya-ui/*.css', 'upgrade/*.py', 'upgrade/dashboards/*.json',
         'v7/root/opt/monitor-compose/**/*.py', 'v7/root/opt/monitor-compose/**/*.json', 'v7/root/opt/monitor-compose/**/*.yml',
         'v7/root/opt/monitor-compose/*.sh', 'v7/root/usr/local/bin/monitoring')
 AGENT = ('imagenes.py', 'propuesta.py', 'agente.py')

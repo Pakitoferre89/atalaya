@@ -12,6 +12,7 @@ from test_sincronia import WEB
 from bot import ejecutor, fallos, investigador
 from bot.ejecutor import Acciones
 from bot.investigador import Casos
+from bot.mecanico import METHOD
 
 
 class Manos(Vigia):
@@ -22,14 +23,14 @@ class Manos(Vigia):
         self.enterContext(mock.patch.dict(investigador.CFG, investigacion=self.settings))
         self.asked_agent = []
 
-    def decide(self, action, target='zlib', name='cve|x', kind='cve', cts=(112,), sure='confirmada', state='decidida', **more):
+    def decide(self, action, target='zlib', name='cve|x', kind='cve', cts=(112,), sure='verificado', state='decidida', **more):
         cases = Casos()
         keys = [[112, f'{WEB}|zlib|CVE-1']]
         cases.rows[name] = dict(
             firma=name, clase=kind, cts=list(cts), equipo='112 (archivos)', que='1 fallo grave de zlib', datos='CVE-1', prueba='x', claves=keys,
             urgencia=10, desde=1, visto=int(self.house.now), veces=1, estado=state, fin=int(self.house.now), hechos={}, vias=[],
             decision=dict(accion=action, objetivo=target, causa='La versión es vieja.', confianza=sure, explicacion='Hay que cambiarla.',
-                          condicion='Que salga la versión 3.', pruebas=['fallos 112'], vias=[], via='', consultas=3), **more)
+                          condicion='Que salga la versión 3.', opinion='convencida', metodo=METHOD, pruebas=['fallos 112'], vias=[], via='', consultas=3), **more)
         cases.save()
 
     def act(self, times=1):
@@ -108,6 +109,45 @@ class Obedecer(Manos):
             self.house.now += 86400
         self.assertEqual(self.did()['estado'], 'persona')
         self.assertIn('Ya se ha intentado 2 veces', self.house.texts()[-1])
+
+
+class Sinceridad(Manos):
+    """No se dice «hecho» sin que haya cambiado nada."""
+    def flaw(self, action, target, facts, **found):
+        self.decide(action, target)
+        cases = Casos()
+        cases.rows['cve|x']['hechos'] = facts
+        cases.rows['cve|x']['decision'].update(found)
+        cases.save()
+        self.act()
+
+    def test_repeating_an_update_that_does_not_exist_is_not_done(self):
+        self.flaw('actualizar', 'openssh', dict(sistema=True, corregida=False), via='paquete')
+        self.assertEqual(self.did()['estado'], 'persona')
+        self.assertIn('no cambiaría nada', self.did()['que'])
+        self.flaw('actualizar', 'openssh', dict(sistema=True, corregida=True), via='paquete')
+        self.assertEqual(self.did()['estado'], 'hecho')
+
+    def test_what_a_card_already_removes_is_not_offered_twice(self):
+        self.state.setdefault('offers', {})['a'] = dict(kind='sobra', target='112', pin='zlib #abc', at=self.house.now + 9, made=self.house.now, text='x')
+        self.swap(type(self.bot), 'installed_packages', lambda *_: {'zlib'})
+        self.swap(type(self.bot), 'listed', lambda *_: [dict(fuente='x', componente=WEB, paquete='zlib')])
+        self.swap(type(self.bot), 'removal', lambda *_, **__: {'zlib'})
+        self.flaw('quitar', 'zlib', {})
+        self.assertEqual(self.did()['estado'], 'espera')
+        self.assertIn('Ya hay una limpieza preparada', self.did()['que'])
+
+    def test_what_does_not_affect_is_noted_and_says_nothing(self):
+        before = len(self.house.messages)
+        self.flaw('documentar', 'openssh', {})
+        self.assertEqual((self.did()['estado'], len(self.house.messages)), ('documentado', before))
+
+    def test_asking_you_says_why_and_what_was_ruled_out(self):
+        self.flaw('persona', 'x', {}, motivo='riesgo', vias=[dict(via='base', que='Otra imagen base', estado='no sirve', motivo='No existe', pruebas=[]),
+                                                             dict(via='mitigar', que='Mitigar', estado='sin estudiar', motivo='', pruebas=[])])
+        text = self.house.texts()[-1]
+        self.assertIn('Por qué hace falta:</b> Hay un riesgo que solo puedes asumir tú', text)
+        self.assertIn('Qué se ha descartado:</b> Otra imagen base: No existe', text)
 
 
 class Codigo(Manos):

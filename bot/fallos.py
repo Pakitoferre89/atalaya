@@ -141,6 +141,8 @@ def told(record, at, state, note=''):
 def present(record, rows, seen, at):
     """El fallo está: se ponen al día sus datos, que no son su identidad."""
     first = rows[0]
+    if record.get('estado') in CLOSED or record.get('versiones') != sorted({row['version'] for row in rows}) or record.get('corregida') != first['corregida']:
+        record.pop('aplica', None)          # lo que se demostró valía para lo que había entonces
     record.update(prioridad=first['prioridad'], corregida=first['corregida'], situacion=first['situacion'],
                   titulo=first['titulo'], fuente=first['fuente'], tipo=first['tipo'], sistema=first['sistema'],
                   versiones=sorted({row['version'] for row in rows}), imagen=seen['imagen'], visto=int(at))
@@ -302,6 +304,19 @@ def attempted(ct, names, what, at):
     here = [name for name in names if name in book]
     for name in here:
         book[name]['intentos'] = (book[name].get('intentos', []) + [[int(at), str(what)[:300]]])[-10:]
+    if here:
+        historial.write_atomic(path(ct, '-fichas'), json.dumps(dict(hora=int(at), fichas=book), ensure_ascii=False))
+
+
+def labelled(ct, labels, at):
+    """{clave: etiqueta o None}. Si nos afecta o no, con su prueba. No cambia el estado, la gravedad ni ningún total."""
+    book = records(ct)
+    here = {name: label for name, label in labels.items() if name in book and book[name]['estado'] not in CLOSED}
+    for name, label in here.items():
+        if label:
+            book[name]['aplica'] = label
+        else:
+            book[name].pop('aplica', None)
     if here:
         historial.write_atomic(path(ct, '-fichas'), json.dumps(dict(hora=int(at), fichas=book), ensure_ascii=False))
 

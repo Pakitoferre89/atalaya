@@ -19,7 +19,7 @@ from .telegram import keyboard
 from .textos import short
 
 KINDS_BACK = ('parches', 'app', 'imagen', 'desplegar', 'etiqueta', 'base', 'reconstruir', 'plataforma', 'propias', 'sobra',
-              'sistema', 'reversion')
+              'sistema', 'retroporte', 'reversion')
 SETTINGS = '/var/lib/atalaya/quitados-{}.tgz'       # la configuración de lo que se quita, dentro del CT
 SAVE = ("umask 077; mkdir -p /var/lib/atalaya; dpkg-query -W -f '${{Conffiles}}\\n' {names} 2>/dev/null | awk 'NF > 1 {{print $1}}' "
         '| tar czf {path} --ignore-failed-read -T - 2>/dev/null || true')
@@ -58,6 +58,8 @@ class Reversion:
                  and o.get('resultado') == 'hecho' and any(step == 'cambio' for step, _ in o['pasos'])]
         if self.version_ready(op, later):
             return op, 'version', []
+        if op.get('anteriores') and self.can_lower(op):
+            return op, 'retroporte', []
         if op.get('quitados') and self.packages_ready(op):
             return op, 'paquetes', []
         if op.get('snapshot') in re.findall(r'\bantes_\w+', self.node.pct('listsnapshot', str(op['ct']))):
@@ -101,6 +103,11 @@ class Reversion:
         elif how == 'paquetes':
             lines += [f"<b>Qué vuelve:</b> {html.escape(', '.join(op['quitados'])[:400])}, con su configuración.",
                       '<b>Datos:</b> no se toca ninguno.', '<b>Servicio:</b> no se corta.',
+                      '<b>Hasta cuándo:</b> mientras Debian siga publicando esas versiones.']
+        elif how == 'retroporte':
+            lines += [f"<b>Qué vuelve:</b> {html.escape(', '.join(op['anteriores'])[:400])}, las versiones normales de Debian. Se quita el repositorio de backports"
+                      + (f" y lo que trajo: {html.escape(', '.join(op['nuevos'])[:200])}" if op.get('nuevos') else '') + '.',
+                      '⚠️ <b>Vuelve también el fallo que corregía.</b>', '<b>Datos:</b> no se toca ninguno.', '<b>Servicio:</b> se reinicia el del paquete.',
                       '<b>Hasta cuándo:</b> mientras Debian siga publicando esas versiones.']
         else:
             made = dt.datetime.strptime(op['snapshot'][-12:], '%Y%m%d%H%M').timestamp()
@@ -169,7 +176,7 @@ class Reversion:
             raise Untouched('Ha cambiado algo desde que te lo expliqué. Pulsa otra vez «Volver atrás».')
         done.update(op=old, junto=later)
         op.step('preparar', deshace=[ident] + offer['junto'], manera=how)
-        return dict(version=self.back_to_version, paquetes=self.back_to_packages, snapshot=self.back_to_snapshot)[how](op, old, now)
+        return dict(version=self.back_to_version, paquetes=self.back_to_packages, retroporte=self.back_to_stable, snapshot=self.back_to_snapshot)[how](op, old, now)
 
     def back_to_version(self, op, old, now):
         kept, errors = old['vuelta'], (RuntimeError, OSError, subprocess.TimeoutExpired)

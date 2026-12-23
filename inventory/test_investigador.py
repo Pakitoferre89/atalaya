@@ -1,27 +1,35 @@
 """Qué se investiga, en qué orden y cuándo se da por resuelto, en la casa simulada."""
 import json
+import time
 import unittest
 from unittest import mock
 
 from test_fallos import scan
 from test_regresiones import Escenario, central
 from test_sincronia import Sincro, WEB
+from test_fuentes import reader
 from test_mecanico import call, done
 
 import historial
-from bot import fallos, investigador
+from bot import aplicabilidad, consultas, fallos, investigador
 from bot.investigador import Casos
+from bot.mecanico import Investigacion
 from bot.memoria import Memoria
+
+LOST = done(accion='persona', opinion='sin pistas', via='', motivo='agotado', falto='contexto: no se ve')
 
 
 class Vigia(Sincro):
     """La IA contesta lo que diga «answers»; nada de lo que haga toca un equipo."""
     def setUp(self):
         super().setUp()
-        self.answers, self.asked = [[done(accion='persona', confianza='sin pistas', via='')]], []
+        self.answers, self.asked = [[LOST]], []
         self.enterContext(mock.patch.dict(investigador.CFG, investigacion=dict(activa=True)))
         self.enterContext(mock.patch.object(type(self.bot), 'ask_ai', self.ai))
         self.enterContext(mock.patch.object(type(self.bot), 'own_errors', lambda *_: []))
+        self.read = reader()
+        self.enterContext(mock.patch.object(consultas.lector, 'Lector', lambda *_, **__: mock.Mock(read=lambda *a, **k: self.read(*a, **k))))
+        self.enterContext(mock.patch.object(Investigacion, 'unproven', lambda *_: ''))      # las pruebas de «Demostrar» sí lo exigen
 
     def ai(self, system, messages, tools):
         self.asked.append(messages)
@@ -123,7 +131,7 @@ class Resolver(Vigia):
         return next(c for c in self.cases().values() if c['clase'] == 'cve')
 
     def test_what_the_ai_decides_does_not_close_the_case(self):
-        self.answers = [[call('fallos', equipo='112', filtro='')], [done(accion='actualizar', via='paquete', confianza='confirmada')]]
+        self.answers = [[call('fallos', equipo='112', filtro='')], [done(accion='actualizar', via='paquete', opinion='convencida')]]
         self.think()
         self.assertEqual((self.flaw()['estado'], self.flaw()['decision']['accion']), ('decidida', 'actualizar'))
         self.assertEqual(Memoria().entries[self.flaw()['firma']]['estado'], 'hipotesis')
@@ -146,10 +154,19 @@ class Resolver(Vigia):
         self.assertEqual(len(self.asked), before)
         self.trivy = {WEB: ('a', scan(dict(zlib='1', curl='1'), [('zlib', 'CVE-1', 'CRITICAL', '2'), ('curl', 'CVE-2', 'HIGH', '9')]))}
         central.analyze(central.Node(), 112)        # ya hay corrección para la otra
-        self.answers = [[done(accion='persona', confianza='sin pistas', via='')]]
+        self.answers = [[LOST]]
         self.think(60)
         self.assertGreater(len(self.asked), before)
         self.assertEqual(Memoria().entries[self.flaw()['firma']]['estado'], 'invalidada')
+
+    def test_if_the_provider_says_when_it_comes_back_it_waits_until_then(self):
+        self.answers = [RuntimeError('la IA respondió 429 (vuelve en 9000 s): agotado')]
+        self.think()
+        self.think(8900)
+        self.assertEqual(len(self.asked), 1)
+        self.answers = [[LOST]]
+        self.think(200)
+        self.assertEqual(self.flaw()['estado'], 'decidida')
 
     def test_a_provider_that_does_not_answer_waits_longer_each_time_and_loses_nothing(self):
         self.answers = [RuntimeError('la IA respondió 503')]
@@ -162,7 +179,7 @@ class Resolver(Vigia):
         self.assertEqual(len(self.asked), 2)
         self.think(901)
         self.assertEqual(len(self.asked), 2)        # la segunda vez espera una hora
-        self.answers = [[done(accion='persona', confianza='sin pistas', via='')]]
+        self.answers = [[LOST]]
         self.think(3600)
         self.assertEqual(self.flaw()['estado'], 'decidida')
 
@@ -211,6 +228,104 @@ class Resolver(Vigia):
         cases.save()
         self.think(60)
         self.assertIn('Son pistas, no pruebas', self.asked[0][0]['content'])
+
+
+class Etiquetas(Vigia):
+    """«Nos afecta» y «no nos afecta» van con el fallo, no lo cierran y caducan solas."""
+    NOTE = 'Only a build with the musl libc library is affected by this problem'
+    URL = 'https://security-tracker.debian.org/tracker/CVE-1'
+
+    def setUp(self):
+        super().setUp()
+        self.answers = [[call('fallos', equipo='112', filtro='')], [done(accion='actualizar', via='paquete', opinion='convencida')]]
+
+    def label(self, **more):
+        self.think()
+        row = dict(ct=112, componente='web-1', cve='CVE-1', dictamen='no afecta', nivel='verificado', motivo='x', porque='y', cita=self.NOTE, fuente=self.URL, quien='Debian',
+                   huella=aplicabilidad.digest(dict(texto=self.NOTE)), consultado=1, condiciones=[dict(que='libc=musl', hallado='glibc', cumple=False)])
+        aplicabilidad.put([dict(row, **more)], set(self.bot.exploited()), self.house.now)
+        cases = Casos()
+        for case in cases.rows.values():
+            case['circunstancias'] = self.bot.circumstances(case)
+        cases.data['etiquetas'] = self.house.now
+        cases.save()
+
+    def tag(self):
+        return fallos.records(112)['web-1|zlib|CVE-1'].get('aplica')
+
+    def later(self, seconds, page=None, libc='glibc'):
+        self.read = lambda url, **_: dict(url=url, final=url, hora=1, texto=page or self.NOTE, enlaces=[], huella='x')
+        with mock.patch.object(aplicabilidad.Comprobador, 'c_libc', lambda *_: libc), \
+                mock.patch.object(consultas.fuentes.Fuentes, 'again', lambda s, url, about: dict(texto=self.read(url)['texto'])):
+            self.think(seconds)
+
+    def test_it_changes_no_state_no_severity_and_no_total(self):
+        self.think()
+        before = {k: (r['estado'], r['prioridad']) for k, r in fallos.records(112).items()}
+        self.label()
+        self.assertEqual({k: (r['estado'], r['prioridad']) for k, r in fallos.records(112).items()}, before)
+        self.assertEqual(self.tag()['nivel'], 'verificado')
+        self.assertNotIn(next(iter(self.cases().values()))['estado'], ('resuelta', 'sin objeto'))
+
+    def test_while_nothing_changes_it_stays_and_a_new_analysis_keeps_it(self):
+        self.label()
+        central.analyze(central.Node(), 112)
+        self.later(86401)
+        self.assertTrue(self.tag())
+
+    def test_it_goes_when_the_note_the_machine_or_kev_change_and_when_it_is_old(self):
+        for name, more in (('nota', dict(page='Now every build is affected by this problem')), ('equipo', dict(libc='musl'))):
+            with self.subTest(name):
+                self.label()
+                self.later(86401, **more)
+                self.assertIsNone(self.tag())
+        self.label()
+        self.state['kev2'] = ['CVE-1|112']
+        self.later(86401)
+        self.assertIsNone(self.tag())
+        self.label()
+        self.later(8 * 86400)
+        self.assertIsNone(self.tag())
+
+    def test_it_goes_with_another_version(self):
+        self.label()
+        self.trivy = {WEB: ('b', scan(dict(zlib='1.1', curl='1'), [('zlib', 'CVE-1', 'CRITICAL', '2')]))}
+        central.analyze(central.Node(), 112)
+        self.assertIsNone(self.tag())
+
+
+class DeNuevo(Vigia):
+    """Al cambiar la manera de investigar, lo de antes se repite una vez sin contarle lo que se concluyó."""
+
+    def test_the_old_conclusion_is_kept_apart_and_never_shown(self):
+        self.answers = [[call('fallos', equipo='112', filtro='')], [done(accion='actualizar', via='paquete', causa='SECRETO DE ANTES')]]
+        self.think()
+        name = next(iter(self.cases()))
+        cases = Casos()
+        cases.rows[name]['decision']['metodo'] = 1
+        cases.save()
+        self.asked.clear()
+        self.answers = [[call('fallos', equipo='112', filtro='')], [done(accion='actualizar', via='paquete', causa='Otra')]]
+        with mock.patch.dict(investigador.CFG, investigacion=dict(activa=True, al_dia=0, a_ciegas=5)):
+            self.think(60)                                      # tiene su propio límite
+            self.think(60)
+        case = self.cases()[name]
+        self.assertNotIn('SECRETO DE ANTES', json.dumps(self.asked))
+        self.assertEqual((case['decision']['causa'], case['antes'][0]['causa'], 'a_ciegas' in case), ('Otra', 'SECRETO DE ANTES', False))
+        before = len(self.asked)
+        self.think(60)
+        self.assertEqual(len(self.asked), before)               # una vez y ya
+
+    def test_what_is_repeated_leaves_the_ai_free_for_the_early_hours(self):
+        self.answers = [[call('fallos', equipo='112', filtro='')], [done(accion='actualizar', via='paquete', causa='x')]]
+        self.think()
+        cases = Casos()
+        next(iter(cases.rows.values()))['decision']['metodo'] = 1
+        cases.save()
+        self.asked.clear()
+        self.house.now += (4 - time.localtime(self.house.now).tm_hour) % 24 * 3600
+        self.think()
+        self.assertEqual(len(self.asked), 0)
 
 
 class Propios(unittest.TestCase):

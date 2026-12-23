@@ -12,6 +12,7 @@ root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root))
 from bot import consultas as c
 from historial import redact
+from test_fuentes import ID, reader
 
 OPS = [dict(id='a1', inicio=1798000000, fin=1798000900, ct=112, tipo='prueba', resultado='sin probar',
             texto='una orden tardó más de 900 s', pasos=[['snapshot', 1798000001], ['clon', 1798000002]])]
@@ -107,18 +108,46 @@ class Queries(unittest.TestCase):
             self.assertFalse(self.menu.answer('proyecto', dict(proyecto='web', ruta=path))[1], path)
         self.assertEqual(len(asked), 2)
 
+    def outside(self, **case):
+        self.read = reader()
+        return c.Consultas(self.bot, self.read, case=case)
+
     def test_only_the_identifier_of_a_cve_goes_outside(self):
-        asked = []
+        site = dict(ct=112, componente='Paquetes del CT', tipo='debian', cves={ID: 'baja'}, paquetes=['openssh-server'])
+        menu = self.outside(sitios=[site])
+        text, good = menu.answer('fuentes', dict(id=ID))
+        self.assertTrue(good)
+        self.assertTrue(text.startswith('F1 · Debian (manda'))          # quien compila lo instalado, primero
+        self.assertIn(f'https://security-tracker.debian.org/tracker/{ID}', text)
+        self.assertTrue(all(ID in url for url in self.read.asked))
+        self.assertFalse(menu.answer('fuentes', dict(id='https://example.com'))[1])
 
-        def fetch(url, limit=0):
-            asked.append(url)
-            return dict(id='CVE-2026-1234', summary='Falla', affected=[dict(package=dict(ecosystem='Debian:13', name='x'), ranges=[
-                dict(events=[dict(introduced='0'), dict(fixed='2.1')])])])
+    def test_your_names_do_not_go_outside_but_public_programs_do(self):
+        with mock.patch.dict(c.APPS, {'grafana': dict(repo='grafana/grafana')}, clear=True):
+            names = c.own_names([(100, 'grafana'), (112, 'mitienda')])
+        self.assertIn('mitienda', names)
+        self.assertIn('casa/web', names)
+        self.assertNotIn('grafana', names)
+        menu = self.outside()
+        for name, inputs in (('incidencias', dict(repositorio='casa/web', palabras='falla')), ('publicadas', dict(ecosistema='npm', paquete='casa')),
+                             ('incidencias', dict(repositorio='a/b', palabras='en 192.0.2.7'))):
+            self.assertFalse(menu.answer(name, inputs)[1], name)
+        self.assertEqual(self.read.asked, [])
 
-        text, _ = c.Consultas(self.bot, fetch).answer('cve', dict(id='CVE-2026-1234'))
-        self.assertIn('Debian:13 · x: corregido en 2.1', text)
-        self.assertEqual({url.rsplit('/', 1)[1] for url in asked}, {'CVE-2026-1234', 'DEBIAN-CVE-2026-1234'})
-        self.assertFalse(self.menu.answer('cve', dict(id='https://example.com'))[1])
+    def test_a_source_that_does_not_answer_is_not_a_no(self):
+        menu = c.Consultas(self.bot, reader(broken=('https',)))
+        text, good = menu.answer('fuentes', dict(id=ID))
+        self.assertFalse(good)
+        self.assertIn('NO HAN CONTESTADO', text)
+
+    def test_checking_a_condition_in_a_machine(self):
+        with mock.patch.object(c.fallos, 'read', lambda ct: dict(cobertura={'Paquetes del CT': dict(sistema='debian 13')})):
+            text, good = self.menu.answer('comprobar', dict(equipo='tienda', condiciones='libc=musl; distribucion=debian'))
+            self.assertTrue(good)
+            self.assertIn('libc=musl: no se cumple (hay glibc)', text)
+            self.assertIn('distribucion=debian: se cumple', text)
+            self.assertIn('No entiendo', self.menu.answer('comprobar', dict(equipo='tienda', condiciones='rm -rf /'))[0])
+            self.assertFalse(self.menu.answer('comprobar', dict(equipo='tienda/otro', condiciones='libc=musl'))[1])
 
     def test_it_can_read_the_code_of_atalaya_but_not_its_settings(self):
         text, good = self.menu.answer('atalaya', dict(texto='class Freno'))

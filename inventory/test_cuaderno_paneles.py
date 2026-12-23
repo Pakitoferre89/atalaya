@@ -9,25 +9,40 @@ import unittest
 from pathlib import Path
 
 from test_grafana_atalaya import HOSTS, atalaya, columna
+from test_afectados import book, label, row
 from test_grafana_estilo import Tabs
+
+from bot import afectados
 
 NOW = int(time.time())
 CASO = dict(que='zlib sin corrección <b>', equipo='archivos', clase='cve', estado='Sin solución segura', espera='Que se publique zlib 2', siguiente='Volver a mirar',
-            desde=NOW - 90000, inicio=NOW - 900, fin=NOW - 600, urgencia=9, veces=2, por='14 fallos', causa='No hay versión nueva', confianza='probable',
+            desde=NOW - 90000, inicio=NOW - 900, fin=NOW - 600, urgencia=9, veces=2, por='14 fallos', causa='No hay versión nueva', nivel='documentado', justifica='Lo dice Debian.', cita='<b>musl</b> only',
+            fuentes=[['Debian', 'https://security-tracker.debian.org/tracker/CVE-2026-0001', NOW - 700, True, 'only affects musl <script>'], ['Un foro', 'javascript:alert(2)', NOW - 700, False, '']],
+            leidas=5, aplica=[['CVE-2026-0001', 'no afecta', 'verificado', 'Solo con musl', 'archivos / web', 'libc=musl: hay glibc']], confirmar='Falta el 112',
+            verificar='Repetir el análisis', volver='El snapshot', quedan=3, falto='Una consulta que no existe. Ver la configuración', antes=[[NOW - 99999, 'confirmada', 'esperar', 'Lo de antes']],
             decision='Ninguna vía es segura', accion='esperar', pruebas=['paquetes'], vias=[['Quitarlo', 'no sirve', 'Lo usa un servicio']], fallos=14, consultas=6,
             url='javascript:alert(1)', historia=[[NOW - 900, 'investigando', '']], cerrada=False)
 CAMBIO = dict(hora=NOW - 500, equipo='tienda', que='Parches de Debian', quien='noche', quitados=0, criticos=0, dura=60, motivo='', resultado='hecho', texto='',
               versiones=['zlib 1 → 2'], comprobado='no', faltan=['CVE-2026-0001 en web'])
-SABER = dict(estado='Solución verificada', problema='Compiladores que sobran', causa='Una instalación', confianza='confirmada', accion='quitar', objetivo='gcc',
+SABER = dict(estado='Solución verificada', problema='Compiladores que sobran', causa='Una instalación', confianza='verificado', fuentes=[['Debian', 'https://www.debian.org/x']], accion='quitar', objetivo='gcc',
              solucion='Quitarlos', resultado='14 menos', hora=NOW, verificada=NOW, usos=2, intentos=1, vale=['sistema: Debian 12'])
 DIAS = [['2026-12-%02d' % n, n, n % 3, n % 2] for n in range(1, 15)]
 HOJAS = {
-    'hoy': dict(activas=0, abiertas=71, completadas=5, resueltos=2, eliminadas=165, verificar=1, bloqueados=3, aprobacion=4, reversiones=1, dias=DIAS, guardian='',
+    'hoy': dict(activas=0, abiertas=71, completadas=5, resueltos=2, eliminadas=165, verificar=1, bloqueados=3, aprobacion=4, reversiones=1, solas=3, terminadas=4, no_afectan=2, dias=DIAS, guardian='',
                 revision=0, repaso={}, investiga=True, actua=False),
-    'investigaciones': dict(filas=[CASO], abiertas=71, total=80, en_curso=0, completadas=5, resueltas=2, bloqueados=3, activa=True, actua=False),
+    'investigaciones': dict(filas=[CASO], abiertas=71, total=80, en_curso=0, completadas=5, resueltas=2, solas=3, terminadas=4, no_afectan=2, bloqueados=3, activa=True, actua=False),
     'reparacion': dict(filas=[CAMBIO], dias=DIAS, eliminadas=165, criticas=20, altas=60, solas=140, reaparecidas=1, revertidas=1, bien=30, mal=2, tiempo=7200, verificar=1,
                        sin_analizar=0, mitigadas=0, sin_correccion=300, vueltas=[dict(hora=NOW, que='CVE-2026-0002 en web', paquete='zlib')]),
-    'aprendizaje': dict(filas=[SABER], total=1, verificadas=1, reutilizadas=1, recurrentes=1, sin_solucion=1, invalidadas=0, revisar=0, hipotesis=0)}
+    'aprendizaje': dict(filas=[SABER], total=1, verificadas=1, reutilizadas=1, recurrentes=1, sin_solucion=1, invalidadas=0, revisar=0, hipotesis=0, huecos=[['Una prueba de funcionamiento', 2, ['zlib <i>']]],
+                        propuestas=[dict(sitio='docs.example.org', informacion='Opciones', insuficiente='No están', mantiene='Ejemplo', beneficio='Saberlo', validar='Su certificado', casos=['zlib'])],
+                        lecciones=[dict(fecha='2026-12-23', que='Un servicio no arranca en la prueba', faltaba='Contexto', mejora='Se compara con lo de antes', prueba='test_x', estado='cerrada')])}
+
+
+def fallos_de_prueba():
+    """La hoja «aplicables», con dos equipos y de todo."""
+    web = [row(aplica=label(), fixed='2'), row('CVE-2026-2', aplica=label('no afecta')), row('CVE-2026-3', aplica=label(level='contradictorio'))]
+    more = [row(f'CVE-2025-{n}', part='db', package=f'pg{n}', imagen='example/db:2') for n in range(200)]
+    return afectados.sheet({102: book(*web), 108: book(*more)}, {102: 'tienda', 108: 'blog'}.get, {102: 'mitienda'}, {'CVE-2026-1'})
 
 
 def setUpModule():
@@ -107,7 +122,8 @@ class Paneles(unittest.TestCase):
     def test_each_investigation_tells_the_whole_story(self):
         for movil in (False, True):
             out = self.dibuja('investigaciones', movil=movil)
-            for dicho in ('Por qué lo investiga', 'Causa probable, sin confirmar', 'Alternativas comprobadas', 'Lo usa un servicio', 'Qué espera', 'Qué ha decidido', 'Siguiente paso', 'Cronología'):
+            for dicho in ('Por qué lo investiga', 'Causa, según la investigación', 'Documentado', 'Lo dice Debian.', 'CVE-2026-0001: no afecta', 'hay glibc', 'only affects musl', 'Lo que falta por confirmar', 'Falta el 112',
+                          '3 CVE de este caso por mirar', 'Qué le ha faltado', 'Conclusiones anteriores', 'y 3 más', 'Cómo se vuelve atrás', 'Alternativas comprobadas', 'Lo usa un servicio', 'Qué espera', 'Qué ha decidido', 'Siguiente paso', 'Cronología'):
                 self.assertIn(dicho, out)
             self.assertIn('solo observa', out)
 
@@ -116,6 +132,8 @@ class Paneles(unittest.TestCase):
             out = self.dibuja('investigaciones', movil=movil)
             self.assertIn('zlib sin corrección &lt;b&gt;', out)
             self.assertNotIn('javascript:', out)
+            self.assertNotIn('<script>', out)
+            self.assertIn('href="https://security-tracker.debian.org/tracker/CVE-2026-0001"', out)
 
     def test_old_data_never_looks_current(self):
         for movil in (False, True):
@@ -132,9 +150,84 @@ class Paneles(unittest.TestCase):
             self.assertIn('No hay nada que investigar', self.dibuja('investigaciones', movil=movil, filas=[], activa=False))
             self.assertIn('apagada', self.dibuja('investigaciones', movil=movil, filas=[], activa=False))
 
+    def test_few_cases_are_counted_and_many_are_a_percentage(self):
+        for movil in (False, True):
+            for parte in ('hoy', 'investigaciones'):
+                self.assertIn('3 de 4', self.dibuja(parte, movil=movil))
+                self.assertIn('25 %', self.dibuja(parte, movil=movil, solas=5, terminadas=20))
+                self.assertIn('Ninguna terminada', self.dibuja(parte, movil=movil, solas=0, terminadas=0))
+
+    def test_it_says_what_is_missing_and_what_a_person_had_to_fix(self):
+        for movil in (False, True):
+            out = self.dibuja('aprendizaje', movil=movil)
+            for dicho in ('Una prueba de funcionamiento', 'zlib &lt;i&gt;', 'docs.example.org', 'espera tu autorización', 'Un servicio no arranca en la prueba', 'test_x'):
+                self.assertIn(dicho, out)
+            self.assertIn('Ninguna intervención apuntada', self.dibuja('aprendizaje', movil=movil, lecciones=[], huecos=[], propuestas=[]))
+
     def test_the_other_dashboards_do_not_carry_it(self):
         self.assertNotIn('cuaderno', re.sub(r"\n.*cuadernoMovil\(b, D\).*\n", '\n', atalaya.ui('nativo.js')))
         self.assertNotIn('.cuad', atalaya.estilos() + atalaya.estilos(movil=True))
+
+
+class Aplicables(Paneles):
+    """Seguridad › Nos afecta."""
+    @classmethod
+    def setUpClass(cls):
+        Tabs.setUpClass()
+        cls.antes = Tabs.new['infra-seguridad']
+        cls.pc = atalaya.panorama(json.loads(json.dumps(cls.antes)), 'infra-seguridad')
+        cls.movil = atalaya.movil(json.loads(json.dumps(cls.pc)))
+
+    def dibuja(self, hojas, movil=False, filtro=None):
+        lineas = [json.dumps(dict(x, tipo='aplicables', hora=NOW), ensure_ascii=False) for x in hojas]
+        frame = lambda ref: dict(refId=ref, fields=[columna('Time', 'time', list(range(len(lineas)))), columna('Line', 'string', lineas[::-1])])
+        lee = 'const x = JSON.parse(require("fs").readFileSync(0)), D = h.read(x);\n'
+        if not movil:
+            code = self.pc['spec']['elements']['atalaya-aplicables']['spec']['vizConfig']['spec']['options']['afterRender'].replace(atalaya.BOOT_APLICABLES, '')
+            return self.corre(code + lee + f"const v = leerHoja(D, 'aplicables'); process.stdout.write(render(D) + (v ? cuerpoAplicables(v, gruposAplicables(v), {json.dumps(filtro or {})}) : ''));", [frame(atalaya.HOJA)])
+        panel = self.movil['spec']['elements'][self.tabs(self.movil)['Nos afecta'][0]['spec']['element']['name']]['spec']
+        asked = next(q['spec'] for q in panel['data']['spec']['queries'] if 'tipo="aplicables"' in json.dumps(q, ensure_ascii=False).replace('\\"', '"'))
+        self.assertGreater(asked['query']['spec']['maxLines'], 5)
+        ficha = [dict(refId='ficha', fields=[columna('Time', 'time', [1]), columna('Value', 'number', [1], **HOSTS[0]['l'])])]
+        code = panel['vizConfig']['spec']['options']['afterRender'].replace(atalaya.BOOT_MOVIL, '')
+        return self.corre(code + lee + 'process.stdout.write(render(D, h, x, false, "") + cuerpos.map(c => c()).join(""));', [frame(asked['refId'])] + ficha)
+
+    def test_it_is_a_tab_of_its_own_and_the_rest_stays_as_it_was(self):
+        self.assertEqual(list(self.tabs(self.pc))[:2], ['Panorama', 'Nos afecta'])
+        self.assertEqual(list(self.tabs(self.movil)), list(self.tabs(self.pc)))
+        for title, items in self.tabs(self.antes).items():
+            self.assertEqual(self.tabs(self.pc)[title], items)
+
+    def test_the_figures_the_evidence_and_the_places(self):
+        for movil in (False, True):
+            for lineas in (afectados.pieces(fallos_de_prueba()), afectados.pieces(fallos_de_prueba(), 4000)):
+                out = self.dibuja(lineas, movil=movil)
+                for dicho in ('203', '201', 'Por determinar', 'Se contradicen', 'only affects musl', 'hay glibc', 'proyecto mitienda', 'example/web:1', 'CVE-2026-1', 'se está explotando'):
+                    self.assertIn(dicho, out)
+                self.assertNotIn('Falta una parte', out)
+
+    def test_a_missing_part_is_told(self):
+        lineas = afectados.pieces(fallos_de_prueba(), 4000)
+        for movil in (False, True):
+            self.assertIn('Falta una parte', self.dibuja(lineas[:-1], movil=movil))
+            self.assertNotIn('only affects musl', self.dibuja(lineas[1:], movil=movil))
+
+    def test_everything_asked_can_be_filtered_and_the_figures_follow(self):
+        lineas = afectados.pieces(fallos_de_prueba())
+        cifra = lambda out: re.findall(r'<b>([\d.]+)</b>|class="v[^"]*">([\d.]+)', out)
+        for filtro, dentro, fuera in ((dict(equipo='tienda'), 'zlib', 'pg7<'), (dict(componente='db'), 'pg7', 'CVE-2026-1<'), (dict(imagen='example/web:1'), 'zlib', 'pg7<'), (dict(proyecto='mitienda'), 'zlib', 'pg7<'),
+                                      (dict(paquete='pg7'), 'pg7', 'CVE-2025-8<'), (dict(texto='cve-2025-7'), 'CVE-2025-7', 'CVE-2025-8<'), (dict(estado='No nos afecta'), 'CVE-2026-2', 'CVE-2026-1<')):
+            with self.subTest(filtro=filtro):
+                out = self.dibuja(lineas, filtro=filtro).split('fallo a fallo')[-1]
+                self.assertIn(dentro, out)
+                self.assertNotIn(fuera, re.sub(r'<select.*?</select>', '', out, flags=re.S))
+                self.assertIn('Quitar filtros', out)
+        self.assertIn('Se muestran 120 grupos de 203', self.dibuja(lineas))
+        self.assertIn('Nada coincide', self.dibuja(lineas, filtro=dict(texto='no existe')))
+
+
+for name in [n for n in dir(Paneles) if n.startswith('test_') and n not in vars(Aplicables)]:
+    setattr(Aplicables, name, None)         # las de la clase de arriba son del otro panel
 
 
 if __name__ == '__main__':

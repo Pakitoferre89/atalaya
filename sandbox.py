@@ -22,6 +22,7 @@ import recuperacion
 MARK = 'atalaya-sandbox'        # va en la descripción del clon; solo se borra lo que la lleva
 PREFIX = 'sandbox-'
 RESERVE_MB = 2048               # sitio que queda libre aparte del clon
+SLOW = 6144                     # KiB/s al copiar un disco entero: que no lo noten los demás equipos
 BOOT = 60                       # segundos para que el clon arranque y sus servicios se asienten
 UNITS = {'M': 1, 'G': 1024, 'T': 1024 * 1024}
 
@@ -41,13 +42,17 @@ def storage(config):
 
 
 def network(config, up):
-    """La tarjeta de red del clon: sin la dirección ni la puerta del CT real, ni su MAC."""
+    """La tarjeta de red del clon: sin la dirección ni la puerta del CT real, ni su MAC.
+
+    Desconectada lleva una dirección de ejemplo que no va a ninguna parte: hay servicios (nmbd, de Samba)
+    que esperan a tener una y, sin ella, parecería que los ha roto el cambio que se prueba.
+    """
     found = re.search(r'^net0: *(\S+)', config, re.M)
     if not found:
         raise RuntimeError('el CT no tiene net0')
     keep = [part for part in found.group(1).split(',')
             if part.split('=')[0] not in ('ip', 'ip6', 'gw', 'gw6', 'hwaddr', 'link_down')]
-    return ','.join(keep + ['ip=dhcp'] + ([] if up else ['link_down=1']))
+    return ','.join(keep + (['ip=dhcp'] if up else ['ip=192.0.2.2/24', 'link_down=1']))
 
 
 def owned(config, token=''):
@@ -153,8 +158,8 @@ class Sandbox:
             self.node.snapshot(ct, snapshot)
             clone = int(self.node.host('pvesh', 'get', '/cluster/nextid').strip())
             note('clon', clon=clone)
-            self.node.pct('clone', str(ct), str(clone), '--full', '--snapname', snapshot,
-                          '--hostname', f'{PREFIX}{ct}', '--description', f'{MARK} {token}')
+            self.copy(ct, clone, ['--snapname', snapshot, '--hostname', f'{PREFIX}{ct}',
+                                  '--description', f'{MARK} {token}'])
             with politicas.grant(clone):
                 self.node.pct('set', str(clone), '--net0', network(config, up=False))
                 if plan.get('resources'):
@@ -184,6 +189,18 @@ class Sandbox:
         # «left»: hay algo que borrar todavía; el bot lo reintenta en cada vuelta
         # «log»: el final del registro de la orden que falló, para quien tenga que corregirla
         return dict(self.report(ok, tested, notes + left, began), left=bool(left), log=log)
+
+    def copy(self, ct, clone, options):
+        """El clon comparte el disco de la instantánea y solo guarda lo que cambia: segundos, sin copiar nada.
+
+        Copiarlo entero tenía el disco ocupado una hora. Donde no se puede compartir, se copia despacio.
+        """
+        try:
+            self.node.pct('clone', str(ct), str(clone), '--full', '0', *options)
+        except RuntimeError as exc:
+            if not re.search(r'linked clone', str(exc), re.I):
+                raise
+            self.node.pct('clone', str(ct), str(clone), '--full', '1', '--bwlimit', str(SLOW), *options)
 
     def settle(self, clone, config, plan):
         quiet = ['docker stop $(docker ps -q) 2>/dev/null || true']

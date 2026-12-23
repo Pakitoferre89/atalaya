@@ -2,21 +2,33 @@
 // bot/cuaderno.py; aquí se preparan una vez y los dibujan cuaderno-pc.js y cuaderno-movil.js.
 const HOJA = 'hoja-do-not-chunk', CADUCA = 7 * 3600;        // el bot repite cada hoja cada 6 horas aunque nada cambie
 const TONO_CASO = {'Investigando': 'viola', 'En marcha': 'info', 'Decidida': 'info', 'Te necesita': 'warn', 'Esperando': 'warn', 'Esperando a la IA': 'warn',
-  'En cola': 'idle', 'Ya no aplica': 'idle', 'Sin solución segura': 'viejo', 'No funcionó': 'bad', 'Resuelta y verificada': 'good'};
+  'En cola': 'idle', 'Ya no aplica': 'idle', 'Sin solución segura': 'viejo', 'No funcionó': 'bad', 'Resuelta y verificada': 'good', 'No nos afecta': 'good'};
 const TONO_SABER = {'Solución verificada': 'good', 'Hipótesis': 'info', 'No funcionó': 'bad', 'Ya no vale': 'idle'};
 const RESULTADO = {hecho: ['good', 'Aplicado'], revertida: ['viejo', 'Revertido por ti'], deshecho: ['viejo', 'Deshecho solo'], fallo: ['bad', 'Falló'], revisar: ['bad', 'Para revisar']};
 const DECIDE = {actualizar: 'Actualizar', reconstruir: 'Reconstruir la imagen', quitar: 'Quitarlo', cambiar_codigo: 'Proponer un cambio de código', esperar_propuesta: 'Esperar a otra propuesta',
-  repetir: 'Volver a probar', mitigar: 'Mitigarlo', corregir_atalaya: 'Corregir la propia Atalaya', esperar: 'Esperar: no hay salida segura', persona: 'Pedirte ayuda'};
+  repetir: 'Volver a probar', mitigar: 'Mitigarlo', corregir_atalaya: 'Corregir la propia Atalaya', esperar: 'Esperar: no hay salida segura', persona: 'Pedirte ayuda', documentar: 'Dejar demostrado que no nos afecta'};
+const CONFIANZA = {verificado: ['good', 'Verificado'], documentado: ['info', 'Documentado'], probable: ['warn', 'Probable'], contradictorio: ['bad', 'Contradictorio'], indeterminado: ['idle', 'Indeterminado'], confirmada: ['info', 'De antes, sin nivel']};
+const confia = (nivel, por) => nivel ? `<b class="nivel ${(CONFIANZA[nivel] || ['idle'])[0]}">${h.esc((CONFIANZA[nivel] || ['', nivel])[1])}</b> ${h.esc(por || '')}` : '';
+const leida = ([quien, url, hora, citada, cita]) => [`<b>${enlaceSeguro(url) ? `<a href="${h.esc(url)}" target="_blank" rel="noopener">${h.esc(quien)}</a>` : h.esc(quien)}</b> <em>${citada ? 'en ella se apoya' : 'consultada'} · ${fecha(hora)}</em>${cita ? `<span>«${h.esc(cita)}»</span>` : ''}`, citada];
+const respuesta = ([cve, dicho, nivel, motivo, donde, visto]) => [`<b>${h.esc(cve)}: ${h.esc(dicho)}</b> <em>${h.esc((CONFIANZA[nivel] || ['', nivel])[1].toLowerCase())} · ${h.esc(donde)}</em><span>${h.esc(motivo)}${visto ? ` ${h.esc(visto)}.` : ''}</span>`, nivel];
 const varios = (n, uno, mas) => `${n} ${n === 1 ? uno : mas}`;
 const dura = s => !s ? '—' : s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${h.num(s / 3600, 1).replace(',0', '')} h` : `${Math.round(s / 86400)} días`;
 const enlaceSeguro = url => /^(https:\/\/|\/d\/infra-)/.test(url || '') ? url : '';
 
 function leerHoja(D, parte) {
-  let v = null;
+  let v = null, trozos = [];
   for (const s of D[HOJA] || []) for (const linea of s.lines) {
-    try { const x = JSON.parse(linea); if (x.tipo === parte && (!v || x.hora > v.hora)) v = x; } catch { /* una línea rota no dice nada */ }
+    try {
+      const x = JSON.parse(linea);
+      if (x.tipo !== parte || v && x.hora < v.hora) continue;
+      if (!v || x.hora > v.hora) trozos = [];
+      trozos[x.trozo || 0] = v = x;
+    } catch { /* una línea rota no dice nada */ }
   }
-  return v;
+  if (!v || !v.trozos) return v;
+  if (!trozos[0]) return null;                 // la primera trae los nombres: sin ella no se entiende nada
+  const hay = trozos.filter(Boolean);
+  return {...trozos[0], grupos: hay.flatMap(x => x.grupos), falta: hay.length < v.trozos};
 }
 
 // Un apartado del detalle: título y texto ya preparado. Los vacíos no salen.
@@ -34,15 +46,22 @@ const PREPARA = {
     url: enlaceSeguro(r.url), boton: 'Abrir la propuesta',
     detalle: [
       ...apartado('Por qué lo investiga', h.esc(r.por)),
-      ...apartado(r.confianza === 'confirmada' ? 'Causa confirmada' : 'Causa probable, sin confirmar', h.esc(r.causa)),
+      ...apartado(r.cerrada ? 'Causa' : 'Causa, según la investigación', h.esc(r.causa)),
+      ...apartado('Confianza, la pone Atalaya', confia(r.nivel, r.justifica)),
+      ...apartado('Si nos afecta', lineas_((r.aplica || []).map(respuesta), x => x[1] === 'verificado' ? 'good' : x[1] === 'contradictorio' ? 'bad' : 'idle')),
       ...apartado('Qué ha decidido', r.accion ? `<b>${h.esc(DECIDE[r.accion] || r.accion)}.</b> ${h.esc(r.decision)}` : ''),
       ...apartado('Qué espera', h.esc(r.espera)),
       ...apartado('Siguiente paso', h.esc(r.siguiente)),
+      ...apartado('Cómo se verifica', h.esc(r.verificar)), ...apartado('Cómo se vuelve atrás', h.esc(r.volver)),
+      ...apartado('Lo que falta por confirmar', h.esc([r.confirmar, r.quedan ? `${varios(r.quedan, 'CVE', 'CVE')} de este caso por mirar.` : ''].filter(Boolean).join(' '))),
+      ...apartado('Qué le ha faltado', h.esc(r.falto)),
       ...apartado('Cuánto ha llevado', h.esc([r.fin ? dura(r.fin - r.inicio) : r.inicio ? `empezó el ${fecha(r.inicio)}` : '', r.consultas ? varios(r.consultas, 'consulta', 'consultas') : '',
         r.veces > 1 ? `${r.veces} veces investigado` : '', r.fallos > 1 ? `${r.fallos} fallos con la misma causa` : ''].filter(Boolean).join(' · ')))],
     lados: [
+      ...apartado('Fuentes', lineas_((r.fuentes || []).map(leida), x => x[1] ? 'good' : 'idle') + (r.leidas > (r.fuentes || []).length ? `<span class="muted">y ${r.leidas - r.fuentes.length} más</span>` : '')),
       ...apartado('Alternativas comprobadas', lineas_(r.vias.map(via), x => x[1] === 'sirve' ? 'good' : x[1] === 'no sirve' ? 'bad' : 'idle')),
       ...apartado('Pruebas en las que se apoya', lineas_(r.pruebas)),
+      ...apartado('Conclusiones anteriores', lineas_((r.antes || []).map(([hora, nivel, accion, causa]) => [`<time>${fecha(hora)}</time> <b>${h.esc(DECIDE[accion] || accion)}</b> <em>${h.esc((CONFIANZA[nivel] || ['', nivel])[1])}</em><span>${h.esc(causa)}</span>`]))),
       ...apartado('Cronología', lineas_(r.historia.map(pasoCaso)))]})),
   reparacion: v => v.filas.map(r => {
     const [tono, dicho] = RESULTADO[r.resultado] || ['idle', r.resultado], sinCumplir = r.comprobado === 'no';
@@ -59,13 +78,15 @@ const PREPARA = {
   aprendizaje: v => v.filas.map(r => ({
     k: `${r.problema}|${r.hora}`, tono: TONO_SABER[r.estado] || 'info', titulo: r.problema, sub: r.objetivo, estado: r.estado,
     grupo: r.estado === 'Solución verificada' ? 'Verificadas' : r.estado === 'Hipótesis' ? 'Hipótesis' : 'Descartadas', cuando: fecha(r.hora), nota: r.usos ? `ha dado una pista ${varios(r.usos, 'vez', 'veces')}` : '', url: '',
-    detalle: [...apartado(r.confianza === 'confirmada' ? 'Causa confirmada' : 'Causa probable, sin confirmar', h.esc(r.causa)), ...apartado('Solución', h.esc(r.solucion)), ...apartado('Cómo se comprobó', h.esc(r.resultado))],
-    lados: [...apartado('Solo vale si', lineas_(r.vale)),
+    detalle: [...apartado('Causa', h.esc(r.causa)), ...apartado('Confianza', confia(r.confianza)), ...apartado('Solución', h.esc(r.solucion)), ...apartado('Cómo se comprobó', h.esc(r.resultado))],
+    lados: [...apartado('Solo vale si', lineas_(r.vale)), ...apartado('Fuentes que sirvieron', lineas_((r.fuentes || []).map(([quien, url]) => [enlaceSeguro(url) ? `<a href="${h.esc(url)}" target="_blank" rel="noopener">${h.esc(quien)}</a>` : h.esc(quien)]))),
       ...apartado('Historial', h.esc([r.verificada ? `verificada el ${fecha(r.verificada)}` : 'sin verificar', r.intentos ? varios(r.intentos, 'intento', 'intentos') : ''].filter(Boolean).join(' · ')))]}))
 };
 
 // Las cifras de cada hoja. La primera es la que importa.
 const GUARDIAN = {vigilando: ['info', 'Vigilando'], tranquilo: ['good', 'Tranquilo'], recuperado: ['viejo', 'Recuperó'], bloqueado: ['bad', 'Te necesita'], apagado: ['idle', 'Apagado']};
+// Con pocas terminadas, un porcentaje engaña: se dice cuántas de cuántas.
+const porSiSola = v => !v.terminadas ? 'Ninguna terminada' : v.terminadas < 10 ? `${v.solas} de ${v.terminadas}` : `${h.num(v.solas * 100 / v.terminadas)} %`;
 const CUENTAS = {
   hoy: v => [
     {label: 'Fallos eliminados y verificados', v: v.eliminadas, tono: v.eliminadas ? 'good' : '', nota: 'en 30 días', icon: 'shield', va: 'Autorreparación'},
@@ -73,12 +94,12 @@ const CUENTAS = {
     {label: 'Esperan tu botón', v: v.aprobacion, tono: v.aprobacion ? 'warn' : '', nota: 'en Telegram', icon: 'bolt'},
     {label: 'Bloqueados', v: v.bloqueados, tono: v.bloqueados ? 'warn' : '', nota: 'sin salida por ahora', icon: 'alert', va: 'Investigaciones'}],
   hoy2: v => [
-    {label: 'Problemas resueltos', v: v.resueltos}, {label: 'Investigaciones completadas', v: v.completadas}, {label: 'Pendientes de verificar', v: v.verificar, tono: v.verificar ? 'viola' : ''},
+    {label: 'Resueltas sin intervención', texto: porSiSola(v), tono: v.solas ? 'good' : ''}, {label: 'Problemas resueltos', v: v.resueltos}, {label: 'Investigaciones completadas', v: v.completadas}, {label: 'Pendientes de verificar', v: v.verificar, tono: v.verificar ? 'viola' : ''},
     {label: 'Reversiones', v: v.reversiones, tono: v.reversiones ? 'viejo' : ''}, {label: 'Guardián', texto: (GUARDIAN[v.guardian] || [])[1] || 'Sin instalar', tono: (GUARDIAN[v.guardian] || ['idle'])[0]},
     {label: 'Última revisión', texto: v.revision ? fecha(v.revision) : 'Todavía ninguna'}],
   investigaciones: v => [
     {label: 'Abiertas', v: v.abiertas}, {label: 'En curso ahora', v: v.en_curso, tono: v.en_curso ? 'viola' : ''}, {label: 'Bloqueadas', v: v.bloqueados, tono: v.bloqueados ? 'warn' : ''},
-    {label: 'Completadas', v: v.completadas}, {label: 'Resueltas y verificadas', v: v.resueltas, tono: v.resueltas ? 'good' : ''}],
+    {label: 'Completadas', v: v.completadas}, {label: 'Sin intervención, 30 días', texto: porSiSola(v), tono: v.solas ? 'good' : ''}, {label: 'Demostrado que no nos afecta', v: v.no_afectan ?? 0}, {label: 'Resueltas y verificadas', v: v.resueltas, tono: v.resueltas ? 'good' : ''}],
   reparacion: v => [
     {label: 'Cambios correctos', v: v.bien, tono: v.bien ? 'good' : ''}, {label: 'Fallidos', v: v.mal, tono: v.mal ? 'bad' : ''}, {label: 'Tiempo medio de resolución', texto: dura(v.tiempo)},
     {label: 'Pendientes de verificar', v: v.verificar, tono: v.verificar ? 'viola' : ''}, {label: 'Reaparecidas', v: v.reaparecidas, tono: v.reaparecidas ? 'bad' : ''}, {label: 'Revertidas', v: v.revertidas, tono: v.revertidas ? 'viejo' : ''},
@@ -114,3 +135,12 @@ function repaso(v) {
       r.resueltas && [varios(r.resueltas, 'investigación resuelta', 'investigaciones resueltas'), 'good'], ...(r.sin_ejecutar || []).map(t => [t, 'warn'])].filter(Boolean),
     pendientes: r.pendientes || [], total: r.total || 0};
 }
+
+// Lo que falta para resolver más: huecos, fuentes propuestas y lo que tuvo que arreglar una persona.
+const punto_ = t => { const x = String(t || '').trim(); return x && !/[.!?…]$/.test(x) ? x + '.' : x; };
+const MEJORAS = {
+  huecos: v => (v.huecos || []).map(([que, n, casos]) => [`<b>${h.esc(que)}</b> <em>${varios(n, 'investigación', 'investigaciones')}</em><span>${h.esc(casos.join(' · '))}</span>`]),
+  propuestas: v => (v.propuestas || []).map(p => [`<b>${h.esc(p.sitio)}</b> <em>espera tu autorización · la pide en ${varios(p.casos.length, 'investigación', 'investigaciones')}</em><span>${h.esc(punto_(p.informacion))}</span><span>Por qué no basta lo que hay: ${h.esc(punto_(p.insuficiente))}</span><span>La mantiene: ${h.esc(punto_(p.mantiene))} Aporta: ${h.esc(punto_(p.beneficio))}</span><span>Cómo validarla: ${h.esc(punto_(p.validar))}</span>`]),
+  lecciones: v => (v.lecciones || []).map(l => [`<b>${h.esc(l.que)}</b> <em>${h.esc(l.fecha.split('-').reverse().join('/'))} · ${l.estado === 'cerrada' ? 'mejorado' : 'pendiente'}</em><span>Faltaba: ${h.esc(punto_(l.faltaba))}</span><span>Mejora: ${h.esc(punto_(l.mejora || 'por hacer'))}</span>${l.prueba ? `<span>Prueba: ${h.esc(l.prueba)}</span>` : ''}`])
+};
+const TITULO_MEJORA = {huecos: ['Qué le falta para resolver más', 'Nada apuntado todavía.'], propuestas: ['Fuentes que propone añadir', 'Ninguna. Añadir una siempre necesita tu autorización.'], lecciones: ['Lo que tuvo que arreglar una persona', 'Ninguna intervención apuntada.']};

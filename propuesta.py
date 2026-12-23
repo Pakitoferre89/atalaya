@@ -342,6 +342,13 @@ def diagnose(evidence, ai):
     return re.split(r'<(?:invoke|tool_call|function)', text)[0].strip()[:1500]
 
 
+def when_back(exc, detail):
+    """« (vuelve en 600 s)» si se ha llegado al límite de uso y dice hasta cuándo."""
+    found = re.search(r'"retry_after":\s*(\d+)', detail)
+    wait = found[1] if found else str((exc.headers or {}).get('retry-after') or '')
+    return f' (vuelve en {wait} s)' if exc.code == 429 and wait.isdigit() else ''
+
+
 def ask(body, ai, timeout):
     """Una consulta al servidor de IA. La clave va en la cabecera y no sale de este equipo."""
     request = urllib.request.Request(
@@ -353,7 +360,7 @@ def ask(body, ai, timeout):
             return json.load(response)
     except urllib.error.HTTPError as exc:
         detail = ' '.join(exc.read().decode('utf-8', 'replace').split())
-        raise RuntimeError(f'la IA respondió {exc.code}: {detail[:200]}') from exc
+        raise RuntimeError(f'la IA respondió {exc.code}{when_back(exc, detail)}: {detail[:200]}') from exc
 
 
 def think(text, ai):

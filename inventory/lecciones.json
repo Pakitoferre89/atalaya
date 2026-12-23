@@ -1,0 +1,114 @@
+[
+ {
+  "fecha": "2026-12-23",
+  "que": "Un fallo de OpenSSH que se está explotando no afectaba a los paquetes de Debian, y la investigación propuso cambiarlos sin saberlo",
+  "falta": "documentacion",
+  "faltaba": "Recibía enlaces oficiales pero no podía abrirlos, y ninguna regla le pedía mirar qué dice quien mantiene el paquete.",
+  "mejora": "Lee las fuentes oficiales desde una jaula y no puede concluir sobre un fallo grave sin haber leído a quien mantiene el paquete.",
+  "prueba": "examen: nota",
+  "casos": [
+   "cve|equipos|openssh"
+  ],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Una conclusión decía «confirmada» solo porque la IA estaba segura",
+  "falta": "regla",
+  "faltaba": "Un criterio que no dependiera de su opinión.",
+  "mejora": "El nivel de confianza lo pone Atalaya con las evidencias guardadas.",
+  "prueba": "examen: contradiccion",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Pedía ayuda a una persona sin haber estudiado todas las salidas",
+  "falta": "razonamiento",
+  "faltaba": "La misma exigencia que ya tenía para decir «esperar».",
+  "mejora": "Para pedir ayuda tiene que estudiar cada vía y decir el motivo y qué le ha faltado.",
+  "prueba": "test_mecanico.Demostrar.test_calling_a_person_needs_a_reason_and_what_was_missing",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Dio por hecha una actualización que no había cambiado nada",
+  "falta": "regla",
+  "faltaba": "Comprobar que la distribución tenía de verdad una versión que lo corrige.",
+  "mejora": "Si no hay versión corregida lo dice, y ofrece una versión de backports ensayada, con botón.",
+  "prueba": "test_ejecutor.Sinceridad.test_repeating_an_update_that_does_not_exist_is_not_done",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Al llegar al límite de uso de la IA volvía a preguntar a ciegas",
+  "falta": "informacion",
+  "faltaba": "La hora de vuelta venía en la respuesta y se perdía por el camino.",
+  "mejora": "Espera hasta la hora que dice el proveedor.",
+  "prueba": "test_investigador.Resolver.test_if_the_provider_says_when_it_comes_back_it_waits_until_then",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "El ensayo de una actualización se descartaba porque un servicio de red no arrancaba en el clon",
+  "falta": "prueba",
+  "faltaba": "La IA acertó con la causa, pero no podía demostrarla: el clon no tenía dirección de red y la pieza que lo decide está protegida.",
+  "mejora": "El clon, siempre desconectado, lleva una dirección de ejemplo. Se comprobó en dos clones iguales: sin ella el servicio falla y con ella arranca.",
+  "prueba": "test_sandbox.Cycle.test_unplugged_it_has_an_address_that_goes_nowhere_so_that_network_services_start",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Un ensayo copiaba entero el disco de un equipo grande y dejaba lentos a los demás durante una hora",
+  "falta": "regla",
+  "faltaba": "La carga del procesador se vigilaba antes de empezar, pero nadie miraba cuánto disco gasta la propia prueba.",
+  "mejora": "El clon comparte el disco de la instantánea y solo guarda lo que cambia. Donde no se puede, se copia con un límite de velocidad.",
+  "prueba": "test_sandbox.Cycle.test_the_clone_shares_the_disk_of_a_fresh_snapshot_and_has_its_mark",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Una copia cortada dejó el equipo original con un candado y una instantánea",
+  "falta": "operacion",
+  "faltaba": "La prueba ya constaba como terminada, así que nadie volvía a mirar lo que había dejado.",
+  "mejora": "Lo que deja una prueba cerrada se revisa en cada vuelta hasta que no queda nada, y una copia no se da por acabada mientras siga escribiendo.",
+  "prueba": "test_politicas.Copias.test_what_a_failed_copy_left_is_removed_even_though_its_trial_is_closed",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "La IA encontraba la solución y aun así pedía que interviniera una persona",
+  "falta": "razonamiento",
+  "faltaba": "Confundía necesitar un permiso con no saber resolverlo.",
+  "mejora": "Si una vía sirve tiene que elegirla: el ensayo en un clon y el botón los pone Atalaya. Y antes de escribir código mira si una propuesta abierta ya trae el arreglo.",
+  "prueba": "test_mecanico.NoRendirse.test_needing_permission_is_not_a_reason_to_give_up_if_a_way_works",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Un backport que se reparte en más piezas que la versión normal no se podía instalar",
+  "falta": "prueba",
+  "faltaba": "Solo se había probado con órdenes simuladas, y el repositorio quedaba cerrado también a las piezas nuevas del mismo paquete.",
+  "mejora": "Se admite lo que sale de ese mismo paquete fuente, la tarjeta dice qué se añade y volver atrás lo quita. La prueba de SSH entiende también cómo escribe su configuración la versión nueva.",
+  "prueba": "test_retroportes.ConBoton.test_a_new_piece_that_the_same_source_brings_is_told_and_leaves_with_the_way_back",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "El panel decía que no había ninguna lección cuando sí las había",
+  "falta": "prueba",
+  "faltaba": "Las pruebas del panel usaban datos inventados y nadie leía el archivo de verdad.",
+  "mejora": "Se lee el archivo real en las pruebas, y si no se puede leer se nota en vez de decir que está vacío.",
+  "prueba": "test_lecciones.Lecciones.test_the_panel_and_the_count_read_the_real_file",
+  "casos": [],
+  "estado": "cerrada"
+ }
+]

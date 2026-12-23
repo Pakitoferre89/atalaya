@@ -10,6 +10,11 @@ const listaCuaderno = (b, parte, v) => {
     <div class="dentro"><dl class="ayuda">${[...f.detalle, ...f.lados].map(([t, d]) => `<dt>${h.esc(t)}</dt><dd>${d}</dd>`).join('')}</dl>${f.url ? ancla(f.url, 'abrir', h.esc(f.boton)) : ''}</div></details></li>`),
     {estados: [...new Set(filas.map(f => f.estado))].slice(0, 8), cuenta: true}) + (cortada(v) ? `<p class="nada">${cortada(v)}</p>` : '');
 };
+// Miles de fallos: cada ficha se escribe al abrirla. El buscador de la página mira CVE, paquete, equipo, contenedor, imagen y proyecto.
+const listaAplicables = (b, v) => listado(b, 'filas', gruposAplicables(v).map(filaAplicable).map(f => `<li class="${tonoMovil(f.tono)}" data-fila="${h.esc(f.estado)}" data-texto="${h.esc(f.texto)}"><details data-k="${h.esc(f.k)}" data-cuerpo="${
+  cuerpos.push(() => `<div class="dentro"><dl class="ayuda">${[...f.detalle(), ...f.lados()].map(([t, d]) => `<dt>${h.esc(t)}</dt><dd>${d}</dd>`).join('')}</dl></div>`) - 1}"><summary>${
+  cara(icoCaso[f.tono] || 'info', tonoMovil(f.tono), f.titulo, h.esc([f.sub, f.cuando, f.nota, f.estado].join(' · ')))}</summary></details></li>`),
+  {estados: [...DICTAMEN.map(d => d[1]), 'Se contradicen'], cuenta: true});
 const diasMovil = (v, titulo) => bloque({titulo}, columnasDias(v.dias));
 
 const CUADERNO = {
@@ -24,7 +29,8 @@ const CUADERNO = {
     + diasMovil(v, 'Por día · 30 días') + `<section class="card cifras"><div class="rejilla">${CUENTAS.reparacion(v).map(c => dato(cifraMovil(c))).join('')}</div>${ancla('/d/infra-seguridad', 'abrir', 'Ver los que quedan en Seguridad')}</section>`
     + (v.vueltas.length ? bloque({titulo: 'Han vuelto'}, `<ul class="filas">${v.vueltas.map(x => `<li class="bad"><div class="ficha">${cara('aviso', 'bad', x.que, h.esc(`${x.paquete} · ${fecha(x.hora)}`))}</div></li>`).join('')}</ul>`) : '')
     + listaCuaderno({...b, titulo: 'Correcciones realizadas'}, 'reparacion', v),
-  aprendizaje: (v, b) => cifras(CUENTAS.aprendizaje(v).map(cifraMovil)) + listaCuaderno({...b, titulo: 'Lo que recuerda'}, 'aprendizaje', v)
+  aprendizaje: (v, b) => cifras(CUENTAS.aprendizaje(v).map(cifraMovil)) + Object.entries(TITULO_MEJORA).map(([k, [titulo, nada]]) => bloque({titulo}, `<dl class="ayuda"><dd>${lineas_(MEJORAS[k](v)) || nada}</dd></dl>`)).join('') + listaCuaderno({...b, titulo: 'Lo que recuerda'}, 'aprendizaje', v),
+  aplicables: (v, b) => incompleta(v) + cifras(cifrasAplicables(v.totales).map(cifraMovil)) + `<section class="card cifras"><div class="rejilla">${detalleAplicables(v.totales).map(c => dato(cifraMovil(c))).join('')}</div></section>` + listaAplicables({...b, titulo: 'Fallo a fallo'}, v)
 };
 function cuadernoMovil(b, D) {
   const v = leerHoja({[HOJA]: D[b.cfg.ref]}, b.cfg.parte);

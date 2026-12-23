@@ -30,7 +30,11 @@ const PARTES = {
       <section class="card">${tira(CUENTAS.reparacion(v))}</section></div>
     ${v.vueltas.length ? `<section class="card aviso bad"><b>${varios(v.vueltas.length, 'fallo ha vuelto', 'fallos han vuelto')}</b><span>${v.vueltas.map(x => `${h.esc(x.que)} (${h.esc(x.paquete)}), ${fecha(x.hora)}`).join(' · ')}</span></section>` : ''}
     ${listaPc('reparacion', v, 'Correcciones realizadas')}`,
-  aprendizaje: v => `<section class="card">${tira(CUENTAS.aprendizaje(v))}</section>${listaPc('aprendizaje', v, 'Lo que recuerda')}`
+  aprendizaje: v => `<section class="card">${tira(CUENTAS.aprendizaje(v))}</section><div class="mejoras">${Object.entries(TITULO_MEJORA).map(([k, [titulo, nada]]) => {
+      const filas = MEJORAS[k](v);
+      return `<section class="card bloque"><header>${h.icon('spark')}<span>${titulo}</span>${filas.length ? `<small>${filas.length}</small>` : ''}</header>${lineas_(filas) || `<p class="muted">${nada}</p>`}</section>`;
+    }).join('')}</div>${listaPc('aprendizaje', v, 'Lo que recuerda')}`,
+  aplicables: v => incompleta(v) + '<div class="aplicables"></div>'
 };
 
 function render(D) {

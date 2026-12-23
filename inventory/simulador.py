@@ -34,7 +34,7 @@ def sin_jaula(command, stdin='', folder=None, **_):
     return json.dumps(code.FUNCTIONS[command[-1]](json.loads(stdin)))
 
 
-cerebro.cage = sin_jaula
+jaula_de_verdad, cerebro.cage = cerebro.cage, sin_jaula
 *rest, _, step = ajustes.calm.__defaults__
 ajustes.load5 = lambda *_: 0.0          # la carga de quien prueba no cuenta
 ajustes.calm.__defaults__ = (*rest, ajustes.load5, step)
@@ -497,6 +497,10 @@ class Casa:
             return ''
         if 'docker ps --format' in line:
             return ''.join(name + '\n' for name in alive)
+        if 'docker start' in line:
+            for item in machine['containers'].values():
+                item.update(state='running', made=self.now)
+            return ''
         if 'docker stop' in line:
             for item in machine['containers'].values():
                 item['state'] = 'exited'

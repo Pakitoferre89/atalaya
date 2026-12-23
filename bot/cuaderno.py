@@ -6,15 +6,17 @@ lo que un análisis posterior ha demostrado; lo deshecho y lo que ha vuelto se d
 """
 import json
 import time
+from pathlib import Path
 
 import historial
 
-from . import fallos, sincronia
+from . import afectados, fallos, sincronia
 from .actividad import OWN, title
-from .comun import AGENTS
+from .comun import AGENTS, DEPLOY
 from .autocorreccion import Correcciones
 from .ejecutor import Acciones
 from .investigador import CLOSED, SETTLED, Casos, limits
+from .mecanico import GAPS
 from .memoria import STATES, Memoria
 
 DAY, MONTH = 86400, 30 * 86400
@@ -23,7 +25,8 @@ SHOWN, SHOWN_OPS = 60, 40
 REVIEW_AT = (8, 30)
 LATE = dict(analisis=30 * 3600, agentes=30 * 3600)
 TIMERS = ('analisis-cve.timer', 'analisis-cve-parches.timer', 'analisis-cve-nuevos.timer')
-WAITING = {'persona': 'Te necesita', 'espera': 'Esperando', 'agotada': 'Sin solución segura', 'fallo': 'No funcionó', 'hecho': 'En marcha'}
+WAITING = {'persona': 'Te necesita', 'espera': 'Esperando', 'agotada': 'Sin solución segura', 'fallo': 'No funcionó', 'hecho': 'En marcha', 'documentado': 'No nos afecta'}
+LESSONS = Path(__file__).resolve().parent.parent / 'inventory/lecciones.json'       # lo que hizo falta que arreglara una persona
 STOPPED = ('Te necesita', 'Sin solución segura', 'Esperando', 'No funcionó')
 
 
@@ -67,7 +70,46 @@ def situation(case, act, acting):
     return 'Decidida', '' if acting else 'Solo observa: todavía no actúa', short(found.get('explicacion'), 300)
 
 
-def investigations(cases, actions, now, acting=False):
+def answers(found, names):
+    """Lo concluido de cada CVE, junto donde es lo mismo: [cve, dictamen, nivel, motivo, dónde, comprobado]."""
+    groups = {}
+    for row in found.get('aplica') or []:
+        checks = '; '.join(f"{c['que']}: hay {c['hallado']}" for c in row['condiciones'] if c['hallado'] is not None)
+        place = names(row['ct']) + ('' if row['componente'] in ('Paquetes del CT', 'Programas a mano') else f" / {row['componente']}")
+        groups.setdefault((row['cve'], row['dictamen'], row['nivel'], short(row['motivo'], 220), short(checks, 260)), []).append(place)
+    return [[*key[:4], short(', '.join(places), 200), key[4]] for key, places in groups.items()][:24]
+
+
+def evidence(found, names):
+    """Lo que sostiene una conclusión: qué se leyó, la frase citada, qué se ha comprobado y qué falta."""
+    quotes = {row['fuente']: row['cita'] for row in found.get('aplica') or [] if row.get('cita') and row.get('fuente')}
+    read = [[d['quien'], d['url'], d['hora'], bool(d['citada']), short(quotes.get(d['url']), 320)] for d in found.get('fuentes') or []]
+    gap = found.get('falto') or []
+    return dict(nivel=found.get('confianza', ''), justifica=short(found.get('justifica'), 240), cita=short(found.get('cita'), 320), fuentes=read[:12], leidas=len(read),
+                aplica=answers(found, names), confirmar=short(found.get('por_confirmar'), 300), verificar=short(found.get('verificar'), 300), volver=short(found.get('volver'), 300),
+                quedan=found.get('quedan', 0), falto=f"{GAPS[gap[0]]}. {short(gap[1], 200)}" if gap and gap[0] in GAPS else '')
+
+
+def unaided(cases, operations, lessons, now):
+    """De las investigaciones terminadas en 30 días, las que acabaron con la solución demostrada sin que nadie tocara nada.
+
+    Un botón cuenta como intervención, y que alguien arreglara Atalaya para conseguirlo, también. Lo que «no nos afecta»
+    va aparte, y lo que retira la base de Trivy no es mérito de nadie."""
+    helped, done, good, apart = {name for row in lessons for name in row.get('casos', ())}, 0, 0, 0
+    for name, case in cases.items():
+        if not case.get('decision') or case['estado'] not in ('resuelta', *SETTLED) or now - case.get('fin', 0) > MONTH:
+            continue
+        if case['estado'] != 'resuelta' and case['decision']['accion'] == 'documentar':
+            apart += 1
+            continue
+        done += 1
+        pressed = any(op.get('quien') == 'boton' and op.get('ct') in case.get('cts', ()) and case['desde'] <= op.get('fin', 0) <= case['fin'] + DAY
+                      and op.get('resultado') == 'hecho' for op in operations)
+        good += case['estado'] == 'resuelta' and not pressed and name not in helped
+    return dict(terminadas=done, solas=good, no_afectan=apart)
+
+
+def investigations(cases, actions, now, acting=False, names=str):
     """Las abiertas, primero lo que se está mirando, y después las últimas cerradas."""
     out = []
     for name, case in cases.items():
@@ -78,10 +120,11 @@ def investigations(cases, actions, now, acting=False):
         out.append(dict(
             que=short(case['que'], 200), equipo=short(case['equipo'], 120), clase=case['clase'], estado=state, espera=waits, siguiente=after,
             desde=case['desde'], inicio=begun, fin=ended if ended >= begun else 0, urgencia=case.get('urgencia', 0), veces=case.get('veces', 0),
-            por=short(case.get('datos'), 400), causa=short(found.get('causa'), 500), confianza=found.get('confianza', ''),
+            por=short(case.get('datos'), 400), causa=short(found.get('causa'), 500), 
             decision=short(found.get('explicacion'), 500), accion=found.get('accion', ''), pruebas=[short(p, 90) for p in found.get('pruebas', [])[:6]],
             vias=[[v['que'], v['estado'], short(v['motivo'], 180)] for v in case.get('vias') or [] if v['estado'] != 'sin estudiar'],
-            fallos=len(case.get('claves', [])), consultas=case.get('consultas', 0), url=act.get('url', ''),
+            antes=[[a.get('fin', 0), a.get('confianza', ''), a.get('accion', ''), short(a.get('causa') or a.get('explicacion'), 300)] for a in case.get('antes', [])[-2:]],
+            **evidence(found, names), fallos=len(case.get('claves', [])), consultas=case.get('consultas', 0), url=act.get('url', ''),
             historia=[[at, what, short(note, 100)] for at, what, note in case.get('historia', [])[-8:]], cerrada=case['estado'] in CLOSED))
     rank = {'Investigando': 0, 'Te necesita': 1, 'En marcha': 2}
     out.sort(key=lambda r: (r['cerrada'], -r['fin'] if r['cerrada'] else rank.get(r['estado'], 3), -r['urgencia']))
@@ -147,9 +190,23 @@ def own_repairs(rows, now):
             for row in rows.values() if row['estado'] in results and row.get('fin') and now - row['fin'] < MONTH]
 
 
+def missing(cases):
+    """Lo que ha faltado para resolver, contado, y las fuentes que la IA propone añadir, juntas las repetidas."""
+    gaps, sites = {}, {}
+    for case in cases.values():
+        gap = (case.get('decision') or {}).get('falto') or []
+        if gap and case['estado'] not in CLOSED:
+            gaps.setdefault(GAPS.get(gap[0], gap[0]), []).append(short(case['que'], 120))
+        for row in case.get('faltan', []):
+            mine = sites.setdefault(row['sitio'], dict({k: short(v, 300) for k, v in row.items()}, casos=[]))
+            mine['casos'].append(short(case['que'], 120))
+    return dict(huecos=[[name, len(where), where[:3]] for name, where in sorted(gaps.items(), key=lambda pair: -len(pair[1]))],
+                propuestas=sorted(sites.values(), key=lambda row: -len(row['casos']))[:20])
+
+
 def learning(entries, cases):
     rows = [dict(estado=STATES[e['estado']], problema=short(e['problema'], 200), causa=short(e['causa'], 400), confianza=e['confianza'],
-                 accion=e['accion'], objetivo=short(e['objetivo'], 100), solucion=short(e['solucion'], 400), resultado=short(e['resultado'], 240),
+                 accion=e['accion'], objetivo=short(e['objetivo'], 100), solucion=short(e['solucion'], 400), fuentes=e.get('fuentes', [])[:4], resultado=short(e['resultado'], 240),
                  hora=e['hora'], verificada=e['verificada'], usos=e['usos'], intentos=len(e['intentos']),
                  vale=[short(f'{name}: {value}', 90) for name, value in list(e['condiciones'].items())[:5]])
             for e in sorted(entries.values(), key=lambda e: (e['estado'] != 'verificada', -e['hora']))]
@@ -160,7 +217,11 @@ def learning(entries, cases):
                 reutilizadas=sum(e['estado'] == 'verificada' and e['usos'] > 0 for e in entries.values()),
                 recurrentes=sum(c.get('veces', 0) > 1 for c in cases.values()), sin_solucion=len(unsolved),
                 invalidadas=sum(e['estado'] == 'invalidada' for e in entries.values()), revisar=len(again),
-                hipotesis=sum(e['estado'] == 'hipotesis' for e in entries.values()))
+                **missing(cases), hipotesis=sum(e['estado'] == 'hipotesis' for e in entries.values()))
+
+
+def lessons():
+    return json.loads(LESSONS.read_text(encoding='utf-8'))      # va con el programa: si falta, que se note
 
 
 class Cuaderno:
@@ -181,10 +242,11 @@ class Cuaderno:
         asking = sum('at' not in offer for offer in list(self.state.get('offers', {}).values()))
         for name, mark in (('investigaciones', stamp(*cases)), ('aprendizaje', stamp('memoria.json', cases[0])),
                            ('reparacion', [day(now), *stamp('historial.jsonl', 'cola.json', 'autocorreccion.json', *(f'analisis/{f}' for f in seen))]),
+                           ('aplicables', [stamp(*(f'analisis/{f}' for f in seen)), sorted(self.exploited())]),
                            ('hoy', None)):
             mark = [mark, int(now // REFRESH)]
             if name == 'hoy':
-                mark = [asking, stamp('revision.json', 'guardian.json'), mark, [self.marks.get(n) for n in ('investigaciones', 'reparacion')]]
+                mark = [asking, stamp('revision.json', 'guardian.json'), mark, [self.marks.get(n) for n in ('investigaciones', 'reparacion', 'aplicables')]]
             if self.marks.get(name) != mark:
                 self.sheets = {**self.sheets, name: getattr(self, 'write_' + name)(now)}
                 self.marks = {**self.marks, name: mark}
@@ -193,11 +255,18 @@ class Cuaderno:
 
     def write_investigaciones(self, now):
         mode = limits()
-        return dict(investigations(Casos().rows, Acciones().rows, now, mode['actua']),
+        rows = Casos().rows
+        return dict(investigations(rows, Acciones().rows, now, mode['actua'], self.machine), **unaided(rows, self.told_operations(), lessons(), now),
                     activa=bool(mode['activa']), actua=bool(mode['actua']))
 
     def write_aprendizaje(self, now):
-        return learning(Memoria().entries, Casos().rows)
+        return dict(learning(Memoria().entries, Casos().rows), lecciones=lessons())
+
+    def write_aplicables(self, now):
+        projects = {}
+        for name, spec in DEPLOY.items():
+            projects.setdefault(spec['ct'], []).append(name)
+        return afectados.sheet(self.books(), self.machine, {ct: ', '.join(names) for ct, names in projects.items()}, set(self.exploited()))
 
     def write_reparacion(self, now):
         found, own = repairs(self.told_operations(), self.books(), sincronia.Cola().pending(), self.machine, now), own_repairs(Correcciones().rows, now)
@@ -210,12 +279,14 @@ class Cuaderno:
             activas=cases['en_curso'], abiertas=cases['abiertas'], completadas=cases['completadas'], resueltos=cases['resueltas'],
             eliminadas=fixed['eliminadas'], verificar=fixed['verificar'], bloqueados=cases['bloqueados'],
             aprobacion=sum('at' not in offer for offer in list(self.state.get('offers', {}).values())), reversiones=fixed['revertidas'],
+            solas=cases['solas'], terminadas=cases['terminadas'], no_afectan=cases['no_afectan'], aplicables=self.sheets['aplicables']['totales'],
             dias=fixed['dias'][-14:], guardian=(fallos.load(historial.folder() / 'guardian.json') or {}).get('estado', ''),
             revision=review.get('hora', 0), repaso=review, investiga=limits()['activa'], actua=limits()['actua'])
 
     def publish_notebook(self, now):
         for name, part in self.notebook(now).items():
-            self.push([dict(line(part), tipo=name, hora=int(now))], int(now * 10 ** 9), job='infra_atalaya', tipo=name)
+            lines = afectados.pieces(part) if name == 'aplicables' else [line(part)]
+            self.push([dict(one, tipo=name, hora=int(now)) for one in lines], int(now * 10 ** 9), job='infra_atalaya', tipo=name)
 
     # --- la revisión de cada mañana -----------------------------------------------------
     def missed_tasks(self, now):

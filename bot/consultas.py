@@ -2,23 +2,22 @@
 
 Cada consulta es una orden fija; lo que escribe la IA solo entra como argumento, después de comprobarlo,
 y nunca como parte de una orden. Todo sale sin direcciones, correos ni claves. No hay ninguna que lea
-ficheros de ajustes, claves, bases de datos ni registros de visitas.
+ficheros de ajustes, claves, bases de datos ni registros de visitas. Lo de fuera lo descarga el lector
+aislado (bot/lector.py) de los sitios del catálogo (bot/fuentes.py).
 """
 import base64
-import contextlib
 import datetime as dt
 import json
 import re
 import subprocess
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 import politicas
 from historial import redact
 
-from . import fallos
-from .comun import DEPLOY
+from . import aplicabilidad, fallos, fuentes, lector
+from .comun import APPS, CFG, DEPLOY
 from .mecanico import tool
 
 NAME = re.compile(r'[A-Za-z0-9][\w.+@:/-]{0,120}')
@@ -26,6 +25,7 @@ HOME = Path(__file__).resolve().parent.parent
 SECRET = re.compile(r'(?i)(?:^|/)(?:\.|.*(?:secret|credencial|credential|password|clave|token|\.env|\.pem$|\.key$|id_rsa))')
 TEXTUAL = re.compile(r'(?i)(?:\.(?:py|js|jsx|ts|tsx|mjs|cjs|json|ya?ml|toml|txt|md|sh|html|css|go|java|kt|php|rb|rs|cs|cfg|ini|gradle|xml|mod|sum|lock)'
                      r'|(?:^|/)(?:Dockerfile[\w.-]*|Makefile|Gemfile))$')
+KEV = Path('/var/lib/analisis-cve/kev.json')
 ERRORS_ONLY = r'error|fail|fatal|exception|denied|refused|timeout|unhealthy|killed|no space'
 TOOLS = [
     tool('equipo', 'Recursos, sistema, disco y tiempo en marcha de un equipo', equipo='número o nombre'),
@@ -40,13 +40,22 @@ TOOLS = [
     tool('servicio', 'El estado de un servicio de systemd y sus últimos avisos', equipo='número o nombre', servicio='nombre'),
     tool('paquete', 'Un paquete de Debian en un equipo: versión instalada y disponible, quién lo necesita y qué se iría al quitarlo',
          equipo='número o nombre', paquete='nombre'),
-    tool('cve', 'Lo que se sabe de un CVE: qué versiones afecta, cuáles lo corrigen y referencias', id='por ejemplo CVE-2026-1234'),
-    tool('publicadas', 'Las versiones publicadas de un paquete', ecosistema='debian | npm | pypi | docker', paquete='nombre'),
+    tool('comprobar', 'Mira en un equipo si se cumplen unas condiciones concretas', equipo='número o nombre, o 105/contenedor',
+         condiciones='que:sobre=valor, separadas con «;». ' + '; '.join(f'{k}: {v}' for k, v in aplicabilidad.HELP.items())),
+    tool('fuentes', 'Qué dicen de un CVE las fuentes oficiales: la distribución que mantiene el paquete, con sus notas, las demás distribuciones, NVD, CVE.org, CISA KEV, EPSS, OSV y GitHub. '
+         'Señala si se contradicen', id='por ejemplo CVE-2026-1234'),
+    tool('leer', 'Abre una página que ya haya salido en una respuesta y busca en ella', enlace='F1, E3 o la dirección tal como salió', buscar='palabras separadas con «;», o vacío para el principio'),
+    tool('novedades', 'Qué cambió entre dos versiones: el changelog de Debian o las notas de versión del proyecto', ecosistema='debian | npm | pypi | crates | go | github',
+         paquete='nombre, o propietario/repositorio en github', desde='versión que hay, o vacío', hasta='versión que interesa, o vacío'),
+    tool('incidencias', 'Problemas que otros han contado en el repositorio público de un proyecto. Son pistas, no pruebas', repositorio='propietario/nombre', palabras='pocas y públicas'),
+    tool('soporte', 'Hasta cuándo tiene soporte cada versión de un producto', producto='en minúsculas: debian, nodejs, mysql, grafana'),
+    tool('publicadas', 'Las versiones publicadas de un paquete', ecosistema='debian | ubuntu | alpine | npm | pypi | docker | go | crates | rubygems | packagist | maven', paquete='nombre'),
     tool('proyecto', 'Un fichero del código de una aplicación, o la lista de ficheros si no se dice cuál', proyecto='nombre', ruta='fichero, o vacío'),
     tool('buscar', 'Busca un texto en el código de una aplicación', proyecto='nombre', texto='texto literal'),
     tool('propuestas', 'Las propuestas de cambio de una aplicación, abiertas y cerradas', proyecto='nombre'),
     tool('pendientes', 'Lo que Atalaya tiene programado o esperando, y lo que está bloqueado'),
     tool('atalaya', 'Busca un texto en el código de la propia Atalaya y enseña lo que hay alrededor', texto='texto literal')]
+OUTSIDE = ('fuentes', 'leer', 'novedades', 'incidencias', 'soporte')
 
 
 class Unknown(RuntimeError):
@@ -57,24 +66,29 @@ def when(at):
     return dt.datetime.fromtimestamp(at).strftime('%d/%m %H:%M')
 
 
-def download(url, limit=3_000_000):
-    request = urllib.request.Request(url, headers={'User-Agent': 'atalaya', 'Accept': 'application/json'})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read(limit))
+def known_attacked(ident):
+    """Lo que dice CISA de ese CVE, según la última lista descargada."""
+    found = fallos.load(KEV) or {}
+    return next((row for row in found.get('vulnerabilities') or [] if row.get('cveID') == ident), None)
 
 
-def ranges(entry):
-    """«Debian:13 openssl: corregido en 3.5.1»"""
-    for item in entry.get('affected') or []:
-        package = item.get('package') or {}
-        fixed = [event['fixed'] for span in item.get('ranges') or [] for event in span.get('events') or [] if event.get('fixed')]
-        yield f"{package.get('ecosystem', '¿?')} · {package.get('name', '¿?')}: " + (
-            'corregido en ' + ', '.join(sorted(set(fixed))) if fixed else 'sin versión corregida')
+def own_names(machines):
+    """Lo que no puede salir nunca: tus proyectos, repositorios, dominios y equipos, menos los que se llaman como un programa público."""
+    mine = [*DEPLOY, *(s.get('repo') for s in DEPLOY.values()), *(str(s.get('repo') or '').split('/')[0] for s in DEPLOY.values()), *(CFG.get('webs') or {})]
+    public = re.sub(r'[^a-z0-9]', '', ' '.join([*(CFG.get('apps') or {}), *(str(a.get('repo')) for a in APPS.values())]).lower())
+    return [name for name in mine if name] + [name for _, name in machines if re.sub(r'[^a-z0-9]', '', name.lower()) not in public]
 
 
 class Consultas:
-    def __init__(self, bot, fetch=download, home=HOME):
-        self.bot, self.fetch, self.home = bot, fetch, home
+    def __init__(self, bot, read=None, home=HOME, case=None):
+        self.bot, self.home, self.sites = bot, home, (case or {}).get('sitios') or []
+        self.sources = fuentes.Fuentes(read or lector.Lector(fuentes.SITES, sound=lambda: lector.escapes(self.inner_places())).read, own_names(bot.machines()), known_attacked)
+        self.checks, self.fetch = aplicabilidad.Comprobador(bot), self.sources.data
+
+    def inner_places(self):
+        """A dónde no debería llegar quien descarga: al propio nodo por su red."""
+        where = self.bot.node.host('hostname', '-I').split()
+        return [f'{ip},22' for ip in where if ':' not in ip][:2]
 
     def tools(self):
         return TOOLS
@@ -87,10 +101,12 @@ class Consultas:
         fields = known['input_schema']['required']
         try:
             text = getattr(self, 'q_' + name)(*(str(inputs.get(field) or '').strip()[:200] for field in fields))
-        except Unknown as exc:
+        except (Unknown, lector.Fallo, aplicabilidad.Mal) as exc:
             return str(exc), False
         except (*politicas.ERRORS, TypeError, AttributeError, LookupError) as exc:
             return 'No se ha podido consultar: ' + redact(str(exc), names=True)[-300:], False
+        if name in OUTSIDE and text.strip():    # es público, y limpiarlo rompería enlaces y versiones
+            return text, True
         return (redact(text, names=True), True) if text.strip() else ('No hay nada.', False)
 
     # --- comprobar lo que pide ----------------------------------------------------------
@@ -185,22 +201,45 @@ class Consultas:
             'echo "== se iría al quitarlo"; apt-get -s purge "$1" 2>/dev/null | sed -n "s/^Purg //p" | head -60'), 'sh', name)
 
     # --- fuera ----------------------------------------------------------------------------
-    def q_cve(self, ident):
-        if not re.fullmatch(r'(?:CVE-\d{4}-\d{4,7}|GHSA(?:-[0-9a-z]{4}){3}|DSA-\d+-\d+|DEBIAN-CVE-\d{4}-\d{4,7})', ident):
-            raise Unknown('Ese identificador no es válido.')
+    def q_comprobar(self, equipo, condiciones):
+        where, _, part = equipo.partition('/')
+        ct, part = self.machine(where), part.strip() or 'Paquetes del CT'
+        seen = (fallos.read(ct) or {}).get('cobertura', {})
+        if part not in seen:
+            raise Unknown('Ese componente no existe. Hay: ' + ', '.join(seen))
+        site = dict(ct=ct, componente=part, tipo=str(seen[part].get('sistema', '')).split(' ')[0].lower())
+        return self.checked(site, condiciones)
+
+    def checked(self, site, condiciones):
         out = []
-        for one in (ident, 'DEBIAN-' + ident) if ident.startswith('CVE') else (ident,):
-            with contextlib.suppress(OSError, ValueError):
-                found = self.fetch('https://api.osv.dev/v1/vulns/' + one)
-                out += [f"{found['id']}: {found.get('summary') or found.get('details', '')[:900]}",
-                        'También: ' + ', '.join(found.get('aliases') or ['—']), *list(ranges(found))[:25],
-                        *(r['url'] for r in (found.get('references') or [])[:8])]
-        if not out:
-            raise Unknown('OSV no tiene ese identificador o no contesta.')
+        for name, about, value in aplicabilidad.conditions(condiciones):
+            found = self.checks.observe(site, name, about)
+            good = aplicabilidad.meets(name, value, found, self.checks.compare(site))
+            out.append(f"{name}{':' + about if about else ''}={value}: {'se cumple' if good else 'no se puede saber' if good is None else 'no se cumple'} (hay {found if found is not None else '¿?'})")
         return '\n'.join(out)
 
+    def q_fuentes(self, ident):
+        owners = dict.fromkeys(who for site in self.sites if ident in site['cves'] or not fuentes.CVE.fullmatch(ident) for who in aplicabilidad.owners(site))
+        text, good = self.sources.about(ident, tuple(owners))
+        if not good:
+            raise Unknown(text)
+        return text
+
+    def q_leer(self, enlace, buscar):
+        return self.sources.open(enlace, buscar)[0]
+
+    def q_novedades(self, ecosistema, paquete, desde, hasta):
+        return self.sources.news(ecosistema.lower(), paquete, desde, hasta)[0]
+
+    def q_incidencias(self, repositorio, palabras):
+        return self.sources.issues(repositorio, palabras)[0]
+
+    def q_soporte(self, producto):
+        return self.sources.support(producto)[0]
+
     def q_publicadas(self, ecosistema, paquete):
-        name = self.named(paquete, 'paquete')
+        name, ecosistema = self.named(paquete, 'paquete'), ecosistema.lower()
+        self.sources.guard(name)
         quoted = urllib.parse.quote(name, safe='@')
         if ecosistema == 'npm':
             found = self.fetch('https://registry.npmjs.org/' + quoted, 40_000_000)
@@ -219,7 +258,7 @@ class Consultas:
             repo = repo if '/' in repo else 'library/' + repo
             found = self.fetch(f'https://hub.docker.com/v2/repositories/{repo}/tags?page_size=60&ordering=last_updated')
             return '\n'.join(f"{t['name']} · {str(t.get('last_updated'))[:10]}" for t in found['results'])
-        raise Unknown('El ecosistema es uno de: debian, npm, pypi, docker.')
+        return self.sources.versions(ecosistema, name)
 
     # --- código -----------------------------------------------------------------------------
     def q_proyecto(self, proyecto, ruta):

@@ -56,7 +56,8 @@ Se abre un menú. Después se vuelve a él con `atalaya`.
 | 🟢 | **Todo al momento** | cada cambio se analiza al terminar y llega solo a los paneles y a Telegram; la cabecera dice qué está haciendo y de cuándo son los datos |
 | 🧭 | **Reparto de fallos** | cada fallo grave de cada equipo tiene quien lo quite; lo que no avanza se dice, con el motivo |
 | 🤖 | **Agentes** | revisan tus dependencias, arreglan el código si hace falta y abren la propuesta |
-| 🔎 | **Investiga y aprende** | si algo no se arregla, la IA busca por qué, prueba otra vía y guarda lo que funcionó; un fallo solo cuenta como resuelto cuando un análisis posterior lo demuestra |
+| 🔎 | **Investiga y aprende** | si algo no se arregla, la IA busca por qué en las fuentes oficiales, prueba otra vía y guarda lo que funcionó; un fallo solo cuenta como resuelto cuando un análisis posterior lo demuestra |
+| 🎯 | **Lo que de verdad te afecta** | de cada CVE, si aquí se dan las condiciones: con la frase de quien mantiene el paquete, su enlace y lo comprobado en cada equipo. Sin prueba, queda por determinar |
 | ↩️ | **Volver atrás** | cada cambio lleva su botón, y antes de confirmar dice qué vuelve y qué datos se perderían |
 | 🛟 | **Guardián** | un programa aparte vigila a Atalaya y, si una versión falla, vuelve a la anterior sin Internet ni Telegram |
 | 🩺 | **Diagnóstico con IA** | si una web da errores 5xx, la IA investiga el porqué y te lo cuenta; si la causa está en el código, abre un PR con el arreglo |

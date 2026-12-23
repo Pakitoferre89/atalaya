@@ -55,7 +55,7 @@ class Despliegues:
                 with self.policy.permit(ct, 'prueba', 'prueba', 'antes de tocar el de verdad',
                                         objetivo=plan.get('objetivo', '')) as op:
                     trial = self.box.probe(ct, plan, op.step)
-                    self.swept = not trial.get('left')      # lo que no se pudo borrar, se reintenta
+                    self.swept = self.swept and not trial.get('left')      # lo que no se pudo borrar, se reintenta
                     op.finish('sin probar' if not trial['tested'] else 'probado' if trial['ok']
                               else 'no la supera', '; '.join(trial['notes']))
                     return trial

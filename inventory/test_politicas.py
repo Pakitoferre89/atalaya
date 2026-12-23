@@ -107,6 +107,51 @@ class Copias(Escenario):
                          ('', [100, 102, 110, 112, 150], {}))
         self.assertEqual(self.bot.policy.journal.open(), [])
 
+    def failed(self):
+        """La copia falla, sin que se caiga nada: la prueba se cierra, pero el equipo se queda con su candado."""
+        def broken(argv):
+            if argv[:2] == ['pct', 'clone']:
+                self.house.cts[112].lock = 'disk'
+                return 'falla'
+            if argv[:2] == ['pct', 'delsnapshot'] and self.house.cts[112].lock:
+                return 'falla'
+        self.house.trap = broken
+        node, policy = central.Node(), self.bot.policy
+        with policy.permit(112, 'prueba') as op:
+            trial = box.Sandbox(node, central.worse, sleep=self.house.sleep, clock=self.house.time).probe(112, {}, op.step)
+            op.finish('sin probar', 'no se pudo copiar')
+        self.assertTrue(trial['left'])
+        self.house.trap = None
+        self.assertEqual((policy.journal.open(), len(self.house.cts[112].snaps)), ([], 1))
+
+    def test_what_a_failed_copy_left_is_removed_even_though_its_trial_is_closed(self):
+        self.failed()
+        self.assertTrue(recuperacion.tidy(central.Node(), self.bot.policy))
+        self.assertEqual((self.house.cts[112].lock, dict(self.house.cts[112].snaps)), ('', {}))
+
+    def test_what_it_cannot_remove_yet_is_not_forgotten(self):
+        self.failed()
+        self.house.copying = '3122307\n'
+        self.assertFalse(recuperacion.tidy(central.Node(), self.bot.policy))
+        self.assertEqual(self.house.cts[112].lock, 'disk')
+        self.house.copying = ''
+        self.bot.swept = False
+        self.bot.recover(self.house.now)
+        self.assertEqual((self.house.cts[112].lock, dict(self.house.cts[112].snaps), self.bot.swept), ('', {}, True))
+
+    def test_another_trial_that_ends_well_does_not_make_it_forget(self):
+        self.failed()
+        self.bot.swept, self.bot.box = False, mock.Mock(probe=lambda *a: dict(tested=True, ok=True, minutes=1, notes=[], left=False))
+        with mock.patch.object(self.bot, 'quiet', lambda: True):
+            self.assertTrue(self.bot.rehearse(110, {})['ok'])
+        self.assertFalse(self.bot.swept)
+
+    def test_a_snapshot_or_a_lock_that_is_not_from_a_trial_stays(self):
+        self.house.cts[112].snaps['mio'] = ({}, {})
+        self.house.cts[112].lock = 'backup'
+        self.assertTrue(recuperacion.tidy(central.Node(), self.bot.policy))
+        self.assertEqual((self.house.cts[112].lock, list(self.house.cts[112].snaps)), ('backup', ['mio']))
+
     def test_while_it_is_still_copying_underneath_nothing_is_unlocked(self):
         self.cut()
         self.house.copying = '3122307\n'

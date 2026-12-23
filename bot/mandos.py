@@ -14,6 +14,7 @@ import time
 
 import historial
 import politicas
+from . import afectados, fallos
 from .comun import APPS, PLANNED, VALID
 from .textos import short
 
@@ -25,7 +26,7 @@ COMMANDS = dict(estado='Cómo está todo y qué se está haciendo',
 KINDS = dict(parches='parches', app='actualización', imagen='imagen nueva', desplegar='despliegue',
              reconstruir='reconstrucción', etiqueta='imagen fijada', base='versión de la base de datos', prueba='prueba en un clon', alta='alta del agente',
              limpieza='limpieza de snapshots', plataforma='imágenes de Monitoring',
-             sobra='quitar lo que sobra', propias='imágenes propias de Monitoring', sistema='versión de Debian', verificar='comprobación de copias', reversion='vuelta atrás')
+             sobra='quitar lo que sobra', propias='imágenes propias de Monitoring', sistema='versión de Debian', retroporte='backport de Debian', verificar='comprobación de copias', reversion='vuelta atrás')
 RESULTS = {'hecho': '✅', 'deshecho': '↩️', 'revisar': '🔴'}
 HOW = ('Escribe cuánto: <b>/pausar 24h</b>, /pausar 3h o /pausar 2d. Sin número son 24 horas, y como '
        'mucho 7 días.')
@@ -221,6 +222,7 @@ class Mandos:
         doing = [f"⚙️ Ahora: {KINDS.get(op.get('tipo'), op.get('tipo'))} · {self.place(op.get('ct'), names)}, "
                  f"desde hace {max(1, round((now - op['inicio']) / 60))} min" for op in self.under_way(now)]
         lines += doing or ['⚙️ Ahora mismo no hace nada']
+        lines += filter(None, [afectados.told(afectados.tally([row for ct in names for row in afectados.census(fallos.records(ct))]))])
         lines += ['', '<b>Últimos cambios</b>'] + (self.latest_changes(names) or ['Ninguno todavía'])
         tone = '🟠' if hold or locks or not names else '🟢'
         return f'{tone} <b>Estado de Atalaya</b>\n' + '\n'.join(lines)
@@ -265,6 +267,8 @@ class Mandos:
             return f"Parches · {names.get(int(name), ('CT ' + name,))[0] if name.isdigit() else name}"
         if kind == 'sobra':
             return f"Quitar lo que sobra · {names.get(int(name), ('CT ' + name,))[0]}"
+        if kind == 'retroporte':
+            return f"Backport de {image} · {names.get(int(name), ('CT ' + name,))[0]}"
         if kind == 'sistema':
             return f"Cambio de Debian · {names.get(int(name), ('CT ' + name,))[0]}"
         if kind == 'reversion':

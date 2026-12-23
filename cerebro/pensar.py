@@ -16,6 +16,14 @@ METHOD = (
     'causa: pregunta por qué ha pasado y por qué ahora. Mira si el fallo está en lo que se probaba o en cómo se probó. '
     'Que una distribución no haya publicado un parche no agota las alternativas: una versión con soporte, otra imagen '
     'base, quitar lo que no se usa o una mitigación oficial también cuentan.')
+FLAWS = (
+    'Con vulnerabilidades, además: a) empieza por «fuentes» de cada CVE y lee entera la respuesta de quien mantiene el paquete, sobre todo '
+    'sus notas; b) saca qué tiene que darse para que afecte (librería, opción, versión, forma de uso) y compruébalo en cada equipo. «Afecta» es que ese programa, en esa versión y con esas condiciones, tiene el fallo; si es fácil de aprovechar o está muy '
+    'expuesto cambia la prisa, no la respuesta, y se cuenta aparte; c) dilo '
+    'con «aplicabilidad», CVE a CVE: lo que vale para uno no vale para los demás, aunque sean del mismo paquete; d) si las fuentes no coinciden, '
+    'abre sus páginas hasta saber por qué, y manda quien compila lo que hay instalado; e) si una fuente no contesta, no supongas lo que diría; '
+    'f) lo que sí afecta necesita salida: estudia las vías; lo que está demostrado que no, se documenta. Que lo llamen «menor» o «poco importante» '
+    'no dice que no afecte.')
 COMMON = {'sistema', 'paquetes', 'equipo', 'fallos', 'graves', 'propuesta', 'prueba', 'error', 'clon', 'contenedor'}
 
 
@@ -26,7 +34,7 @@ def plantear(data):
         parts.append('Vías posibles:\n' + '\n'.join(f'{way}: {text}' for way, text in data['vias'].items()))
     if data['pistas']:
         parts.append('Investigaciones anteriores parecidas. Son pistas, no pruebas: compruébalas.\n' + '\n'.join(data['pistas']))
-    return dict(metodo=METHOD, apertura='\n\n'.join(parts))
+    return dict(metodo=METHOD + (' ' + FLAWS if data.get('clase') == 'cve' else ''), apertura='\n\n'.join(parts))
 
 
 def ordenar(data):

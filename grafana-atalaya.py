@@ -13,7 +13,7 @@ VERSION = '6.3.1'
 REFRESCO = '30s'         # los paneles abiertos se ponen al día solos
 FILES = ('base.js', 'base.css', 'pulso.js', 'pulso.css', 'cabecera.js', 'kpi.js', 'mapa.js', 'lateral.js', 'servicios.js',
          'actividad.js', 'panorama.js', 'tactil.js', 'armazon.js', 'movil.js', 'nativo.js', 'movil.css',
-         'cuaderno.js', 'cuaderno-pc.js', 'cuaderno-movil.js', 'cuaderno.css', 'cuaderno-movil.css')
+         'cuaderno.js', 'aplicables.js', 'cuaderno-pc.js', 'cuaderno-movil.js', 'cuaderno.css', 'cuaderno-movil.css')
 
 
 # Lo que hay en esta instalación; grafana-elite.py lo mira al generar los paneles.
@@ -434,6 +434,22 @@ context.element.style.height = '100%';
 """
 
 
+BOOT_APLICABLES = BOOT_CUADERNO.replace('atender(context.element);', "atenderAplicables(context.element, leerHoja(D, 'aplicables'));")
+
+
+def aplicables(doc, todo):
+    """Seguridad › Nos afecta: la segunda perspectiva, en una pestaña suya. Las demás no cambian."""
+    asked = logs(HOJA, '{job="infra_atalaya", tipo="aplicables"}', 12)      # la hoja puede venir en varias líneas
+    code = 'const CFG = %s;\n' % json.dumps({'tipo': 'cuaderno', 'ref': HOJA, 'parte': 'aplicables'})
+    doc['spec']['elements']['atalaya-aplicables'] = envuelve(950, [query(asked, todo)], {'timeFrom': '24h', 'hideTimeOverride': True},
+                                                             code + ''.join(map(ui, ('base.js', 'pulso.js', 'cuaderno.js', 'aplicables.js', 'cuaderno-pc.js'))) + BOOT_APLICABLES,
+                                                             mas=ui('cuaderno.css'))
+    doc['spec']['layout']['spec']['tabs'].insert(1, {'kind': 'TabsLayoutTab', 'spec': {'title': 'Nos afecta', 'layout': {
+        'kind': 'GridLayout', 'spec': {'items': [{'kind': 'GridLayoutItem', 'spec': {
+            'x': 0, 'y': 0, 'width': 24, 'height': 25, 'element': {'kind': 'ElementReference', 'name': 'atalaya-aplicables'}}}]}}}})
+    return doc
+
+
 def pagina(spec, block, todo, number):
     """Un panel de Panorama. Devuelve None si ninguno de sus paneles de origen existe."""
     cfg = {k: v for k, v in block.items() if k not in ('src', 'since', 'rango')}
@@ -514,7 +530,10 @@ def cuaderno(doc, todo):
 
 def panorama(doc, uid, todo='vector(0) > 0'):
     """La primera pestaña de cada página: «Panorama» o, en la de Agentes, el cuaderno."""
-    return cuaderno(doc, todo) if uid == 'infra-agentes' else delante(doc, uid, PAGINAS[uid], todo)
+    if uid == 'infra-agentes':
+        return cuaderno(doc, todo)
+    done = delante(doc, uid, PAGINAS[uid], todo)
+    return aplicables(done, todo) if uid == 'infra-seguridad' else done
 
 
 def delante(doc, uid, blocks, todo='vector(0) > 0'):
@@ -773,7 +792,7 @@ def movil(doc, todo='vector(0) > 0', bloqueos='vector(0)', esperan='vector(0)'):
             elif own:                                   # la evolución se elige; en el PC es fija
                 timing, period, fixed = {'maxDataPoints': 60}, spec['timeSettings']['from'], ''
             code = ('const BLOQUES = %s;\n' % json.dumps(blocks, ensure_ascii=False)
-                    + ui('nativo.js') + (ui('cuaderno.js') + ui('cuaderno-movil.js') if CUADERNO_MOVIL in json.dumps(blocks) else ''))
+                    + ui('nativo.js') + (ui('cuaderno.js') + ui('aplicables.js') + ui('cuaderno-movil.js') if CUADERNO_MOVIL in json.dumps(blocks) else ''))
         head = ('const PAGE = %s, VISTA = %s, VISTAS = %s, PERIODO = %s;\nconst FIJO = %s, FILTROS = %s;\n' % tuple(
             json.dumps(v, ensure_ascii=False) for v in (uid, title, titles, period, fixed, filters)))
         name = 'atalaya-movil-%d' % number

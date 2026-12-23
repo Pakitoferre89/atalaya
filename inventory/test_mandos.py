@@ -178,6 +178,15 @@ class Preguntar(Mandos):
         self.order('/pausar 24h')
         self.assertIn('En pausa hasta', self.order('/estado'))
 
+    def test_state_says_what_affects_us_and_what_is_still_unknown(self):
+        self.assertNotIn('por determinar', self.order('/estado'))       # sin nada analizado no se inventa un cero
+        rows = [dict(cve=f'CVE-2026-100{n}', paquete='openssl', estado='pendiente') for n in range(3)]
+        from bot import mandos
+        with mock.patch.object(mandos.fallos, 'records', lambda ct: rows if ct == 112 else []), \
+                mock.patch.object(mandos.afectados, 'census', lambda book, attacked=(): book), \
+                mock.patch.object(mandos.afectados, 'tally', lambda found: dict(total=len(found), si=1, no=0, pendientes=2, contradicen=0)):
+            self.assertIn('1 nos afecta, 0 no, y 2 por determinar', self.order('/estado'))
+
     def test_state_when_the_node_does_not_answer(self):
         self.house.trap = lambda argv: 'falla' if argv[0] in ('pct', 'pvesm', 'lvs') else None
         self.assertIn('No he podido', self.order('/estado'))

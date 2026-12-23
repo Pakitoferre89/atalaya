@@ -63,6 +63,59 @@ class Arreglado(unittest.TestCase):
         self.assertEqual(repairs([operation(tipo='prueba'), operation(result='impedida')], [])['filas'], [])
 
 
+def closed(state='resuelta', at=TODAY - 3600, action='actualizar', **more):
+    return dict(dict(que='zlib', estado=state, fin=int(at), desde=int(at - 9000), cts=[112], decision=dict(accion=action)), **more)
+
+
+class SinAyuda(unittest.TestCase):
+    """El % de investigaciones que acaban resueltas sin que nadie toque nada. No se infla."""
+    def rate(self, cases, operations=(), lessons=()):
+        found = cuaderno.unaided(cases, operations, lessons, TODAY)
+        return found['solas'], found['terminadas'], found['no_afectan']
+
+    def test_only_a_proven_fix_counts(self):
+        self.assertEqual(self.rate(dict(a=closed(), b=closed('decidida'), c=closed('estancada'), d=closed('pendiente'))), (1, 3, 0))
+
+    def test_a_button_or_a_person_is_help(self):
+        pressed = operation(quien='boton', inicio=int(TODAY - 5000), fin=int(TODAY - 4000))
+        self.assertEqual(self.rate(dict(a=closed()), [pressed]), (0, 1, 0))
+        self.assertEqual(self.rate(dict(a=closed()), [dict(pressed, ct=103)]), (1, 1, 0))
+        self.assertEqual(self.rate(dict(a=closed()), [operation(inicio=int(TODAY - 5000), fin=int(TODAY - 4000))]), (1, 1, 0))
+        self.assertEqual(self.rate(dict(a=closed()), lessons=[dict(casos=['a'])]), (0, 1, 0))
+
+    def test_not_being_affected_is_told_apart_and_trivy_withdrawing_it_is_nobodys_merit(self):
+        self.assertEqual(self.rate(dict(a=closed(), b=closed('decidida', action='documentar'), c=closed('sin objeto'))), (1, 1, 1))
+
+    def test_last_month_only(self):
+        self.assertEqual(self.rate(dict(a=closed(at=TODAY - 40 * 86400))), (0, 0, 0))
+
+
+class Evidencias(unittest.TestCase):
+    ROW = dict(cve='CVE-1', componente='Paquetes del CT', dictamen='no afecta', nivel='verificado', motivo='Solo con musl', cita='only affects musl', fuente='https://a.org/1',
+               condiciones=[dict(que='libc=musl', hallado='glibc', cumple=False), dict(que='x', hallado=None, cumple=None)])
+
+    def test_the_same_answer_in_nine_machines_is_said_once(self):
+        found = cuaderno.answers(dict(aplica=[dict(self.ROW, ct=n) for n in range(100, 109)] + [dict(self.ROW, ct=112, nivel='documentado')]), lambda ct: f'e{ct}')
+        self.assertEqual([(r[2], r[4].count(',')) for r in found], [('verificado', 8), ('documentado', 0)])
+        self.assertEqual(found[0][5], 'libc=musl: hay glibc')
+
+    def test_each_source_keeps_its_link_its_date_and_its_words(self):
+        docs = [dict(quien='A', url='https://a.org/1', hora=5, citada=True)] + [dict(quien='B', url=f'https://b.org/{n}', hora=6, citada=False) for n in range(30)]
+        found = cuaderno.evidence(dict(aplica=[dict(self.ROW, ct=1)], fuentes=docs, falto=['prueba', 'Una de red'], confianza='verificado', quedan=2), str)
+        self.assertEqual(found['fuentes'][0], ['A', 'https://a.org/1', 5, True, 'only affects musl'])
+        self.assertEqual((len(found['fuentes']), found['leidas'], found['nivel'], found['quedan']), (12, 31, 'verificado', 2))
+        self.assertEqual(found['falto'], 'Una prueba de funcionamiento. Una de red')
+
+    def test_what_was_decided_before_all_this_still_opens(self):
+        self.assertEqual(cuaderno.evidence(dict(confianza='confirmada'), str)['fuentes'], [])
+
+    def test_the_same_missing_source_asked_twice_is_one_proposal(self):
+        asked = dict(sitio='docs.example.org', informacion='x', insuficiente='x', mantiene='x', beneficio='x', validar='x')
+        found = cuaderno.missing(dict(a=closed('decidida', faltan=[asked], decision=dict(accion='esperar', falto=['consulta', 'c'])), b=closed('decidida', faltan=[asked], que='curl')))
+        self.assertEqual([(p['sitio'], p['casos']) for p in found['propuestas']], [('docs.example.org', ['zlib', 'curl'])])
+        self.assertEqual(found['huecos'], [['Una consulta que no existe', 1, ['zlib']]])
+
+
 class Panel(Manos):
     def setUp(self):
         super().setUp()
@@ -111,6 +164,23 @@ class Panel(Manos):
         today, fixed, cases = self.last('hoy'), self.last('reparacion'), self.last('investigaciones')
         self.assertEqual((today['eliminadas'], today['bloqueados']), (fixed['eliminadas'], cases['bloqueados']))
         self.assertEqual(today['eliminadas'], 1)
+
+    def test_what_affects_us_adds_up_to_what_the_ledger_has(self):
+        self.publish()
+        found, open_ones = self.last('aplicables'), [r for r in fallos.records(112).values() if r['estado'] not in fallos.CLOSED]
+        self.assertTrue(open_ones)
+        self.assertEqual(found['totales']['total'], len(fallos.once(open_ones)))
+        self.assertEqual((found['totales']['pendientes'], found['trozos']), (found['totales']['total'], 1))
+        self.assertEqual(self.last('hoy')['aplicables'], found['totales'])
+
+    def test_a_proven_label_reaches_the_panel_at_once(self):
+        self.publish()
+        name = next(k for k, r in fallos.records(112).items() if r['estado'] not in fallos.CLOSED)
+        fallos.labelled(112, {name: dict(dictamen='no afecta', nivel='verificado', motivo='x', cita='x', fuente='https://a.org', quien='A', consultado=1, condiciones=[])}, self.house.now)
+        before = self.last('aplicables')['totales']
+        self.publish()
+        after = self.last('aplicables')['totales']
+        self.assertEqual((after['total'], after['no'], after['pendientes']), (before['total'], 1, before['pendientes'] - 1))
 
     def test_nothing_is_sent_again_if_nothing_changes(self):
         self.publish()
