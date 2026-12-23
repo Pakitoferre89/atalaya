@@ -11,7 +11,7 @@ function listaPc(parte, v, titulo) {
   const filas = PREPARA[parte](v), de = g => filas.filter(f => f.grupo === g).length;
   const cuerpo = filas.length ? `<ol class="cuaderno">${filas.map(renglon).join('')}</ol><p class="ninguna" hidden>Nada coincide con ese filtro.</p>` : `<div class="calm">${h.icon('check')}<b>${NADA[parte]}</b>${v.activa === false ? `<span>${DIBUJOS.apagada}</span>` : ''}</div>`;
   return `<section class="card bloque hojas"><header>${h.icon('code')}<span>${titulo}</span>${filas.length ? `<div class="grupos" role="group" aria-label="Filtrar">${[['', 'Todas', filas.length], ...GRUPOS[parte].map(g => [g, g, de(g)])].filter(g => g[2]).map(([g, t, n]) =>
-    `<button type="button" data-filtro="${h.esc(g)}" aria-pressed="${!g}">${h.esc(t)} <s>${n}</s></button>`).join('')}</div><input type="search" placeholder="Buscar" aria-label="Buscar en la lista">` : ''}</header>${cuerpo}</section>`;
+    `<button type="button" data-filtro="${h.esc(g)}" aria-pressed="${!g}">${h.esc(t)} <s>${n}</s></button>`).join('')}</div><input type="search" placeholder="Buscar" aria-label="Buscar en la lista">` : ''}</header>${cuerpo}${filas.length && cortada(v) ? `<p class="muted">${cortada(v)}</p>` : ''}</section>`;
 }
 
 const PARTES = {
@@ -20,7 +20,7 @@ const PARTES = {
     return `<div class="kpis">${CUENTAS.hoy(v).map(cifraPc).join('')}</div><section class="card">${tira(CUENTAS.hoy2(v))}</section>
       <div class="dos"><section class="card bloque"><header>${h.icon('shield')}<span>Fallos eliminados y verificados, 14 días</span></header>${columnasDias(v.dias)}</section>
       <section class="card bloque"><header>${h.icon('check')}<span>${r.titulo}</span><small>${r.cuando}</small></header>${r.nada ? `<p class="muted">${r.nada}</p>` : `<p class="frases">${r.frases.map(([t, tono]) => `<span class="pill ${tono}">${h.esc(t)}</span>`).join('')}</p>
-        ${r.pendientes.length ? `<ul class="list">${r.pendientes.map(p => `<li class="${TONO_CASO[p.estado] || 'warn'}"><i></i><div title="${h.esc(p.motivo)}"><b>${h.esc(p.que)}</b><span>${h.esc([p.estado, p.cambio].filter(Boolean).join(' · '))}</span></div></li>`).join('')}</ul>` : '<p class="muted">Nada pendiente de resolver.</p>'}`}</section></div>`;
+        ${r.pendientes.length ? `<ul class="list">${r.pendientes.map(p => `<li class="${TONO_CASO[p.estado] || 'warn'}"><i></i><div title="${h.esc(p.motivo)}"><b>${h.esc(p.que)}</b><span>${h.esc([p.estado, p.cambio].filter(Boolean).join(' · '))}</span></div></li>`).join('')}</ul>` : `<p class="muted">${enEstudio(v)}</p>`}`}</section></div>`;
   },
   investigaciones: v => `<section class="card">${tira(CUENTAS.investigaciones(v))}</section>${listaPc('investigaciones', v, v.actua ? 'Investigaciones' : 'Investigaciones · solo observa, todavía no actúa')}`,
   reparacion: v => `<div class="tres"><section class="card grande good"><header>${h.icon('shield')}<span>Fallos eliminados y verificados</span></header><p><b>${h.esc(v.eliminadas)}</b></p>

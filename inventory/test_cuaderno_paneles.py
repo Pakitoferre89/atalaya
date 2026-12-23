@@ -72,6 +72,19 @@ class Paneles(unittest.TestCase):
         code = panel['vizConfig']['spec']['options']['afterRender'].replace(atalaya.BOOT_MOVIL, '')
         return self.corre(code + lee + 'process.stdout.write(render(D, h, x, false, ""));', [frame(ref)] + ficha)
 
+    def test_a_review_with_nothing_decided_does_not_hide_what_is_being_studied(self):
+        repaso = dict(hora=NOW, cambios=4, fallidos=0, eliminadas=0, investigadas=0, resueltas=0, sin_ejecutar=[], pendientes=[], total=0)
+        for movil in (False, True):
+            out = self.dibuja('hoy', movil=movil, repaso=repaso, revision=NOW)
+            self.assertIn('71 problemas en estudio', out)
+            self.assertNotIn('Nada pendiente', out)
+            self.assertIn('Nada pendiente', self.dibuja('hoy', movil=movil, repaso=repaso, revision=NOW, abiertas=0))
+
+    def test_a_list_that_is_cut_says_so(self):
+        for movil in (False, True):
+            self.assertIn('Se muestran 1 de 80', self.dibuja('investigaciones', movil=movil))
+            self.assertNotIn('Se muestran', self.dibuja('investigaciones', movil=movil, total=1))
+
     def test_seven_tabs_and_nothing_that_was_there_is_lost(self):
         titles = ['Hoy', 'Investigaciones', 'Autorreparación', 'Aprendizaje', 'Proyectos', 'Propuestas', 'Dependencias']
         self.assertEqual(list(self.tabs(self.pc)), titles)

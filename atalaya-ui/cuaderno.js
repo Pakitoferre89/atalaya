@@ -90,6 +90,8 @@ const CUENTAS = {
 const GRUPOS = {investigaciones: ['En curso', 'Bloqueadas', 'Abiertas', 'Cerradas'], reparacion: ['Correctas', 'Sin verificar', 'Fallidas o deshechas'], aprendizaje: ['Verificadas', 'Hipótesis', 'Descartadas']};
 const NADA = {investigaciones: 'No hay nada que investigar', reparacion: 'Sin cambios en los últimos 30 días', aprendizaje: 'Todavía no ha aprendido nada'};
 const DIBUJOS = {tira: 'Atalaya no ha enviado esta parte todavía', apagada: 'La investigación con IA está apagada en los ajustes'};
+const enEstudio = v => v.abiertas ? `Nada decidido sin resolver. ${v.abiertas === 1 ? '1 problema' : v.abiertas + ' problemas'} en estudio, en Investigaciones.` : 'Nada pendiente de resolver.';
+const cortada = v => v.total > v.filas.length ? `Se muestran ${v.filas.length} de ${v.total}` : '';
 const caduco = (v, ahora) => ahora - v.hora > CADUCA ? `Datos de hace ${hace(ahora - v.hora)}` : '';
 
 // Arriba, lo eliminado cada día; abajo, lo que volvió o se deshizo. No se suman: son cosas distintas.

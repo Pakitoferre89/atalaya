@@ -8,7 +8,7 @@ const listaCuaderno = (b, parte, v) => {
   return listado(b, 'filas', filas.map(f => `<li class="${tonoMovil(f.tono)}" data-fila="${h.esc(f.estado)}"><details data-k="${h.esc(parte + f.k)}"><summary>${
     cara(icoCaso[f.tono] || 'chispa', tonoMovil(f.tono), f.titulo, `${h.esc([f.sub, f.estado].filter(Boolean).join(' · '))}${f.nota && parte === 'reparacion' && (f.quitados || f.estado === 'El fallo sigue') ? ` · <em class="${f.quitados ? 'good' : ''}">${h.esc(f.nota)}</em>` : ''}`)}</summary>
     <div class="dentro"><dl class="ayuda">${[...f.detalle, ...f.lados].map(([t, d]) => `<dt>${h.esc(t)}</dt><dd>${d}</dd>`).join('')}</dl>${f.url ? ancla(f.url, 'abrir', h.esc(f.boton)) : ''}</div></details></li>`),
-    {estados: [...new Set(filas.map(f => f.estado))].slice(0, 8), cuenta: true});
+    {estados: [...new Set(filas.map(f => f.estado))].slice(0, 8), cuenta: true}) + (cortada(v) ? `<p class="nada">${cortada(v)}</p>` : '');
 };
 const diasMovil = (v, titulo) => bloque({titulo}, columnasDias(v.dias));
 
@@ -17,7 +17,7 @@ const CUADERNO = {
     const r = repaso(v);
     return cifras(CUENTAS.hoy(v).map(cifraMovil)) + `<section class="card cifras"><div class="rejilla">${CUENTAS.hoy2(v).map(c => dato({...cifraMovil(c), nota: ''})).join('')}</div></section>` + diasMovil(v, 'Eliminados y verificados · 14 días')
       + bloque({titulo: `${r.titulo}${r.cuando ? ' · ' + r.cuando : ''}`}, (r.nada ? `<p class="nada">${r.nada}</p>` : `<dd class="placas izq">${r.frases.map(([t, tono]) => punto(tono, t)).join('')}</dd>`)
-        + (r.pendientes.length ? `<ul class="filas">${r.pendientes.map(p => `<li class="${tonoMovil(TONO_CASO[p.estado] || 'warn')}"><div class="ficha">${cara('aviso', tonoMovil(TONO_CASO[p.estado] || 'warn'), p.que, h.esc([p.estado, p.cambio].filter(Boolean).join(' · ')))}</div></li>`).join('')}</ul>` : ''));
+        + (r.pendientes.length ? `<ul class="filas">${r.pendientes.map(p => `<li class="${tonoMovil(TONO_CASO[p.estado] || 'warn')}"><div class="ficha">${cara('aviso', tonoMovil(TONO_CASO[p.estado] || 'warn'), p.que, h.esc([p.estado, p.cambio].filter(Boolean).join(' · ')))}</div></li>`).join('')}</ul>` : r.nada ? '' : `<p class="nada">${enEstudio(v)}</p>`));
   },
   investigaciones: (v, b) => cifras(CUENTAS.investigaciones(v).map(cifraMovil)) + listaCuaderno({...b, titulo: v.actua ? 'Investigaciones' : 'Investigaciones · solo observa'}, 'investigaciones', v),
   reparacion: (v, b) => cifras([{titulo: 'Fallos eliminados y verificados', texto: String(v.eliminadas), tono: v.eliminadas ? 'good' : '', nota: `${varios(v.criticas, 'crítico', 'críticos')} · ${varios(v.altas, 'alto', 'altos')} · en 30 días`, vs: [], url: ''}])
