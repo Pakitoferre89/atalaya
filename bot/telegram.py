@@ -81,18 +81,18 @@ def render_in_monitoring(art):
 def illustrated(post, render, state, save, mode):
     """Envuelve el envío a Telegram: cada mensaje sale como tarjeta, o en texto si no se puede."""
     def send(method, body, files=None):
-        under = body.get('pie') or short_caption(body.get('text', ''))      # «pie» es nuestro, no de Telegram
-        body = {key: value for key, value in body.items() if key != 'pie'}
+        under, qr = body.get('pie') or short_caption(body.get('text', '')), body.get('qr')      # los dos son nuestros, no de Telegram
+        body = {key: value for key, value in body.items() if key not in ('pie', 'qr')}
         photos = state.setdefault('photos', [])
         editing = method == 'editMessageText' and body.get('message_id') in photos
-        fresh = method == 'sendMessage' and (mode == 'grafico'
+        fresh = method == 'sendMessage' and (qr or mode == 'grafico'
                                              or mode == 'auto' and body['text'].startswith('🔴'))
         if not (editing or fresh):
             return post(method, body)
         text = body['text']
         keep = {key: body[key] for key in ('chat_id', 'message_id', 'reply_markup') if key in body}
         try:
-            picture = {'photo': render(picture_of(text))}
+            picture = {'photo': render(dict(picture_of(text), **({'qr': qr} if qr else {})))}
             if fresh:
                 sent = post('sendPhoto', dict(keep, caption=under, parse_mode='HTML'), picture)
                 if isinstance(sent, dict):
@@ -128,6 +128,10 @@ def bot(token):
         with urllib.request.urlopen(request, timeout=65) as response:
             return json.load(response)['result']
     return post
+
+
+def seen(link):
+    return 'Ver PR' if '/pull/' in link else 'Ver cambios en GitHub'
 
 
 class Telegram:
@@ -201,9 +205,10 @@ class Telegram:
 
     def offer(self, kind, target, text, now, button='Actualizar', link='', sure=False, **extra):
         ident = secrets.token_urlsafe(9)
-        markup = keyboard((button, ('c:' if sure else 'a:') + ident), *([('Cancelar', 'x:' + ident)] if sure else []))
+        markup = keyboard((button, ('c:' if sure else 'a:') + ident), *([('Cancelar', 'x:' + ident)] if sure else []),
+                          *([('Rechazar', 'q:' + ident)] if extra.get('pull') else []))
         if link:
-            markup['inline_keyboard'].append([{'text': 'Ver cambios en GitHub', 'url': link}])
+            markup['inline_keyboard'].append([{'text': seen(link), 'url': link}])
         message = self.say(text, markup)
         self.withdraw(kind, target, REPLACED)
         self.state.setdefault('offers', {})[ident] = dict(kind=kind, target=target, text=text, made=now,
@@ -267,6 +272,8 @@ class Telegram:
         if not offer or now - offer['made'] > (PLANNED if 'at' in offer else VALID):
             self.edit(where, 'Este botón ya no vale. Si sigue pendiente, se volverá a avisar.')
             return
+        if action == 'q' and offer.get('pull') and 'at' not in offer:
+            return self.reject(ident, offer, where)
         if action == 'x':
             if 'pin' in offer:      # frenada: la misma no vuelve a programarse sola
                 key = f"{offer['kind']}:{offer['target']}"

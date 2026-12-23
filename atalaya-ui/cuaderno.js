@@ -91,6 +91,8 @@ const porSiSola = v => !v.contrastadas ? 'Ninguna contrastada' : v.contrastadas 
 const AUTONOMIA = {sola: ['Correctas por sí misma', 'good'], pistas: ['Correctas con pistas del historial', 'info'], persona: ['Correctas con tu ayuda', 'info'], incorrecta: ['Incorrectas', 'bad'],
   incompleta: ['Incompletas', 'warn'], error: ['Error del proveedor', 'idle'], sin_contrastar: ['Sin contrastar todavía', 'idle']};
 const cifrasAutonomia = v => Object.entries(AUTONOMIA).map(([k, [label, tono]]) => ({label, texto: String(v[k] ?? 0), tono: v[k] ? tono : ''}));
+// Código integrado en GitHub que en el equipo no está. Los datos son de bot/ciclo.py.
+const distintosDe = v => (v.distintos ?? []).map(x => ({titulo: `${x.app} · ${x.equipo}`, tono: 'warn', texto: `${x.pull ? `La propuesta ${x.pull}` : `El código ${x.hasta.slice(0, 7)}`} ${x.cortada ? 'se integró y se cortó sin terminar de desplegarla' : 'se desplegó y se deshizo'} el ${fecha(x.cuando)}. ${x.porque} En marcha está ${x.codigo.slice(0, 7)}. No se vuelve a desplegar sola.`}));
 // Lo que pesa Atalaya en el nodo. Los datos son de bot/impacto.py.
 const HIZO = {parado: ['bad', 'Se paró la prueba'], frenado: ['warn', 'Se bajó la velocidad'], observado: ['idle', 'Se dejó terminar']};
 const DE_QUE = {disco: 'el disco', memoria: 'la memoria', procesador: 'el procesador'};

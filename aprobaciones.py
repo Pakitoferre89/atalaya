@@ -33,6 +33,7 @@ from bot.comprobacion import Comprobacion
 from bot.comun import AGENTS, APPS, CARRY_EVERY, CFG, DEPLOY, RELAY_EVERY, SCAN_EVERY, github, now_or_never, shared_lock
 from bot.actividad import Actividad
 from bot.autocorreccion import Autocorreccion, console, self_check
+from bot.ciclo import Ciclo
 from bot.copias import Copias
 from bot.dependencias import Dependencias
 from bot.despliegues import Despliegues
@@ -64,7 +65,7 @@ STATE = Path('/var/lib/aprobaciones/estado.json')
 UNIT = Path('/etc/systemd/system/aprobaciones.service')
 
 
-class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Retroportes, Programacion, Tandas, Propuestas, Rutas, Diagnostico, Mandos, Copias, Sincronia, Actividad, Investigador, Comprobacion, Dependencias, Reversion, Ejecutor, Vigencia, Cuotas, Cobertura, Cuaderno, Guardia, Autocorreccion):
+class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Retroportes, Programacion, Tandas, Propuestas, Ciclo, Rutas, Diagnostico, Mandos, Copias, Sincronia, Actividad, Investigador, Comprobacion, Dependencias, Reversion, Ejecutor, Vigencia, Cuotas, Cobertura, Cuaderno, Guardia, Autocorreccion):
     """El bot: sus piezas están en bot/ y aquí queda lo que las une."""
     order = dict(who='boton')         # quién ha pedido lo que se está haciendo
     giving = None                     # la tarjeta que se está aplicando
@@ -107,9 +108,14 @@ class Service(Telegram, Despliegues, Plataforma, Propias, Limpieza, Sistema, Ret
 
     def recover(self, now):
         """Lo que un corte dejó a medias, si nadie está trabajando ahora mismo en el nodo."""
+        self.pick_up(now)
+        self.finish_merged(now)
+
+    def pick_up(self, now):
         card = self.state.pop('running', None)
         if card:
             offer = card['offer']
+            self.state['cortada'] = card        # cuando esté todo cerrado, finish_merged() mira si se puede seguir
             if 'pin' in offer:          # la misma no se repite sola: se ofrece con botón
                 self.state.setdefault('vetoed', {})[f"{offer['kind']}:{offer['target']}"] = offer['pin']
             self.forget('', offer)

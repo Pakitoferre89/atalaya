@@ -8,13 +8,13 @@ import re
 import sys
 from pathlib import Path
 
-INCLUDE = ('LICENSE', 'README.md', 'GUIA.md', '.gitignore', '.gitattributes', 'instalar.sh', 'atalaya.py', 'ajustes.py', 'publicar.py',
+INCLUDE = ('LICENSE', 'VERSION', 'README.md', 'GUIA.md', 'CHANGELOG.md', 'ROADMAP.md', '.gitignore', '.gitattributes', 'instalar.sh', 'atalaya.py', 'ajustes.py', 'publicar.py',
            'agente.py', 'imagenes.py', 'propuesta.py', 'aprobaciones.py', 'bot/*.py', 'politicas.py', 'historial.py', 'recuperacion.py',
            'sandbox.py', 'verificacion.py', 'inteligencia.py', 'guardian.py', 'cerebro/*', 'lector/leer.py', 'telegram-elite.py', 'cloudflare-ip.py',
            'grafana-*.py', 'monitoring-71.py', 'inventory/analisis-central.py', 'upgrade/collector.py',
            'upgrade/instalador.py', 'upgrade/dashboards/agentes.json',
            'inventory/config-pruebas.json', 'inventory/fuentes-grabadas.json', 'inventory/lecciones.json', 'inventory/test_*.py', 'inventory/simulador.py', 'inventory/examen.py', 'v7/root/**/*', 'ADRs/*.md', 'docs/*.svg', 'docs/*.png',
-           'tarjetas.py', 'atalaya-ui/*')
+           'tarjetas.py', 'atalaya-ui/*', 'inventory/certificados.txt', 'android/**/*')
 NEVER = {'v7/root/etc/machine-id'}
 OWNER = 'Pa' 'kitoferre89'          # la única mención: desde dónde se descarga
 ADDRESS = re.compile(r'(?<![\d.])(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+(?!/\d)(?![\d.])')
@@ -54,7 +54,7 @@ def problems(text, words=()):
 def review(root, words=()):
     result = []
     for name in files(root):
-        if name.endswith(('.whl', '.png')):     # las imágenes se revisan a la vista
+        if name.endswith(('.whl', '.png', '.ttf')):     # las imágenes se revisan a la vista
             continue
         text = (Path(root) / name).read_text(encoding='utf-8', errors='replace')
         result += [f'{name}: {item}' for item in problems(text, words)]

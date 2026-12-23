@@ -140,5 +140,25 @@
   "prueba": "test_aplicabilidad.Condiciones.test_every_order_can_be_launched",
   "casos": [],
   "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-23",
+  "que": "Un código deshecho en el equipo seguía por delante en GitHub y nadie lo decía",
+  "falta": "informacion",
+  "faltaba": "Si fallaba preparar la propuesta que lo deshace, tampoco salía la tarjeta.",
+  "mejora": "El aviso no depende de esa propuesta: sale aunque GitHub se niegue.",
+  "prueba": "test_ciclo.Divergencia.test_if_github_refuses_it_is_told_all_the_same",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-24",
+  "que": "Una dirección de la red de casa se habría contado como un cambio de la IP pública",
+  "falta": "prueba",
+  "faltaba": "Solo se descartaban las respuestas vacías y las de IPv6.",
+  "mejora": "Las direcciones privadas y las que comparten los operadores no cuentan.",
+  "prueba": "test_telegram_elite.PublicIp.test_no_answer_and_ipv6_are_not_a_change",
+  "casos": [],
+  "estado": "cerrada"
  }
 ]

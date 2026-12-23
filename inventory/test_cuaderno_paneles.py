@@ -115,10 +115,21 @@ class Paneles(unittest.TestCase):
             for text in ('Impacto de Atalaya en el nodo', '52 %', 'Clones activos', 'Queda un 70 % (estimación)', 'tienda, liga esperaba por el disco', '88 %', 'Se paró la prueba'):
                 self.assertIn(text, out)
             self.assertNotIn('<un>', out)
+            self.assertIn('Impacto de Atalaya 1.0.0 en el nodo', self.dibuja('reparacion', movil=movil, impacto=dict(impacto, version='1.0.0')))
             self.assertIn('Nadie lo ha notado en 40 trabajos', self.dibuja('reparacion', movil=movil, impacto=dict(impacto, incidentes=[])))
             self.assertIn('Sin medir', self.dibuja('reparacion', movil=movil, impacto=dict(impacto, ahora={}, incidentes=[], medidos=0)))
             self.assertNotIn('Impacto', self.dibuja('reparacion', movil=movil))         # una hoja de antes de esto
             self.assertNotIn('Impacto', self.dibuja('hoy', movil=movil))
+
+    def test_code_ahead_in_github_is_shown_with_its_reason(self):
+        ahead = [dict(app='tienda', equipo='web', codigo='aaa1111', hasta='bbb2222', pull=7, cuando=NOW, porque='No <arranca>', cortada=False)]
+        for movil in (False, True):
+            out = self.dibuja('reparacion', movil=movil, distintos=ahead)
+            for text in ('GitHub va por delante', 'tienda', 'propuesta 7', 'aaa1111', 'No se vuelve a desplegar sola'):
+                self.assertIn(text, out)
+            self.assertNotIn('<arranca>', out)
+            self.assertNotIn('GitHub va por delante', self.dibuja('reparacion', movil=movil, distintos=[]))
+            self.assertNotIn('GitHub va por delante', self.dibuja('reparacion', movil=movil))
 
     def test_each_way_of_reaching_the_solution_is_told_apart(self):
         for movil in (False, True):

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Manteniendo pulsado el icono: el servidor vinculado, para cambiarlo o quitarlo. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="servidor" android:enabled="true" android:icon="@mipmap/icono"
+        android:shortcutShortLabel="@string/servidor" android:shortcutLongLabel="@string/servidor_largo">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="casa.atalaya.app" android:targetClass="casa.atalaya.Vincular"/>
+    </shortcut>
+</shortcuts>

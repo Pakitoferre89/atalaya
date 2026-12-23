@@ -149,6 +149,7 @@ class Panel(Manos):
         with mock.patch.object(impacto, 'pressure', lambda *_: {'nodo': dict(disco=3., memoria=0., procesador=1.), 112: dict(disco=9., memoria=0., procesador=1.)}):
             self.bot.publish_notebook(self.house.now)
         weight = self.bot.sheets['reparacion']['impacto']
+        self.assertRegex(weight['version'], r'^\d+\.\d+\.\d+$')
         self.assertEqual((weight['ahora']['disco'], weight['ahora']['peor'], weight['peor'][1:]), (3., [112, 'disco', 9.], ['disco', 9.]))
 
     def test_it_says_what_since_when_why_what_it_waits_for_and_what_comes_next(self):

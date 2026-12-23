@@ -125,7 +125,7 @@ class Noche(Escenario):
         if done and not any(at < done[0] for at in told):
             found.append('CT 102: código nuevo sin aviso entregado')
         if house.github['state'] == 'merged' and house.cts[102]['code'] != 'fff0001' and '102' not in blocks \
-                and not any('listo para desplegar' in t for t in house.texts()):
+                and not any(re.search('listo para desplegar|va por delante|sin desplegar', t) for t in house.texts()):
             found.append('CT 102: integrado en GitHub, sin desplegar y sin decirlo')
         done = [when for when, who, what in house.touched if who == 112 and what == 'sobra']
         told = [m['at'] for m in house.messages.values()

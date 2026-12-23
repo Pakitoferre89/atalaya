@@ -13,8 +13,10 @@ import urllib.parse
 import politicas
 from historial import redact
 from . import comprobacion
+from .ciclo import BRANCH, ahead_card
 from .comun import DATABASES, DEPLOY, WAIT, automatic
 from .dependencias import names
+from .mandos import moment
 from .sincronia import levels
 from .telegram import REPLACED
 from .textos import pinned, proposal, short, undeployed
@@ -83,6 +85,13 @@ class Propuestas:
         if have != published:
             changes = [c for c in self.git(spec, f'git log --format=%s {have}..{published}')
                        .split('\n') if c]     # vacío: el CT va por delante
+        gone = self.diverged(name, spec, have, published) if changes else None
+        self.remember_gone(name, gone)
+        if gone and self.hub:
+            try:
+                self.prepare_undo(name, spec, gone, pulls, have, published)
+            except politicas.ERRORS as exc:     # la tarjeta que lo cuenta sale igual; se intenta otra vez en la próxima vuelta
+                print(f'{name}: sin preparar la propuesta que lo deshace: {exc}', file=sys.stderr, flush=True)
         waiting = [p for p in ours if p['state'] == 'open']
         self.unblock(name, pulls, LANES)
         for pull in waiting + [p for p in ours[:1] if p not in waiting]:
@@ -105,15 +114,15 @@ class Propuestas:
         if any(lane(p) == 'desplegar' for p in waiting):
             return
         if self.due('codigo-' + name, published if changes else None, now):
-            self.offer('desplegar', name, undeployed(name, spec['ct'], changes, ours),
-                       now, 'Desplegar')
+            self.offer('desplegar', name, undeployed(name, spec['ct'], changes, ours, gone and ahead_card(
+                name, spec['ct'], gone, moment(gone['cuando']))), now, 'Desplegar')
             self.mark('codigo-' + name, published, now)
 
     def consider(self, kind, name, spec, pulls, have, published, now, others=()):
         """La última propuesta abierta de un carril: se prueba una vez por versión y sale su tarjeta."""
         pull = pulls[0]
         key, sha = LANES[kind] + name, pull['head']['sha']
-        if any((o['kind'], o['target']) == (kind, name) and 'at' in o and o['main'] != published
+        if any((o['kind'], o['target']) == (kind, name) and o.get('main', published) != published
                for o in self.state.get('offers', {}).values()):     # se probó sobre otro código
             self.state['seen'].pop(key, None)
         if not self.due(key, sha, now):
@@ -140,7 +149,7 @@ class Propuestas:
             wanted = self.needed_by(name, pull['number'])
             if wanted:
                 card += f"\n🔗 {names(wanted).capitalize()} espera{'n' * (len(wanted) > 1)} a esta."
-            hand = self.held(spec, pull, files, have == published) or self.why_not(flaws.get('uno'))
+            hand = self.held(spec, pull, files, have == published, self.state.get('divergencias', {}).get(name)) or self.why_not(flaws.get('uno'))
             gone = levels(flaws['uno']['fuera']) if flaws.get('uno') else ''
             if gone:
                 card += f'\n🛡 Quita {gone} de su imagen, comprobados uno a uno.'
@@ -156,18 +165,29 @@ class Propuestas:
             self.state['seen'].pop('codigo-' + name, None)      # si se cierra, vuelve lo que hubiera
 
     @staticmethod
-    def held(spec, pull, files, current):
+    def held(spec, pull, files, current, gone=None):
         """Por qué esta propuesta espera a que alguien la vea, o '' si puede entrar sola."""
         kind = pull['head']['ref'].partition('/')[2].partition('-')[0]
         if spec.get('boton'):
             return 'Así lo tienes puesto en los ajustes.'
+        if pull['head']['ref'].startswith(BRANCH):
+            return 'Es la que deshace en GitHub lo que en el equipo ya se deshizo.'
         if kind == 'base':
             return 'Cambia la versión de la base de datos, y volver atrás es restaurar el snapshot: se perdería lo guardado después.'
         if kind not in VERSIONS or 'La IA ha cambiado código' in (pull.get('body') or ''):
             return 'Lleva texto escrito por la IA.'
+        if gone and not current:
+            return f"Lleva dentro lo que se deshizo el {moment(gone['cuando'])}: {gone['porque'][:200]}" if not gone['cortada'] else gone['porque']
         if not current:
             return 'Tienes código en GitHub sin desplegar, y entraría con ella.'
         return beyond_versions(files)
+
+    def remember_gone(self, name, gone):
+        """Para el panel: lo que GitHub lleva y aquí no, y por qué. Se calcula en cada vuelta."""
+        kept = self.state.setdefault('divergencias', {})
+        if kept.get(name) != gone:
+            kept.update({name: gone}) if gone else kept.pop(name, None)
+            self.save()
 
     # --- la prueba ------------------------------------------------------------------
     def rehearse_together(self, kind, name, spec, pull, other):
@@ -261,6 +281,9 @@ class Propuestas:
         """¿Ya no es lo que se probó? Tanto la propuesta como el código al que se une."""
         spec = DEPLOY[offer['target']]
         pull = self.hub('GET', f"/repos/{spec['repo']}/pulls/{offer['pull']}")
+        if pull.get('merged') and offer.get('retomada'):        # la integramos nosotros antes del corte
+            have, published = self.heads(spec)
+            return have != offer['main'] or not self.joined(spec, offer, published)
         return pull['state'] != 'open' or pull['head']['sha'] != offer['sha'] \
             or set(self.heads(spec)) != {offer['main']}
 

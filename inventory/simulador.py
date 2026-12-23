@@ -565,6 +565,9 @@ class Casa:
             return '2026-12-20T10:00:00Z\n'
         if "'{{.Config.Image}}'" in line:
             return ''.join(self.tag(n) + '\n' for n in items)
+        if 'git rev-list' in line and '..' in line:        # lo que GitHub lleva por delante de este equipo
+            have, published = line.rsplit(' ', 1)[-1].split('..')
+            return '' if have == published else f"{published}\n{(self.github or {}).get('sha', '')}\n"
         if 'rev-list --parents' in line:
             return f"{self.registry['codigo']} {self.github['main']} {self.github['sha']}\n"
         if 'git merge-tree' in line:                       # solo pregunta cómo quedaría

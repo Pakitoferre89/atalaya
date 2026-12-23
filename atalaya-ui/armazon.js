@@ -77,7 +77,8 @@ function armazon(D, cuerpo, periodo = PERIODO, espera = false, url = '', hora = 
   <div class="tapa"></div>
   ${hoja('mas', 'Más secciones', SECCIONES.slice(FIJAS).map(([uid, name, icon, que]) =>
     `<a ${uid === PAGE ? 'class="on" aria-current="page" ' : ''}href="${enlaceMovil('/d/' + uid)}">${cara(icon, '', name, que, uid === PAGE ? ico('bien', 'aqui') : flecha)}</a>`).join('')
-    + `<a class="escritorio" href="/d/${PAGE}?escritorio=1&amp;dtab=${h.esc(encodeURIComponent(pestana(VISTA)))}" target="_self">${cara('pantalla', 'idle', 'Versión de escritorio', '', flecha)}</a>`)}
+    + `<a class="escritorio" href="/d/${PAGE}?escritorio=1&amp;dtab=${h.esc(encodeURIComponent(pestana(VISTA)))}" target="_self">${cara('pantalla', 'idle', 'Versión de escritorio', '', flecha)}</a>`
+    + (typeof navigator !== 'undefined' && /AtalayaApp/.test(navigator.userAgent) ? `<a href="atalaya:servidor">${cara('escudo', 'idle', 'Servidor vinculado', '', flecha)}</a>` : ''))}
   ${boton ? hoja('filtros', 'Filtros', `<header><h2>Filtros</h2><button type="button" class="ver" data-cerrar>Listo</button></header><div class="campos">${campos.join('')}</div>`) : ''}
   ${espera ? '' : hoja('pulso', 'Qué está haciendo Atalaya', hojaPulso(vivo, ahora, hora || '—'))}
   ${hoja('elegir', 'Elegir', '')}</div>`;

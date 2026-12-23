@@ -82,10 +82,12 @@ class Cortes(Escenario):
 
     def test_new_code_is_not_undone_alone_but_a_new_database_version_is(self):
         """Con los datos ya convertidos, la versión de antes no arranca: solo vale el snapshot."""
-        back, block = self.cut('cambio')
+        self.assertEqual(self.cut('cambio'), ([], None))            # aún no había tocado nada
+        self.setUp()
+        back, block = self.cut('cambio', 'desplegar')               # y sin saber a qué versión volver
         self.assertEqual((back, bool(block)), ([], True))
         self.setUp()
-        back, block = self.cut('cambio', 'base de datos')
+        back, block = self.cut('cambio', 'desplegar', 'base de datos')
         self.assertEqual((len(back), block), (1, None))
 
 

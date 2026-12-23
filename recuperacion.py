@@ -16,6 +16,7 @@ from bot import sincronia
 RECENT = 3600           # con más, volver al snapshot perdería demasiado
 PATIENCE = 300          # lo que se espera a que un CT se asiente tras un cambio
 OURS = ('snapshot', 'rollback', 'snapshot-delete')      # bloqueos de Proxmox que deja un corte nuestro
+PROJECT = ('desplegar', 'etiqueta', 'base', 'reconstruir')      # lo que vuelve por su versión anterior
 COPYING = ('disk', 'create')    # los que deja en el equipo y en su clon una copia a medias
 
 
@@ -150,7 +151,10 @@ def _resolve(node, policy, op, sleep, now):
         return ''
     if politicas.ALL in policy.blocks():        # sin saber qué está bloqueado no se toca nada
         return ''
+    steps = [step for step, _ in op['pasos']]
     changed = [when for step, when in op['pasos'] if step == 'cambio']
+    if op.get('tipo') in PROJECT and 'desplegar' not in steps:
+        changed = []                            # integrada quizá, pero en el equipo no se había tocado nada
     there = bool(snapshot) and snapshot in node.pct('listsnapshot', str(ct))
     if not changed:
         _resources(node, ct, op)
@@ -159,6 +163,8 @@ def _resolve(node, policy, op, sleep, now):
         policy.journal.close(op['id'], ct, 'sin cambios', 'Se cortó antes de cambiar nada.')
         return (f"🟡 {_title(node, op)}\nCT {ct} · {html.escape(str(op.get('tipo')))}\n"
                 'No se había cambiado nada. Se intentará otra vez.')
+    if op.get('tipo') in PROJECT and op.get('vuelta') and 'base de datos' not in steps:
+        return _project(node, policy, op, sleep, now, steps)
     recent = 0 <= now - changed[0] < RECENT
     whole = op.get('tipo') in ('parches', 'app', 'plataforma', 'propias', 'sobra', 'sistema', 'reversion') \
         or any(step == 'base de datos' for step, _ in op['pasos'])
@@ -192,6 +198,31 @@ def _resolve(node, policy, op, sleep, now):
         _drop(node, ct, snapshot)
     return (f"🟠 {_title(node, op)}\nCT {ct} · {html.escape(str(op.get('tipo')))}\n"
             f'Ha vuelto a como estaba antes y funciona. {again}')
+
+
+def _project(node, policy, op, sleep, now, steps):
+    """Un despliegue a medias. Si ya funcionaba y solo faltaba mirarlo, se da por hecho; si no, vuelve la versión anterior,
+    sin tocar los datos: por eso aquí da igual cuánto haya durado el corte."""
+    from bot.comun import DEPLOY
+    from bot.despliegues import Despliegues
+    ct, kept = op['ct'], op['vuelta']
+    before = tuple(set(part) for part in op.get('antes') or ([], [], []))
+    head = f"{_title(node, op)}\nCT {ct} · {html.escape(str(op.get('tipo')))}\n"
+    _resources(node, ct, op)
+    if steps[-1] == 'comprobar' and 'vuelta atrás' not in steps and not settled(node, ct, before, sleep):
+        sincronia.note(ct, op.get('tipo'), now, op['inicio'], op['id'])
+        policy.journal.close(op['id'], ct, 'hecho', 'Desplegado. Se cortó mientras se comprobaba; está en marcha.', cortada=True)
+        return '🟢 ' + head + 'Ya estaba desplegado y funciona.'
+    spec = DEPLOY[kept['proyecto']]
+    for command in (f"git reset --hard {kept['codigo']}", *(f'docker tag {image} {tag}' for image, tag in kept['imagenes']),
+                    kept['arranque']):
+        node.run(ct, 'sh', '-c', Despliegues.inside(None, spec, command), timeout=900)
+    missing = settled(node, ct, before, sleep)
+    if missing:
+        return _block(policy, op, 'deshecho tras el corte, pero ' + '; '.join(missing))
+    sincronia.note(ct, op.get('tipo'), now, op['inicio'], op['id'])
+    policy.journal.close(op['id'], ct, 'deshecho', 'Se cortó a medias.', cortada=True, recuperacion='versión anterior, comprobada')
+    return '🟠 ' + head + 'Ha vuelto la versión anterior y funciona. Los datos no se han tocado. No se repite sola.'
 
 
 def _resources(node, ct, op):

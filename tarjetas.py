@@ -11,6 +11,7 @@ WIDTH, MARGIN = 1080, 48
 BG, CARD, LINE = '#0a1026', '#141f3f', '#26355f'
 INK, SOFT, ACCENT = '#e8eeff', '#8c9ac2', '#4c8dff'
 TONES = {'good': '#2fd08a', 'warn': '#f5a524', 'bad': '#f0555d', 'info': ACCENT}
+QR = 640                # el lado del recuadro blanco
 HERE = Path(__file__).resolve().parent
 FONTS = {False: ('Inter-Regular.otf', 'Inter-Regular.ttf', 'InterVariable.ttf', 'Inter.ttc',
                  'C:/Windows/Fonts/segoeui.ttf'),
@@ -88,7 +89,7 @@ def card(data):
         raise ValueError('demasiado texto para una tarjeta')
     body_height = sum(18 if line is None else 42 for line in body)
     height = (370 + (190 if metrics else 0) + (270 if series else 0) + (104 + 58 * len(bars) if bars else 0)
-              + (44 + 108 * len(rows) if rows else 0) + (body_height + 72 if body else 0) + 80)
+              + (44 + 108 * len(rows) if rows else 0) + (body_height + 72 if body else 0) + (QR + 24 if data.get('qr') else 0) + 80)
     image = Image.new('RGB', (WIDTH, height), BG)
     draw = ImageDraw.Draw(image)
     inner = WIDTH - 2 * MARGIN
@@ -114,6 +115,19 @@ def card(data):
     if subtitle:
         draw.text((MARGIN + 128, line + 8), fit(draw, subtitle, font(28), inner - 160), font=font(28), fill=SOFT)
     y = top + 204
+
+    if data.get('qr'):
+        import segno        # solo hace falta para vincular la app
+        matrix = [list(row) for row in segno.make(data['qr'], error='m', micro=False).matrix]
+        each = (QR - 60) // (len(matrix) + 4)          # cuadros enteros: así se lee también en una pantalla pequeña
+        edge = each * len(matrix)
+        left, high = (WIDTH - edge) // 2, y + (QR - edge) // 2
+        draw.rounded_rectangle([(WIDTH - QR) // 2, y, (WIDTH + QR) // 2, y + QR], radius=28, fill='#ffffff')
+        for n, row in enumerate(matrix):
+            for m, dark in enumerate(row):
+                if dark:
+                    draw.rectangle([left + m * each, high + n * each, left + (m + 1) * each - 1, high + (n + 1) * each - 1], fill='#080e1c')
+        y += QR + 24
 
     if metrics:
         gap = 18

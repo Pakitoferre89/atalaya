@@ -700,6 +700,7 @@ class PublicIp(unittest.TestCase):
             self.assertIn('203.0.113.5', text)
             self.assertIn('198.51.100.7', text)
         self.assertIn('198.51.100.7', str(message['art']))
+        self.assertEqual(message['art']['stamp'], avisos.stamp(NOW + 660))
         self.assertIsNone(self.check('198.51.100.7', 22))
 
     def test_it_is_asked_every_ten_minutes_at_most(self):
@@ -713,6 +714,8 @@ class PublicIp(unittest.TestCase):
             raise OSError('sin red')
         self.assertIsNone(avisos.ip_change(self.state, broken, NOW + 660))
         self.assertIsNone(self.check('2001:db8::1', 22))
+        for number, address in enumerate(('', '<html>', '192.168.1.1', '10.0.0.1', '172.' + '20.0.1', '100.64.0.9', '127.0.0.1')):
+            self.assertIsNone(self.check(address, 33 + number * 11), address)     # las de casa y las compartidas no son tuyas
         self.assertEqual(self.state['ip']['seen'], ['203.0.113.5'])
 
     def test_your_own_addresses_stop_counting_as_an_attacker(self):
@@ -733,7 +736,8 @@ class PublicIp(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'state.json'
             avisos.run(path, get, sent.append, NOW, lambda: '203.0.113.5')
-            avisos.run(path, get, sent.append, NOW + 660, lambda: '198.51.100.7')
+            for later in (660, 1320, 86400):          # cada vuelta es un proceso nuevo: como tras un reinicio
+                avisos.run(path, get, sent.append, NOW + later, lambda: '198.51.100.7')
         self.assertEqual([m['text'] for m in sent if 'IP pública' in m['text']].__len__(), 1)
 
 

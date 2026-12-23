@@ -12,7 +12,7 @@ import politicas
 from . import comprobacion, impacto, tandas
 from .comun import (
     AGENTS, APPS, DEPLOY, KEEP, MONITOR, PLANNED, PUSH, REMIND, VALID, WAIT, automatic, keyboard, market, newer)
-from .telegram import DONE, REPLACED
+from .telegram import DONE, REPLACED, seen
 from .textos import MARKET, STEPS, closing_card, digest, links, short, totals
 
 PROJECT = ('desplegar', 'reconstruir', 'etiqueta', 'base', 'imagen')      # lo que se hace en un proyecto propio
@@ -37,8 +37,9 @@ class Programacion:
         if not automatic() or not passed or hand or no and no.code in ('excluido', 'monitoring') \
                 or self.state.get('vetoed', {}).get(key) == pin:
             more = dict(pin=pin) if kind in ('plataforma', 'sobra', 'propias') else {}        # hay que saber cuáles son
-            more.update({k: v for k, v in facts.items() if k in ('pull', 'sha', 'esperado', 'caso')})
+            more.update({k: v for k, v in facts.items() if k in ('pull', 'sha', 'esperado', 'caso') or k == 'main' and passed})
             wait = f'\n\n👤 <b>Espera tu botón.</b> {html.escape(hand)}' if hand and passed and automatic() else ''
+            wait += '\n\nSi no pulsas nada, no se hará.' if facts.get('pull') else ''
             return self.offer(kind, target, card + self.tested(trial) + wait, now, button, link, **more)
         at = self.slot(facts, now)
         when = dt.datetime.fromtimestamp(at).strftime('%d/%m a las %H:%M')
@@ -49,7 +50,7 @@ class Programacion:
         # Se programa después de entregar el aviso: si no llega, nadie podría frenarla.
         markup = keyboard(('Aplicar ahora', 'a:' + ident), ('No aplicar', 'x:' + ident))
         if link:
-            markup['inline_keyboard'].append([{'text': 'Ver cambios en GitHub', 'url': link}])
+            markup['inline_keyboard'].append([{'text': seen(link), 'url': link}])
         message = self.say(text, markup)
         if not message:
             raise OSError('Telegram no ha confirmado el aviso')

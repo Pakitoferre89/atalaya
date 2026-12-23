@@ -49,7 +49,8 @@ Se abre un menú. Después se vuelve a él con `atalaya`.
 |---|---|---|
 | 📊 | **Paneles** (siempre) | resumen, equipos, Proxmox, tráfico web, seguridad, Cloudflare y agentes en Grafana |
 | 🔔 | **Telegram** | avisos de caídas, picos y bloqueos, y un resumen diario; llegan como tarjeta gráfica |
-| 🎛️ | **Mandos** | `/estado`, `/pendientes`, `/pausar 24h`, `/reanudar` y `/volver` desde el mismo chat |
+| 📱 | **App de Android** | los paneles en el móvil. Se vincula con tu servidor leyendo un QR y no pasa por nadie más ([descargar](https://github.com/Pakitoferre89/atalaya/releases/latest/download/Atalaya.apk) · [cómo se usa](GUIA.md#la-app-de-android)) |
+| 🎛️ | **Mandos** | `/estado`, `/pendientes`, `/pausar 24h`, `/reanudar`, `/volver` y `/app` desde el mismo chat |
 | 💾 | **Copias verificadas** (opcional) | cada domingo restaura la última copia de cada base en un clon sin red y te dice si vale |
 | 🛡️ | **CVE y parches** | analiza cada contenedor e imagen con Trivy, destaca lo que se explota de verdad (CISA KEV, EPSS) y parchea de madrugada |
 | 🚀 | **Botones** | actualiza aplicaciones y despliega tus proyectos, con snapshot, marcha atrás sola y un botón «Volver atrás» |
@@ -188,8 +189,8 @@ guarda en `/var/log/atalaya.log`.
 - Cada instalador pide sus claves sin mostrarlas y las guarda en el equipo que las usa. La
   configuración (`/etc/atalaya/config.json`) no contiene ninguna.
 - Los agentes usan un servidor de IA compatible con la API de Anthropic (por ejemplo, OmniRoute)
-  y un token de GitHub limitado a tus repositorios. **Ningún cambio se integra sin que lo
-  apruebes.**
+  y un token de GitHub limitado a tus repositorios. Lo que escriba la IA **no se
+  integra sin tu botón**; lo que solo cambia versiones, solo si lo activas.
 - No publiques en Internet Grafana ni el puerto 9443.
 
 ## 📚 Más
@@ -205,4 +206,5 @@ guarda en `/var/log/atalaya.log`.
 ## 📄 Licencia
 
 [MIT](LICENSE). Las bibliotecas incluidas en `v7/root/opt/monitor-compose/app/wheels` conservan
-su propia licencia.
+su propia licencia. La app lleva Inter (OFL) y ZXing (Apache 2.0), con sus textos en
+`android/licencias`.

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import historial
 
-from . import afectados, autonomia, cobertura, fallos, impacto, sincronia
+from . import afectados, autonomia, cobertura, fallos, impacto, sincronia, vinculo
 from .actividad import OWN, title
 from .comun import AGENTS, DEPLOY
 from .cuota import Cuota
@@ -225,7 +225,7 @@ class Cuaderno:
             if (home / 'analisis').is_dir() else []
         asking = sum('at' not in offer for offer in list(self.state.get('offers', {}).values()))
         for name, mark in (('investigaciones', stamp(*cases, 'cobertura.json', 'cuota.json', 'memoria.json')), ('aprendizaje', stamp('memoria.json', cases[0])),
-                           ('reparacion', [day(now), *stamp('historial.jsonl', 'cola.json', 'autocorreccion.json', 'impacto.json', *(f'analisis/{f}' for f in seen))]),
+                           ('reparacion', [day(now), json.dumps(self.state.get('divergencias', {}), sort_keys=True), *stamp('historial.jsonl', 'cola.json', 'autocorreccion.json', 'impacto.json', *(f'analisis/{f}' for f in seen))]),
                            ('aplicables', [stamp(*(f'analisis/{f}' for f in seen)), sorted(self.exploited())]),
                            ('hoy', None)):
             mark = [mark, int(now // REFRESH)]
@@ -255,7 +255,7 @@ class Cuaderno:
 
     def write_reparacion(self, now):
         found, own = repairs(self.told_operations(), self.books(), sincronia.Cola().pending(), self.machine, now), own_repairs(Correcciones().rows, now)
-        return dict(found, filas=sorted(found['filas'] + own, key=lambda row: -row['hora'])[:SHOWN_OPS], impacto=self.footprint(now))
+        return dict(found, filas=sorted(found['filas'] + own, key=lambda row: -row['hora'])[:SHOWN_OPS], impacto=self.footprint(now), distintos=self.ahead_rows())
 
     def footprint(self, now):
         """Lo que pesa Atalaya en el nodo: lo medido, lo que ha durado y cómo está la IA."""
@@ -263,7 +263,7 @@ class Cuaderno:
         trials = [op for op in self.told_operations() if op.get('tipo') == 'prueba' and now - op['inicio'] < MONTH]
         cases, seen = Casos(), impacto.told(now)
         names = lambda cts: ', '.join(self.machine(ct) for ct in cts)
-        return dict(seen, clones=sum('fin' not in op and any(step == 'clon' for step, _ in op['pasos']) for op in trials),
+        return dict(seen, version=vinculo.version(), clones=sum('fin' not in op and any(step == 'clon' for step, _ in op['pasos']) for op in trials),
                     ensayos=len(trials), ensayo=average([op['fin'] - op['inicio'] for op in trials if 'fin' in op]),
                     investigacion=average([c['fin'] - c['inicio'] for c in cases.rows.values() if 0 < c.get('inicio', 0) < c.get('fin', 0) and now - c['fin'] < MONTH]),
                     ia=dict(Cuota().told(now), no_antes=max(0, cases.data.get('ia_no_antes', 0)) if cases.data.get('ia_no_antes', 0) > now else 0),

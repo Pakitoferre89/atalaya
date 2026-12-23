@@ -809,6 +809,17 @@ class Movil(unittest.TestCase):
             self.assertEqual(re.findall(r'<b>([^<]+)</b>', mas)[:4], ['Tráfico', 'Cloudflare', 'Agentes IA', 'Versión de escritorio'])
             self.assertIn(f'class="on" aria-current="true" data-vista="{vista}"', out)
 
+    def test_en_la_app_se_llega_al_servidor_vinculado_y_en_el_navegador_no(self):
+        vacio = {'state': 'Done', 'series': []}
+        self.assertNotIn('atalaya:servidor', self.pintado(vacio))
+        app = 'Object.defineProperty(globalThis, "navigator", {value: {userAgent: "Mozilla/5.0 AtalayaApp"}});\n'
+        self.assertIn('href="atalaya:servidor"', self.pintado(vacio, app))
+
+    def test_la_ip_publica_se_ve_sin_desplegar_nada(self):
+        out = self.dibujo(self.DATOS)
+        linea = out[out.index('data-k="red"'):]
+        self.assertIn('198.51.100.7', linea[:linea.index('</summary>')])
+
     def test_ningun_enlace_lleva_al_pc_salvo_el_que_lo_dice(self):
         for vista in ('Ahora', 'Detalle'):
             out = self.dibujo(self.DATOS, vista)

@@ -903,11 +903,21 @@ def open_pull(repo, io, clean, files, prefix, title, body, now, **more):
 ASIDE = {'base': ('Versión de la base de datos', raise_database), 'etiqueta': ('Imagen fijada al día', pin_images)}
 
 
+CLASH = 'Choca con lo que se ha integrado'      # y al retirarla por un conflicto
 FAILED = 'No ha superado la prueba en un clon.'       # lo escribe el bot del nodo al cerrarla
 
 
 def moment(text):
     return dt.datetime.fromisoformat(text.replace('Z', '+00:00')).timestamp()
+
+
+def clashed(pull, repo, io):
+    """¿Se retiró por chocar con otra que entró antes? No era mala: se rehace sobre el código de ahora."""
+    try:
+        return any((note.get('body') or '').startswith(CLASH)
+                   for note in io.api('GET', f"/repos/{repo}/issues/{pull['number']}/comments?per_page=100"))
+    except ERRORS + (AttributeError, IndexError, TypeError):
+        return False
 
 
 def outdated(pull, repo, io):
@@ -931,7 +941,7 @@ def declined(pulls, prefix, now, io=None, repo=''):
             when = moment(pull['closed_at'])
         except (KeyError, AttributeError, ValueError):
             when = now
-        if now - when < REST.get(prefix, 30) * 86400:
+        if now - when < REST.get(prefix, 30) * 86400 and not (io and clashed(pull, repo, io)):
             recent.append(pull)
     if len(recent) == 1 and io:         # con dos fallos descansa
         return not outdated(recent[0], repo, io)
@@ -970,7 +980,7 @@ def propose(repo, io, now=None, send=True, failed=None):
     try:
         for pull in io.api('GET', f'/repos/{repo}/pulls?state=open&per_page=100'):
             if pull['head']['ref'].startswith('agente/') \
-                    and not pull['head']['ref'].startswith(tuple(f'agente/{kind}-' for kind in ASIDE)):
+                    and not pull['head']['ref'].startswith(tuple(f'agente/{kind}-' for kind in (*ASIDE, 'revertir'))):
                 return dict(event, estado='pendiente', url=pull['html_url'],
                             motivo='Ya hay una propuesta en marcha.')
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as clean:

@@ -21,7 +21,8 @@ const coberturaMovil = c => !c || !c.total ? '' : `<section class="card cifras">
   + bloque({titulo: 'Qué falta y desde cuándo'}, `<dl class="ayuda">${detalleCobertura(c).map(([t, d]) => `<dt>${h.esc(t)}</dt><dd>${d}</dd>`).join('')}</dl>`);
 
 const autonomiaMovil = v => `<section class="card cifras"><header><b>Cómo ha llegado a la solución</b></header><div class="rejilla">${cifrasAutonomia(v).map(x => dato(cifraMovil(x))).join('')}</div></section>`;
-const impactoMovil = i => !i ? '' : `<section class="card cifras"><header><b>Impacto de Atalaya en el nodo</b></header><div class="rejilla">${cifrasImpacto(i).map(x => dato(cifraMovil(x))).join('')}</div></section>`
+const distintosMovil = v => !distintosDe(v).length ? '' : bloque({titulo: 'GitHub va por delante'}, `<ul class="filas">${distintosDe(v).map(x => `<li class="${tonoMovil(x.tono)}"><div class="ficha">${cara('aviso', tonoMovil(x.tono), x.titulo, h.esc(x.texto))}</div></li>`).join('')}</ul>`);
+const impactoMovil = i => !i ? '' : `<section class="card cifras"><header><b>Impacto de Atalaya${i.version ? ' ' + h.esc(i.version) : ''} en el nodo</b></header><div class="rejilla">${cifrasImpacto(i).map(x => dato(cifraMovil(x))).join('')}</div></section>`
   + bloque({titulo: 'Quién lo ha notado'}, i.incidentes.length ? `<ul class="filas">${incidentesImpacto(i).map(x => `<li class="${tonoMovil(x.tono)}"><div class="ficha">${cara('aviso', tonoMovil(x.tono), x.titulo, h.esc(x.texto))}</div></li>`).join('')}</ul>` : `<p class="nada">${sinImpacto(i)}</p>`);
 const CUADERNO = {
   hoy: v => {
@@ -34,7 +35,7 @@ const CUADERNO = {
   reparacion: (v, b) => cifras([{titulo: 'Fallos eliminados y verificados', texto: String(v.eliminadas), tono: v.eliminadas ? 'good' : '', nota: `${varios(v.criticas, 'crítico', 'críticos')} · ${varios(v.altas, 'alto', 'altos')} · en 30 días`, vs: [], url: ''}])
     + diasMovil(v, 'Por día · 30 días') + `<section class="card cifras"><div class="rejilla">${CUENTAS.reparacion(v).map(c => dato(cifraMovil(c))).join('')}</div>${ancla('/d/infra-seguridad', 'abrir', 'Ver los que quedan en Seguridad')}</section>`
     + (v.vueltas.length ? bloque({titulo: 'Han vuelto'}, `<ul class="filas">${v.vueltas.map(x => `<li class="bad"><div class="ficha">${cara('aviso', 'bad', x.que, h.esc(`${x.paquete} · ${fecha(x.hora)}`))}</div></li>`).join('')}</ul>`) : '')
-    + listaCuaderno({...b, titulo: 'Correcciones realizadas'}, 'reparacion', v) + impactoMovil(v.impacto),
+    + distintosMovil(v) + listaCuaderno({...b, titulo: 'Correcciones realizadas'}, 'reparacion', v) + impactoMovil(v.impacto),
   aprendizaje: (v, b) => cifras(CUENTAS.aprendizaje(v).map(cifraMovil)) + Object.entries(TITULO_MEJORA).map(([k, [titulo, nada]]) => bloque({titulo}, `<dl class="ayuda"><dd>${lineas_(MEJORAS[k](v)) || nada}</dd></dl>`)).join('') + listaCuaderno({...b, titulo: 'Lo que recuerda'}, 'aprendizaje', v),
   aplicables: (v, b) => incompleta(v) + cifras(cifrasAplicables(v.totales).map(cifraMovil)) + `<section class="card cifras"><div class="rejilla">${detalleAplicables(v.totales).map(c => dato(cifraMovil(c))).join('')}</div></section>` + listaAplicables({...b, titulo: 'Fallo a fallo'}, v)
 };

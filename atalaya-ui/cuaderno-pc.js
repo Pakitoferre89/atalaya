@@ -19,7 +19,9 @@ const coberturaPc = c => !c || !c.total ? '' : `<section class="card bloque cobe
   <details><summary>Qué falta y desde cuándo</summary><dl>${ficheta(detalleCobertura(c))}</dl></details></section>`;
 
 const autonomiaPc = v => `<section class="card bloque cobertura"><header>${h.icon('spark')}<span>Cómo ha llegado a la solución, 30 días</span></header>${tira(cifrasAutonomia(v))}</section>`;
-const impactoPc = i => !i ? '' : `<section class="card bloque cobertura"><header>${h.icon('pulse')}<span>Impacto de Atalaya en el nodo</span>${i.ahora.hora ? `<small>${fecha(i.ahora.hora)}</small>` : ''}</header>${tira(cifrasImpacto(i))}
+const distintosPc = v => !distintosDe(v).length ? '' : `<section class="card bloque cobertura"><header>${h.icon('pulse')}<span>GitHub va por delante de lo que está en marcha</span></header>
+  <div class="incidentes">${lineas_(distintosDe(v).map(x => [`<b>${h.esc(x.titulo)}</b> <span>${h.esc(x.texto)}</span>`, x.tono]), x => x[1])}</div></section>`;
+const impactoPc = i => !i ? '' : `<section class="card bloque cobertura"><header>${h.icon('pulse')}<span>Impacto de Atalaya${i.version ? ' ' + h.esc(i.version) : ''} en el nodo</span>${i.ahora.hora ? `<small>${fecha(i.ahora.hora)}</small>` : ''}</header>${tira(cifrasImpacto(i))}
   <div class="incidentes">${lineas_(incidentesImpacto(i).map(x => [`<b>${h.esc(x.titulo)}</b> <span>${h.esc(x.texto)}</span>`, x.tono]), x => x[1]) || `<p class="muted">${sinImpacto(i)}</p>`}</div></section>`;
 const PARTES = {
   hoy: v => {
@@ -36,7 +38,7 @@ const PARTES = {
       <section class="card bloque"><header>${h.icon('pulse')}<span>Por día, 30 días</span></header>${columnasDias(v.dias)}</section>
       <section class="card">${tira(CUENTAS.reparacion(v))}</section></div>
     ${v.vueltas.length ? `<section class="card aviso bad"><b>${varios(v.vueltas.length, 'fallo ha vuelto', 'fallos han vuelto')}</b><span>${v.vueltas.map(x => `${h.esc(x.que)} (${h.esc(x.paquete)}), ${fecha(x.hora)}`).join(' · ')}</span></section>` : ''}
-    ${listaPc('reparacion', v, 'Correcciones realizadas')}${impactoPc(v.impacto)}`,
+    ${distintosPc(v)}${listaPc('reparacion', v, 'Correcciones realizadas')}${impactoPc(v.impacto)}`,
   aprendizaje: v => `<section class="card">${tira(CUENTAS.aprendizaje(v))}</section><div class="mejoras">${Object.entries(TITULO_MEJORA).map(([k, [titulo, nada]]) => {
       const filas = MEJORAS[k](v);
       return `<section class="card bloque"><header>${h.icon('spark')}<span>${titulo}</span>${filas.length ? `<small>${filas.length}</small>` : ''}</header>${lineas_(filas) || `<p class="muted">${nada}</p>`}</section>`;

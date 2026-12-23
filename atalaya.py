@@ -4,6 +4,7 @@
     atalaya              menú
     atalaya adoptar      escribe la configuración de una instalación ya hecha
     atalaya actualizar   vuelve a aplicar las piezas instaladas con el código nuevo
+    atalaya app          QR para vincular la app del móvil y el código con el que se comprueba
 
 No guarda ni pregunta claves: eso lo hacen los instaladores de cada pieza.
 """
@@ -12,6 +13,7 @@ import importlib.util
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import ajustes
+from bot import vinculo
 
 OLD = Path('/root/aprobaciones.py')      # instalación hecha a mano
 UNITS = Path('/etc/systemd/system')
@@ -28,7 +31,7 @@ MONITORING_HOME = '/opt/monitor-compose'
 GUARD = f'{MONITORING_HOME}/guard-v4/guard.py'
 # Ficheros de Monitoring cuya versión buena es la del repositorio. El resto de v7/root lo cambian
 # después monitoring-71.py y los paneles: volver a copiarlo desharía esos cambios.
-OWN_FILES = (GUARD, f'{MONITORING_HOME}/consola.py')
+OWN_FILES = (GUARD, f'{MONITORING_HOME}/consola.py', f'{MONITORING_HOME}/init.sh')
 APPS = {'adguard': ('AdGuard', 'adguard'), 'npm': ('Nginx Proxy Manager', 'npm'),
         'vaultwarden': ('Vaultwarden', 'vaultwarden'), 'omniroute': ('OmniRoute', 'omniroute')}
 # El escáner de CVE, desde el repositorio oficial (trivy.dev, «Installation»).
@@ -472,7 +475,26 @@ class Atalaya:
                          + (f' Sin instalar: {missing}. Reinténtalo desde el menú.' if failed else '')
                          + f"\n\nPaneles: {ajustes.grafana(ajustes.load())}  (usuario admin)\n"
                          f"La clave inicial: pct exec {spec['ct']} -- cat "
-                         f"{MONITORING_HOME}/runtime/admin")
+                         f"{MONITORING_HOME}/runtime/admin\n\nAhora sale el QR para vincular la app del móvil. "
+                         'Para verlo otra vez: atalaya app')
+        try:
+            self.phone()
+        except (*FAILURES, RuntimeError) as exc:        # la instalación ya está hecha
+            self.screen.show(f'El QR no ha salido ({exc}). Pídelo después con: atalaya app')
+
+    def phone(self):
+        """El QR y, aparte, el código que sale del certificado instalado: es con el que hay que comparar."""
+        cfg = ajustes.load()
+        run = lambda ct, *command: self.inside(ct, *command, capture=True)
+        found = vinculo.look(cfg, run, f'Atalaya · {socket.gethostname()}')
+        print(vinculo.terminal(cfg, run, found['qr']))
+        print(f"App: {vinculo.DOWNLOAD}\nServidor: {found['url']}   Versión {vinculo.version()}\n")
+        print(f"Código de este servidor:  {found['codigo']}\nLa app tiene que enseñar el mismo al vincular. Si no, no sigas." if found['codigo']
+              else 'Tu certificado es público: la app lo comprueba como un navegador y no hay código que comparar.')
+        if found['aviso']:
+            print('\nATENCIÓN: ' + found['aviso'])
+        if sys.stdin.isatty():
+            input('\nPulsa Intro para seguir.')
 
     def remove(self, key):
         if not self.screen.yes(f'¿Quitar «{TITLES[key]}»? Los contenedores no se borran.'):
@@ -644,7 +666,7 @@ class Atalaya:
                     ('adoptar', 'Ya lo tengo montado: leer su configuración')])
             else:
                 action = self.screen.menu('Atalaya', '¿Qué quieres hacer?', [
-                    ('estado', 'Ver el estado'), ('añadir', 'Añadir piezas'),
+                    ('estado', 'Ver el estado'), ('app', 'Vincular la app del móvil'), ('añadir', 'Añadir piezas'),
                     ('quitar', 'Quitar una pieza'), ('claves', 'Cambiar claves de una pieza'),
                     ('apps', 'Aplicaciones que se actualizan'),
                     ('proyecto', 'Añadir un proyecto que se despliega'),
@@ -681,16 +703,16 @@ class Atalaya:
             {'instalar': self.install, 'adoptar': self.adopt, 'estado': self.status,
              'apps': self.choose_apps, 'proyecto': self.add_project,
              'sinproyecto': self.remove_project, 'repos': self.add_repositories,
-             'horarios': self.schedule, 'parches': self.never_patch}[action]()
+             'horarios': self.schedule, 'parches': self.never_patch, 'app': self.phone}[action]()
 
 
 def main():
     action = sys.argv[1] if len(sys.argv) > 1 else 'menu'
-    if action not in ('menu', 'adoptar', 'actualizar'):
+    if action not in ('menu', 'adoptar', 'actualizar', 'app'):
         raise SystemExit(__doc__)
     print(BANNER)
     app = Atalaya()
-    {'menu': app.menu, 'adoptar': app.adopt, 'actualizar': app.update}[action]()
+    {'menu': app.menu, 'adoptar': app.adopt, 'actualizar': app.update, 'app': app.phone}[action]()
 
 
 if __name__ == '__main__':

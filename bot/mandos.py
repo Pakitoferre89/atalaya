@@ -9,20 +9,22 @@ import datetime as dt
 import html
 import json
 import re
+import socket
 import sys
 import time
 
 import historial
 import politicas
-from . import afectados, cobertura, fallos
-from .comun import APPS, PLANNED, VALID
+from . import afectados, cobertura, fallos, vinculo
+from .comun import APPS, CFG, PLANNED, VALID
 from .textos import short
 
 COMMANDS = dict(estado='Cómo está todo y qué se está haciendo',
                 pendientes='Qué se aplicará, qué espera tu botón y qué está bloqueado',
                 pausar='Nada automático durante un tiempo: /pausar 24h',
                 reanudar='Quita la pausa',
-                volver='Deshacer un cambio de las últimas 48 horas')
+                volver='Deshacer un cambio de las últimas 48 horas',
+                app='Atalaya en el móvil: descarga y QR para vincularla')
 KINDS = dict(parches='parches', app='actualización', imagen='imagen nueva', desplegar='despliegue',
              reconstruir='reconstrucción', etiqueta='imagen fijada', base='versión de la base de datos', prueba='prueba en un clon', alta='alta del agente',
              limpieza='limpieza de snapshots', plataforma='imágenes de Monitoring',
@@ -56,7 +58,7 @@ class Mandos:
         found = re.fullmatch(r'/(\w+)(?:@\w+)?(?:\s+(.*))?', (message.get('text') or '').strip(), re.S)
         if not found or not self.claim(update['update_id']):
             return
-        name, rest, markup = found[1].lower(), found[2] or '', None
+        name, rest, markup, more = found[1].lower(), found[2] or '', None, {}
         if name == 'pausar':
             answer = self.pause(rest, now, min(now, message.get('date') or now))
         elif name == 'reanudar':
@@ -65,16 +67,35 @@ class Mandos:
             answer = (self.situation if name == 'estado' else self.awaiting)(now)
         elif name == 'volver':
             answer, markup = self.list_back(now)
+        elif name == 'app':
+            answer, markup, more = self.phone()
         else:
             answer = 'ℹ️ <b>Lo que puedes pedirme</b>\n' + '\n'.join(
                 f'/{key} — {what}' for key, what in COMMANDS.items())
         body = dict(chat_id=self.user, text=answer, parse_mode='HTML', disable_web_page_preview=True,
-                    pie=self.under(answer), **({'reply_markup': markup} if markup else {}))
+                    pie=self.under(answer), **more, **({'reply_markup': markup} if markup else {}))
         try:
             self.post('sendMessage', body)      # sin say(): puede ser el otro hilo
         except OSError:
             if name in ('pausar', 'reanudar'):  # se ha hecho: tiene que saberse
                 self.outbox.put(answer)
+
+    def phone(self):
+        """«/app»: la tarjeta con el QR. No lleva el código que se compara: quien cambiara el QR cambiaría los dos."""
+        try:
+            found = vinculo.look(CFG, self.node.run, f'Atalaya · {socket.gethostname()}')
+            vinculo.ready(CFG, self.node.run)
+        except (*politicas.ERRORS, ValueError) as exc:
+            print('app:', exc, file=sys.stderr, flush=True)
+            return '🟠 <b>Atalaya en el móvil</b>\nNo puedo preparar el QR: Monitoring no contesta. Vuelve a pedirlo en un rato.', None, {}
+        check = '3. Compara el código que enseña con el que da «atalaya app» en la consola de tu servidor.\n' if found['codigo'] else ''
+        text = ('📱 <b>Atalaya en el móvil</b>\n1. Instala la app con el botón «Descargar».\n'
+                '2. Ábrela y escanea este QR. Si lo estás viendo en ese mismo móvil, guarda la imagen y elígela en la app.\n'
+                f"{check}{'4' if check else '3'}. Entra con tu usuario de Grafana.\n\n"
+                f"A mano: {found['url']}\nVersión {vinculo.version()} · Fuera de casa hace falta tu VPN o tu propio HTTPS."
+                + (f"\n\n⚠️ {found['aviso']}" if found['aviso'] else ''))
+        keys = dict(inline_keyboard=[[dict(text='Descargar', url=vinculo.DOWNLOAD), dict(text='Instrucciones', url=vinculo.HELP)]])
+        return text, keys, {} if 'otra clave' in found['aviso'] else dict(qr=found['qr'])
 
     @staticmethod
     def under(text):

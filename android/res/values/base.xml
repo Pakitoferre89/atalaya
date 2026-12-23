@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nombre">Atalaya</string>
+    <string name="servidor">Servidor</string>
+    <string name="servidor_largo">Servidor vinculado</string>
+    <color name="fondo">#080E1C</color>
+    <color name="noche">#16244A</color>
+    <style name="Atalaya" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/fondo</item>
+        <item name="android:statusBarColor">@color/fondo</item>
+        <item name="android:navigationBarColor">@color/fondo</item>
+        <item name="android:colorAccent">#FFB454</item>
+    </style>
+</resources>

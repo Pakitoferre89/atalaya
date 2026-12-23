@@ -99,6 +99,8 @@ en **Más** están Tráfico, Cloudflare, Agentes IA y la versión de escritorio.
 desplegable de la lista la ordena por estado, CPU, RAM o disco, y tocar un equipo abre su detalle.
 Junto al título, un punto de color dice cómo va Atalaya; tócalo para ver qué está haciendo.
 
+En Android hay una app: mira [La app de Android](#la-app-de-android).
+
 Para tenerla como una app en el iPhone, abre `https://<IP de Monitoring>/d/infra-movil?kiosk` en
 Safari y pulsa **Compartir** y **Añadir a pantalla de inicio**. La primera vez puede pedir la clave
 otra vez. Si se queda en blanco es por el certificado propio: instálalo en el iPhone y márcalo como
@@ -137,6 +139,47 @@ El CT de Monitoring sale como un equipo más. Sus imágenes también cuentan en 
 
 Si borras un contenedor en Proxmox, deja de salir en los paneles en cuanto su agente lleva tres
 minutos callado. No se borran su clave ni sus informes.
+
+### La app de Android
+
+Es una ventana a **tu** Grafana, para Android 8 o posterior. La app es la misma para todos y no trae ninguna dirección
+dentro: la primera vez la vinculas con tu servidor. Sin cuentas, sin servidores intermedios y sin telemetría.
+
+1. **Descárgala** en el móvil: [Atalaya.apk](https://github.com/Pakitoferre89/atalaya/releases/latest/download/Atalaya.apk).
+   Android pedirá permiso para instalar una app que no viene de su tienda. Al lado está su suma SHA-256.
+2. **Saca el QR**: escribe `atalaya app` en la Shell del nodo, o `/app` en el chat del bot. También sale al terminar la
+   instalación.
+3. En la app, **Escanear código QR**. Si el QR lo tienes en ese mismo móvil (por ejemplo, en Telegram), guarda la imagen y
+   usa **Elegir una imagen con el QR**. Con **Configuración manual** basta la dirección.
+4. **Compara el código** que enseña la app con el que sale en la Shell del nodo al escribir `atalaya app`. Si es el mismo,
+   acepta y entra con tu usuario de Grafana.
+
+El QR lleva la dirección, un nombre y la huella de la clave pública de tu servidor. Nada de eso es secreto ni deja entrar, y por
+eso no caduca. El código, en cambio, compáralo siempre con el de la Shell y no con el que venga junto al QR: quien pudiera
+cambiar el QR cambiaría también ese.
+
+| Qué pasa | Qué hace la app |
+|---|---|
+| Renuevas el certificado propio con la misma clave (Atalaya lo hace así) | nada: sigue funcionando |
+| Contesta un servidor con otra clave | no entra ni envía nada, y te lo dice. Si la has cambiado tú, vuelve a vincularlo |
+| Tienes un certificado reconocido (Let's Encrypt o similar) | lo comprueba como un navegador y no pide comparar el código. Sus renovaciones no se notan |
+| El certificado pasa de propio a reconocido, o al revés | no lo acepta hasta que vuelvas a vincular |
+| Estás fuera de casa | necesita tu VPN o tu propia dirección HTTPS. Atalaya no abre ningún puerto |
+
+En **Más › Servidor vinculado** puedes cambiar de servidor o desvincular: se cierra la sesión en Grafana y se borran las
+cookies, la caché y la configuración. Las versiones nuevas se instalan encima y conservan la vinculación.
+
+«Abrir panel», en Telegram, abre el navegador, no la app. Para compilarla tú: `python android/hacer_apk.py CARPETA`, en
+Windows. La primera vez crea en esa carpeta la clave que la firma; guárdala, porque sin ella no podrás actualizarla.
+
+### Tu IP pública
+
+Atalaya pregunta a un servicio de fuera desde qué dirección le llegas. Como todo sale por tu router, esa es la suya, aunque
+Proxmox sea un equipo más de la red. Se ve en el resumen y, en el móvil, en la línea «Conexión». Si cambia, llega una tarjeta con
+la anterior y la nueva.
+
+- Si tu operador comparte una dirección entre varios clientes (CG-NAT), la que se ve es la del operador.
+- Si Proxmox recibe su red por DHCP, puede que no salga la dirección local del router. La pública, sí.
 
 ### Qué se ve sin OPNsense, Cloudflare o Nginx
 
@@ -821,6 +864,21 @@ base, snapshot y marcha atrás que con botón.
   botones; si no hay conexión con Telegram, se deja para la noche siguiente.
 - «No aplicar» vale para esa versión: no vuelve a programarse sola.
 
+**El camino de una propuesta.** Se prueba en un clon, se copia la base de datos, se hace el snapshot, se mira otra vez que
+nada haya cambiado, se integra en GitHub y se despliega. Así, si falla la copia, no queda nada integrado a medias.
+
+| La tarjeta | Botones | Si no pulsas nada |
+|---|---|---|
+| Solo cambia versiones | **Aplicar ahora** · **No aplicar** · **Ver PR** | entra sola a su hora |
+| Necesita tu permiso | **Integrar y desplegar** · **Rechazar** · **Ver PR** | no se hace nunca |
+
+«Rechazar» cierra la propuesta en GitHub y lo apunta. Una prueba de hace más de siete días se repite antes de integrar.
+
+**Si GitHub lleva algo que tu equipo no.** Pasa cuando un despliegue falla o lo deshaces: el equipo vuelve a la versión
+anterior, pero en GitHub sigue integrado. La tarjeta y el panel de agentes dicen qué versión, cuándo y por qué. **Ese código no
+se vuelve a desplegar solo**, ni dentro de otra propuesta. Si no hay nada encima, Atalaya te deja preparada otra que lo
+deshace también en GitHub, con botón. La rama principal no se fuerza nunca.
+
 Lo que la comprobación no ve (una pantalla que falle al usarla, por ejemplo) entraría sin que lo
 mires. Para volver a los botones: `"automatico": false`.
 
@@ -894,6 +952,7 @@ En el chat del bot, tú y nadie más:
 | `/pausar 24h` | nada cambia solo durante ese tiempo. Admite horas (`3h`) y días (`2d`); sin número, 24 horas; como mucho 7 días |
 | `/reanudar` | quita la pausa |
 | `/volver` | lo que se puede deshacer, con un botón para cada cambio |
+| `/app` | la app de Android: descarga, QR para vincularla, instrucciones y versión |
 
 - La pausa frena los parches de las 04:00, lo programado, las altas de equipos nuevos y las
   pruebas en un clon. **Siguen** los botones, los avisos, los análisis y las copias de cada noche.
@@ -1004,7 +1063,9 @@ Cada cambio se apunta antes de empezar. Si se va la luz o se reinicia el servici
 |---|---|
 | No se había cambiado nada | se limpia y se intentará otra vez |
 | Parches o una aplicación, hace menos de una hora | vuelve al snapshot, lo comprueba y te avisa |
-| Un despliegue o una imagen, o hace más de una hora | se bloquea y te avisa: volver solo perdería lo que se guardó desde entonces |
+| Una propuesta integrada en GitHub y sin desplegar | se mira qué hay de verdad en los dos sitios y se retoma una sola vez; si no se puede asegurar, espera tu botón |
+| Un despliegue a medias | vuelve la versión anterior, sin tocar los datos; si ya funcionaba y solo faltaba comprobarlo, se da por hecho |
+| Una imagen o una base de datos, o hace más de una hora | se bloquea y te avisa: volver solo perdería lo que se guardó desde entonces |
 
 Los avisos que Telegram no acepta en ese momento se guardan y se mandan cuando vuelva.
 

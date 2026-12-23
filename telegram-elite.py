@@ -45,6 +45,7 @@ COOLDOWN = 4 * 3600          # un suceso no se repite antes
 MONITORING = ''   # IP de Monitoring: sus propias comprobaciones no son un ataque
 OWN = ()          # tus IP públicas (ips_propias): entrar tú mal no es un ataque
 COUNTRIES = {}  # código y nombre de cada país; se rellena al copiar el script al CT
+NOT_YOURS = ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/3')
 IP_EVERY = 600               # cada cuánto se pregunta la IP pública
 ATTACK = 50                  # bloqueos de un dominio en 10 minutos
 ATTACK_COOLDOWN = 24 * 3600  # Cloudflare ya lo para: basta una vez al día
@@ -217,8 +218,7 @@ def ip_change(state, lookup, now):
         except Exception as exc:
             print('IP pública:', type(exc).__name__, file=sys.stderr)
             address = None
-        if address is not None and address.version == 4 and not (address.is_loopback or address.is_link_local
-                                                             or address.is_unspecified):
+        if address is not None and address.version == 4 and not any(address in ipaddress.ip_network(net) for net in NOT_YOURS):
             new = str(address)
             if seen and seen[-1] != new:
                 message = ip_card(seen[-1], new, now)

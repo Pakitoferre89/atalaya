@@ -7,8 +7,10 @@ chmod 700 runtime
 if [[ ! -s runtime/admin ]]; then
  (umask 077; openssl rand -hex 24 >runtime/admin)
 fi
-if [[ ! -s runtime/tls/monitor.crt ]] || ! openssl x509 -in runtime/tls/monitor.crt -noout -checkip "$BIND_IP" | grep -q "does match"; then
- openssl req -x509 -newkey rsa:3072 -nodes -days 730 -keyout runtime/tls/monitor.key -out runtime/tls/monitor.crt -subj /CN=$BIND_IP -addext subjectAltName=IP:$BIND_IP
+# La clave se crea una vez y se conserva: los móviles vinculados reconocen el servidor por ella.
+[[ -s runtime/tls/monitor.key ]] || (umask 077; openssl genrsa -out runtime/tls/monitor.key 3072)
+if [[ ! -s runtime/tls/monitor.crt ]] || ! openssl x509 -in runtime/tls/monitor.crt -noout -checkend 2592000 >/dev/null || ! openssl x509 -in runtime/tls/monitor.crt -noout -checkip "$BIND_IP" | grep -q "does match"; then
+ openssl req -x509 -new -key runtime/tls/monitor.key -days 730 -out runtime/tls/monitor.crt -subj /CN=$BIND_IP -addext subjectAltName=IP:$BIND_IP
 fi
 touch runtime/tls/wg.inc
 [[ -e runtime/inventory/targets.json ]] || echo '[]' >runtime/inventory/targets.json

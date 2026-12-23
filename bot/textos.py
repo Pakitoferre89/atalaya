@@ -107,8 +107,8 @@ def links(proposals):
     return {'inline_keyboard': rows + ([[{'text': 'Abrir panel', 'url': PANEL}]] if PANEL else [])}
 
 
-def undeployed(name, ct, commits, pulls):
-    """La tarjeta de lo ya integrado: qué trae y qué pasa al pulsar."""
+def undeployed(name, ct, commits, pulls, head=''):
+    """La tarjeta de lo ya integrado: qué trae y qué pasa al pulsar. «head»: si va por delante por algo que se deshizo."""
     numbers = {int(n) for c in commits for n in re.findall(r'(?:pull request |\()#(\d+)', c)}
     rows = []
     for pull in pulls:
@@ -125,8 +125,8 @@ def undeployed(name, ct, commits, pulls):
     if not rows:
         rows = [f'• {html.escape(c)}' for c in commits
                 if not c.startswith('Merge pull request')][:8]
-    return (f'🔵 <b>{html.escape(name)}: listo para desplegar</b>\nCT {ct} · ya está en GitHub, '
-            'todavía no en marcha\n\n<b>Qué trae</b>\n<blockquote>' + '\n'.join(rows)[:1500]
+    return ((head or f'🔵 <b>{html.escape(name)}: listo para desplegar</b>\nCT {ct} · ya está en GitHub, todavía no en marcha')
+            + '\n\n<b>Qué trae</b>\n<blockquote>' + '\n'.join(rows)[:1500]
             + '</blockquote>\nAl desplegar: snapshot, reconstrucción y un corte corto. Si algo '
               'falla, vuelve la versión anterior.')
 

@@ -407,8 +407,10 @@ class Despliegues:
         except politicas.ERRORS as exc:
             raise Untouched(f'No se ha podido copiar la base de datos ({str(exc)[-200:]}).') from exc
 
-    def secured(self, op, ct, now, copies):
-        """Apunta cómo está el CT y le hace un snapshot. A partir de aquí ya se puede cambiar."""
+    def secured(self, op, ct, now, copies, last=None):
+        """Apunta cómo está el CT y le hace un snapshot. A partir de aquí ya se puede cambiar.
+
+        «last»: lo que se hace fuera del equipo cuando ya hay vuelta atrás. Si no quiere seguir, no queda rastro."""
         before = self.node.health(ct)
         snapshot = 'antes_app_' + dt.datetime.fromtimestamp(now).strftime('%Y%m%d%H%M')
         op.step('snapshot', snapshot=snapshot, copias=[Path(copy).name for copy in copies])
@@ -417,6 +419,12 @@ class Despliegues:
         except politicas.ERRORS as exc:
             self.central.tidy(self.node.remove, ct, snapshot)       # por si quedó a medio hacer
             raise Untouched(f'No se ha podido hacer el snapshot ({str(exc)[-200:]}).') from exc
+        try:
+            if last:
+                last()
+        except (Untouched, *politicas.ERRORS):
+            self.central.tidy(self.node.remove, ct, snapshot)
+            raise
         op.step('cambio', antes=recuperacion.packed(before))
         return before, snapshot
 
@@ -460,26 +468,18 @@ class Despliegues:
             raise Untouched(f"Hay cambios hechos a mano en {spec['folder']}.")
         copies, tables = self.copied(spec)
         saved = self.copy_line(copies, now)
+        waiting = False
         if offer.get('pull'):
-            path = f"/repos/{spec['repo']}/pulls/{offer['pull']}"
-            pull = self.hub('GET', path)
-            if not pull.get('merged'):
-                if pull['state'] != 'open' or pull['head']['sha'] != offer['sha']:
-                    raise Untouched('La propuesta ha cambiado desde el aviso.')
-                if 'main' in offer and set(self.heads(spec)) != {offer['main']}:
-                    raise Untouched('El código de GitHub ha cambiado desde la prueba; la repito antes.')
-                self.hub('PUT', path + '/merge', {'sha': offer['sha']})
-                if 'main' in offer and not self.joined(spec, offer, self.heads(spec)[1]):
-                    raise Untouched('Ha entrado otro código en GitHub a la vez; te lo ofrezco con botón.')
-                for number, sha in offer.get('con', ()):
-                    self.hub('PUT', f"/repos/{spec['repo']}/pulls/{number}/merge", {'sha': sha})
-            pins = pinned(pull.get('body') or '')
+            pull = self.unchanged(spec, offer)
+            waiting, pins = not pull.get('merged'), pinned(pull.get('body') or '')
         have, published = self.heads(spec)
-        if have == published and not rebuild:
+        if have == published and not rebuild and not waiting:
             return '🟢', 'Ya estaba desplegado. No se ha tocado.', {}
         # Solo se exige lo que ya respondía antes de tocar nada.
         web = bool(spec.get('url')) and not self.pages(spec)
-        before, snapshot = self.secured(op, ct, now, copies)
+        before, snapshot = self.secured(op, ct, now, copies, lambda: self.integrate(op, spec, offer))
+        have, published = self.heads(spec)      # con la propuesta ya dentro
+        ends = have if rebuild else published   # reconstruir no cambia de código
         every = ' '.join([service] + pins)      # el servicio y las imágenes fijadas que cambian
         whole, up = dict(spec, service=every), f'docker compose up -d {every}'
         # Otra imagen auxiliar (la que prepara la base, por ejemplo) no está en esa lista: se arranca todo.
@@ -500,8 +500,9 @@ class Despliegues:
         with self.boost(ct, name, op):
             images = self.images(whole)
             if images and not engine:
-                op.step('versión anterior', vuelta=dict(proyecto=name, codigo=have, hasta=published, imagenes=images,
+                op.step('versión anterior', vuelta=dict(proyecto=name, codigo=have, hasta=ends, imagenes=images,
                                                         servicio=every, arranque=up))
+            op.step('desplegar', despliegue=dict(proyecto=name, codigo=have, hasta=ends, pull=offer.get('pull')))
             try:
                 if rebuild:     # el mismo código, sin caché: también se repite el «upgrade»
                     self.git(spec, self.rebuild_command(spec, now), timeout=3600)

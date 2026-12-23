@@ -429,6 +429,15 @@ class Declined(unittest.TestCase):
     def test_what_the_bot_says_when_it_closes_is_what_is_looked_for(self):
         self.assertIn(p.FAILED, (Path(p.__file__).parent / 'bot/propuestas.py').read_text(encoding='utf-8'))
 
+    def test_one_that_only_clashed_is_made_again_at_once(self):
+        self.assertIn(p.CLASH, (Path(p.__file__).parent / 'bot/dependencias.py').read_text(encoding='utf-8'))
+        world = ImageWorld()
+        world.api = lambda method, path, body=None: [dict(body=p.CLASH + ' después de prepararla.')] if '/comments' in path else []
+        both = [self.closed('dependencias', 1, number=4), self.closed('dependencias', 2, number=3)]
+        self.assertFalse(p.declined(both, 'dependencias', NOW, world, 'yo/app'))
+        world.api = lambda method, path, body=None: [dict(body='No me gusta')] if '/comments' in path else []
+        self.assertTrue(p.declined(both, 'dependencias', NOW, world, 'yo/app'))
+
     def test_dependencies_that_failed_leave_the_turn_to_the_next(self):
         world = ImageWorld(closed=[self.closed('imagen', 1), self.closed('dependencias', 1)])
         world.new = {'kysely': '0.28.21', 'zod': '3.0.0'}

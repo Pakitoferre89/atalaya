@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="casa.atalaya">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Solo para leer el QR, y Android la pide en ese momento. -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+    <application
+        android:label="@string/nombre"
+        android:icon="@mipmap/icono"
+        android:theme="@style/Atalaya"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/copias"
+        android:enableOnBackInvokedCallback="false"
+        android:networkSecurityConfig="@xml/seguridad">
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true"/>
+        <meta-data android:name="android.webkit.WebView.EnableSafeBrowsing" android:value="false"/>
+        <activity
+            android:name=".Atalaya"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/atajos"/>
+        </activity>
+        <activity
+            android:name=".Vincular"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"/>
+        <activity
+            android:name=".Escaner"
+            android:exported="false"
+            android:screenOrientation="portrait"/>
+    </application>
+</manifest>

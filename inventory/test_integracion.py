@@ -244,7 +244,7 @@ class Changes(Integration):
         self.node.parents = 'bbb2222 ddd4444 f00\n'
         self.service.run_due(at)
         self.assertEqual(self.node.head, 'aaa1111')
-        self.assertNotIn('snapshot', self.node.kinds())
+        self.assertEqual(self.node.kinds()[-1], 'borrar snapshot')      # se integra con la vuelta atrás ya hecha
         self.assertIn('no se ha tocado', self.bot.results().lower())
 
 
