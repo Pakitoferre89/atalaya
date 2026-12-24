@@ -23,21 +23,24 @@ function pulso(D, ahora) {
 const activas = e => (e.operaciones || []).filter(o => !/^(Completada|Revertida|Fallida)/.test(o.estado));
 const fecha = s => s ? new Date(s * 1000).toLocaleString('es-ES', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) : '—';
 
-// La hoja con lo que está en marcha, lo que espera y las cuatro fechas, cada una con su nombre.
+// Una intervención, con sus pasos y su avance.
+const MARCA_PASO = {ok: 'check', mal: 'alert', atras: 'bolt'};
+const cambioPulso = (o, ahora) => `<section class="${TONO_OP[o.estado] || 'info'}"><h3><b>CT ${h.esc(o.ct)} · ${h.esc(o.nombre)}</b><em>${h.esc(o.estado)}</em></h3>
+    <p class="que">${h.esc(o.que)} · empezó hace ${hace(ahora - o.desde)}</p>
+    <ul>${(o.pasos || []).map(s => `<li class="${s.e || 'falta'}">${MARCA_PASO[s.e] ? h.icon(MARCA_PASO[s.e]) : '<i></i>'}<span>${h.esc(s.t)}</span></li>`).join('')}</ul>
+    <div class="avance"><div role="progressbar" aria-valuenow="${Number(o.pct) || 0}" aria-valuemin="0" aria-valuemax="100"><i style="width:${Number(o.pct) || 0}%"></i></div><b>${Number(o.pct) || 0} %</b></div></section>`;
+
+// La hoja del PC: lo que está en marcha, lo que espera y las cuatro fechas, cada una con su nombre.
 function hojaPulso(p, ahora, visto) {
   const {e} = p;
   if (!e) return `<div class="pulso idle"><h2>Atalaya</h2><p class="nota">Todavía no ha llegado ninguna noticia suya. Si acabas de instalarla, tarda un minuto.</p></div>`;
-  const viva = activas(e).length > 0 && p.nombre !== 'Datos antiguos', marca = {ok: 'check', mal: 'alert', atras: 'bolt'};
-  const cambio = o => `<section class="${TONO_OP[o.estado] || 'info'}"><h3><b>CT ${h.esc(o.ct)} · ${h.esc(o.nombre)}</b><em>${h.esc(o.estado)}</em></h3>
-    <p class="que">${h.esc(o.que)} · empezó hace ${hace(ahora - o.desde)}</p>
-    <ul>${(o.pasos || []).map(s => `<li class="${s.e || 'falta'}">${marca[s.e] ? h.icon(marca[s.e]) : '<i></i>'}<span>${h.esc(s.t)}</span></li>`).join('')}</ul>
-    <div class="avance"><div role="progressbar" aria-valuenow="${Number(o.pct) || 0}" aria-valuemin="0" aria-valuemax="100"><i style="width:${Number(o.pct) || 0}%"></i></div><b>${Number(o.pct) || 0} %</b></div></section>`;
-  const espera = (e.espera || []).length ? `<h4>En espera</h4><ul class="espera">${e.espera.map(x => `<li class="${TONO_OP[x.estado] || 'info'}"><span>${h.esc(x.que)}</span>
+  const viva = activas(e).length > 0 && p.nombre !== 'Datos antiguos';
+  const espera = (e.espera || []).length ? `<h4>En espera</h4><ul class="espera">${e.espera.slice(0, 8).map(x => `<li class="${TONO_OP[x.estado] || 'info'}"><span>${h.esc(x.que)}</span>
     <em>${h.esc(x.estado)}${x.cuando ? ' · ' + fecha(x.cuando) : ''}</em></li>`).join('')}</ul>` : '';
   const fechas = [['Último análisis', fecha(e.analisis)], ['Último cambio aplicado', fecha(e.cambio)], ['Última sincronización', fecha(e.sincronizado)], ['Vista refrescada', visto]];
   return `<div class="pulso ${p.tone}"><h2><i></i>ATALAYA · ${viva ? 'ACTIVIDAD EN CURSO' : h.esc(p.nombre.toLocaleUpperCase('es'))}</h2>
     ${viva ? '' : `<p class="nota">${h.esc(p.texto)}</p>`}
-    ${(e.operaciones || []).map(cambio).join('')}${espera}
+    ${(e.operaciones || []).map(o => cambioPulso(o, ahora)).join('')}${espera}
     <dl>${fechas.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></div>`;
 }
 

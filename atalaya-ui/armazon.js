@@ -40,6 +40,36 @@ const hoja = (id, titulo, dentro) => `<div class="hoja" id="hoja-${id}" role="di
 const opciones = (titulo, lista, elegido) => `<header><h2>${h.esc(titulo)}</h2></header><div role="listbox" aria-label="${h.esc(titulo)}">${lista.map(([v, t]) =>
   `<button type="button" role="option" ${v === elegido ? 'class="on" aria-selected="true"' : 'aria-selected="false"'} data-opcion="${h.esc(v)}"><b>${h.esc(t)}</b>${v === elegido ? ico('bien', 'aqui') : ''}</button>`).join('')}</div>`;
 
+// Lo que Atalaya tiene por delante: junto por hora y por tipo de trabajo, no una fila por tarea.
+const TRABAJOS = {sobra: ['Quitar lo que sobra', 'papelera', true], parches: ['Parches de seguridad', 'escudo', true],
+  desplegar: ['Actualizar la aplicación', 'baja', true], app: ['Versión nueva', 'baja'], imagen: ['Imagen nueva', 'cubo'],
+  propias: ['Imágenes propias', 'cubo', true], plataforma: ['Imágenes de Monitoring', 'cubo'], base: ['Versión de la base de datos', 'equipo'],
+  sistema: ['Versión de Debian', 'equipo'], retroporte: ['Backport de Debian', 'escudo'], reversion: ['Vuelta atrás', 'pulso']};
+const SENAS = {good: 'bien', info: 'baja', viola: 'lupa', warn: 'aviso', viejo: 'aviso', bad: 'aviso', idle: 'senal'};
+const enumera = l => l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} y ${l[l.length - 1]}`;
+const cuandoToca = (s, ahora) => {
+  const dia = t => new Date(t * 1000).toLocaleDateString('es-ES', {day: '2-digit', month: '2-digit'});
+  const nombre = dia(s) === dia(ahora) ? 'Hoy' : dia(s) === dia(ahora + 86400) ? 'Mañana' : dia(s);
+  return `${nombre}, ${new Date(s * 1000).toLocaleTimeString('es-ES', {hour: '2-digit', minute: '2-digit'})}`;
+};
+function hojaActividad(p, ahora, visto) {
+  const e = p.e || {}, turnos = new Map();
+  for (const x of e.espera || []) {
+    const cita = x.estado === 'Programada' && x.cuando ? x.cuando : 0, [titulo, icono, equipos] = TRABAJOS[x.tipo] || [x.que, 'pulso'];
+    if (!turnos.has(cita)) turnos.set(cita, new Map());
+    const filas = turnos.get(cita), limpio = String(x.equipo || '').replace(/_/g, ' '), nombre = limpio.charAt(0).toLocaleUpperCase('es') + limpio.slice(1);
+    if (!filas.has(titulo)) filas.set(titulo, {icono, de: []});
+    if (TRABAJOS[x.tipo]) filas.get(titulo).de.push(equipos ? (x.tipo === 'desplegar' || x.tipo === 'propias' ? nombre : limpio) : String(x.que).replace(titulo + ' · ', ''));
+  }
+  const turno = ([cita, filas]) => `<section class="turno ${cita ? 'info' : 'warn'}"><header><h3>${cita ? cuandoToca(cita, ahora) : 'Esperan tu botón'}</h3><small>${cita ? 'Se aplican solas' : 'En Telegram'}</small></header>
+    <ul>${[...filas].map(([titulo, f]) => `<li>${cuadro(f.icono)}<div><b>${h.esc(titulo)}</b>${f.de.length ? `<span>${h.esc(enumera(f.de))}</span>` : ''}</div>${f.de.length > 1 ? `<em>${f.de.length}</em>` : ''}</li>`).join('')}</ul></section>`;
+  const fechas = [['Último análisis', fecha(e.analisis)], ['Último cambio', e.cambio ? fecha(e.cambio) : 'Sin registrar'], ['Sincronización', fecha(e.sincronizado)], ['Vista refrescada', visto]];
+  return `<div class="act ${p.tone}"><i class="asa"></i><div class="cabeza">${cuadro(SENAS[p.tone] || 'pulso')}<div><h2>${h.esc(p.nombre)}</h2><p>${h.esc(p.texto)}</p></div></div>
+    ${(e.operaciones || []).length ? `<div class="pulso">${e.operaciones.map(o => cambioPulso(o, ahora)).join('')}</div>` : ''}
+    ${[...turnos].sort((a, b) => (a[0] || Infinity) - (b[0] || Infinity)).map(turno).join('')}
+    ${p.e ? `<dl>${fechas.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` : ''}</div>`;
+}
+
 // opciones: periodo elegido, si aún se está cargando, la dirección y la hora de los datos.
 function armazon(D, cuerpo, periodo = PERIODO, espera = false, url = '', hora = '') {
   const e = espera ? {n: 0, tone: 'idle', text: 'Cargando…'} : h.estado(D.todo || [], D.ficha || []);
@@ -80,7 +110,7 @@ function armazon(D, cuerpo, periodo = PERIODO, espera = false, url = '', hora = 
     + `<a class="escritorio" href="/d/${PAGE}?escritorio=1&amp;dtab=${h.esc(encodeURIComponent(pestana(VISTA)))}" target="_self">${cara('pantalla', 'idle', 'Versión de escritorio', '', flecha)}</a>`
     + (typeof navigator !== 'undefined' && /AtalayaApp/.test(navigator.userAgent) ? `<a href="atalaya:servidor">${cara('escudo', 'idle', 'Servidor vinculado', '', flecha)}</a>` : ''))}
   ${boton ? hoja('filtros', 'Filtros', `<header><h2>Filtros</h2><button type="button" class="ver" data-cerrar>Listo</button></header><div class="campos">${campos.join('')}</div>`) : ''}
-  ${espera ? '' : hoja('pulso', 'Qué está haciendo Atalaya', hojaPulso(vivo, ahora, hora || '—'))}
+  ${espera ? '' : hoja('pulso', 'Qué está haciendo Atalaya', hojaActividad(vivo, ahora, hora || '—'))}
   ${hoja('elegir', 'Elegir', '')}</div>`;
 }
 

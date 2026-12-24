@@ -113,6 +113,14 @@ class Estados(Actividad):
         self.assertEqual([(e['que'], e['estado']) for e in self.shot()['espera']],
                          [('Tienda: imagen nueva', 'Programada'), ('Archivos: Debian 13', 'Esperando aprobación')])
 
+    def test_everything_that_waits_is_told_with_its_kind_and_machine(self):
+        """24/12: esperaban 20 y la hoja enseñaba 8 sin decirlo."""
+        self.state['offers'] = {str(n): dict(kind='parches', target='112', text='1 parche', made=1) for n in range(12)}
+        self.state['offers']['r'] = dict(kind='desplegar', target='mi_tienda', text='MI_TIENDA · LISTA', made=1)
+        rows = self.shot()['espera']
+        self.assertEqual(len(rows), 13)
+        self.assertEqual({(r['tipo'], r['equipo']) for r in rows}, {('parches', 'archivos'), ('desplegar', 'mi_tienda')})
+
 
 class ConElBotOcupado(Actividad):
     """El hilo principal espera a que acabe un análisis largo; el que lo cuenta, no."""

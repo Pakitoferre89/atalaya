@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -201,6 +202,10 @@ class Pulso(unittest.TestCase):
         for texto in ('ATALAYA · ACTIVIDAD EN CURSO', 'CT 112 · archivos', '12 vulnerabilidades eliminadas', '80 %', 'Último análisis',
                       'Último cambio aplicado', 'Última sincronización', 'Vista refrescada', '12:30'):
             self.assertIn(texto, out)
+
+    def test_en_el_pc_la_lista_de_espera_sigue_siendo_de_ocho(self):
+        out = self.mira(hoja=True, espera=[dict(que=f'tarea {n}', estado='Programada', cuando=1) for n in range(12)])
+        self.assertEqual(out.count('tarea '), 8)
 
     def test_nada_de_lo_que_llega_se_ejecuta(self):
         out = self.mira(hoja=True, estado='<b>', operaciones=[dict(self.OP, nombre='<img onerror=x>', pct='<i>')])
@@ -907,6 +912,33 @@ class Movil(unittest.TestCase):
         self.assertNotEqual(hora(bien), '88:88')
         for estado in ('Loading', 'Error'):
             self.assertEqual(hora(dict(bien, state=estado)), '88:88')
+
+    def hoja_movil(self, **estado):
+        linea = json.dumps(dict(dict(tipo='estado', estado='sincronizado', texto='', hora=time.time(), operaciones=[], espera=[],
+                                     analisis=500, cambio=0, sincronizado=600), **estado))
+        out = self.pintado({'state': 'Done', 'series': [{'refId': 'pulso-do-not-chunk', 'fields': [
+            columna('Time', 'time', [1]), columna('Line', 'string', [linea])]}]})
+        return out[out.index('id="hoja-pulso"'):out.index('id="hoja-elegir"')]
+
+    def test_la_hoja_junta_lo_que_espera_por_hora_y_por_trabajo(self):
+        siete = int(time.time()) + 60
+        espera = [dict(que=f'{n}: quitar programas que sobran', estado='Programada', cuando=siete, tipo='sobra', equipo=n) for n in ('uno', 'dos', 'tres')]
+        espera += [dict(que='MI_TIENDA · ACTUALIZACIÓN LISTA', estado='Programada', cuando=siete, tipo='desplegar', equipo='mi_tienda'),
+                   dict(que='1 parche de seguridad', estado='Esperando aprobación', cuando=0, tipo='parches', equipo='uno'),
+                   dict(que='algo de una versión anterior', estado='Esperando aprobación', cuando=0)]
+        out = self.hoja_movil(espera=espera)
+        self.assertEqual(out.count('class="turno'), 2)                      # las 07:00 y lo que espera el botón
+        self.assertEqual(out.count('Quitar lo que sobra'), 1)
+        for texto in ('uno, dos y tres', 'Mi tienda', 'Se aplican solas', 'Esperan tu botón', 'Parches de seguridad', 'algo de una versión anterior'):
+            self.assertIn(texto, out)
+        self.assertNotIn('ACTUALIZACIÓN LISTA', out)
+
+    def test_la_hoja_ensena_lo_que_esta_en_marcha_y_no_ejecuta_nada(self):
+        out = self.hoja_movil(estado='actualizando', texto='Instalando <img onerror=x>', operaciones=[Pulso.OP],
+                              espera=[dict(que='x', estado='Programada', cuando=1, tipo='<img>', equipo='<img onerror=x>')])
+        self.assertIn('CT 112 · archivos', out)
+        self.assertIn('80 %', out)
+        self.assertNotIn('<img', out)
 
     def test_el_indicador_se_ve_como_un_boton(self):
         out = self.pintado({'state': 'Done', 'series': [{'refId': 'pulso-do-not-chunk', 'fields': [

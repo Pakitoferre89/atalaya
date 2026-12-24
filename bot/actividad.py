@@ -119,7 +119,7 @@ def summary(operations, queue, machines, analysing, waiting, names, now):
     else:
         state, text = 'sincronizado', ''
     newest = lambda field: max((seen.get(field, 0) for seen in machines.values()), default=0)
-    return dict(tipo='estado', estado=state, texto=text, operaciones=cards[:6], pendientes=len(queue), espera=waiting[:8],
+    return dict(tipo='estado', estado=state, texto=text, operaciones=cards[:6], pendientes=len(queue), espera=waiting,
                 analisis=newest('analisis'), cambio=newest('cambio'), sincronizado=newest('sincronizado'))
 
 
@@ -144,7 +144,9 @@ class Actividad:
         rows = []
         for offer in list(self.state.get('offers', {}).values()):
             text = re.sub(r'<[^>]+>', '', html.unescape(str(offer.get('text', ''))).split('\n')[0])
-            rows.append(dict(que=re.sub(r'^\W+', '', text)[:80], cuando=int(offer.get('at') or 0),
+            target = str(offer.get('target', ''))
+            rows.append(dict(que=re.sub(r'^\W+', '', text)[:80], cuando=int(offer.get('at') or 0), tipo=offer.get('kind', ''),
+                             equipo=self.machine(int(target)) if re.fullmatch(r'\d{3,9}', target) else target[:60],
                              estado='Programada' if 'at' in offer else 'Esperando aprobación'))
         return sorted(rows, key=lambda row: (not row['cuando'], row['cuando']))
 

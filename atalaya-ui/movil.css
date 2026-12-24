@@ -173,4 +173,18 @@ body:has(& .pleno) [class*="dashboard-controls-chrome"]{display:none}
 .at.movil .sinc>i,.at.movil .pulso h2>i{position:relative;width:8px;height:8px;border-radius:50%;background:var(--tone);flex:none}
 .at.movil .sinc:is(.info,.viola)>i::after,.at.movil .pulso:is(.info,.viola) h2>i::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--tone);animation:late 1.6s ease-out infinite}
 @keyframes late{to{transform:scale(2.6);opacity:0}}
-.at.movil #hoja-pulso{padding:18px 16px;background:linear-gradient(180deg,rgba(24,36,70,.94),rgba(13,21,44,.95))}
+.at.movil :is(.act,.turno){--tono:color-mix(in srgb,var(--tone) 70%,#fff)}
+.at.movil .act::after{content:"";position:sticky;bottom:-16px;display:block;height:34px;margin:-18px -14px -16px;pointer-events:none;background:linear-gradient(180deg,transparent,rgba(13,21,44,.96))}
+.at.movil .act .asa{display:block;width:36px;height:4px;margin:0 auto 14px;border-radius:2px;background:rgba(170,190,230,.28)}
+.at.movil .act .cabeza{display:flex;align-items:center;gap:13px}.at.movil .act .cabeza>div{flex:1;min-width:0}
+.at.movil .act .cabeza .q{position:relative;width:46px;height:46px;border-radius:50%;color:var(--tono);background:color-mix(in srgb,var(--tone) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tone) 34%,transparent)}.at.movil .act .cabeza .q .ic{width:23px;height:23px;stroke-width:2.2}
+.at.movil .act:is(.info,.viola) .cabeza .q::after{content:"";position:absolute;inset:-1px;border-radius:50%;border:2px solid transparent;border-top-color:var(--tone);animation:gira 1.1s linear infinite}
+.at.movil .act h2{font-size:21px;font-weight:700;letter-spacing:-.025em;line-height:26px}.at.movil .act .cabeza p{margin-top:1px;color:var(--soft);font-size:14px;line-height:19px;overflow-wrap:anywhere}
+.at.movil .act .turno{margin-top:18px}.at.movil .act .turno header{align-items:baseline;padding:0 4px 7px}.at.movil .act .turno h3{font-size:15px;font-weight:650;letter-spacing:-.01em;color:var(--tono)}.at.movil .act .turno small{font-size:13px;color:var(--soft)}
+.at.movil .act .turno ul{border-radius:18px;padding:3px 13px;background:rgba(140,170,240,.075);box-shadow:inset 0 0 0 1px rgba(150,180,240,.10)}
+.at.movil .act .turno li{position:relative;display:flex;align-items:center;gap:12px;padding:11px 0}.at.movil .act .turno li+li::before{content:"";position:absolute;left:46px;right:0;top:0;border-top:1px solid var(--l)}
+.at.movil .act .turno .q{width:34px;height:34px;color:var(--tono);background:color-mix(in srgb,var(--tone) 15%,transparent)}.at.movil .act .turno .q .ic{width:19px;height:19px}
+.at.movil .act .turno li>div{flex:1;min-width:0}.at.movil .act .turno b{display:block;font-size:15px;font-weight:600;line-height:20px;overflow-wrap:anywhere}.at.movil .act .turno span:not(.q){display:block;margin-top:1px;color:var(--soft);font-size:13.5px;line-height:18.5px;overflow-wrap:anywhere}
+.at.movil .act .turno em{flex:none;min-width:26px;padding:0 8px;border-radius:12px;text-align:center;font-style:normal;font-size:13px;font-weight:650;line-height:24px;font-variant-numeric:tabular-nums;color:var(--tono);background:color-mix(in srgb,var(--tone) 14%,transparent)}
+.at.movil .act dl{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:18px 0 20px}.at.movil .act dl>div{padding:10px 13px;border-radius:14px;background:rgba(140,170,240,.055)}.at.movil .act dt{color:var(--soft);font-size:12.5px;line-height:17px}.at.movil .act dd{margin-top:2px;text-align:left;font-size:14.5px;font-weight:600;line-height:19px;font-variant-numeric:tabular-nums}
+.at.movil #hoja-pulso{scrollbar-width:none;padding:10px 14px 16px;background:linear-gradient(180deg,rgba(24,36,70,.94),rgba(13,21,44,.95))}
