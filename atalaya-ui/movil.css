@@ -168,7 +168,8 @@ body:has(& .pleno) [class*="dashboard-controls-chrome"]{display:none}
 /* El pulso de Atalaya: junto al título, y su hoja. */
 .at.movil{--line:var(--l);--soft:#b0bed3}
 .at.movil .viola{--tone:#a78bfa}.at.movil .viejo{--tone:#ff8a4c}
-.at.movil .sinc{position:relative;display:flex;align-items:center;gap:8px;color:#a9b7cd}.at.movil .sinc::after{content:"";position:absolute;inset:-14px -8px}
+.at.movil .sinc{position:relative;display:flex;align-items:center;gap:8px;flex:none;height:32px;padding:0 10px 0 12px;border-radius:16px;color:#c3cfe2;background:color-mix(in srgb,var(--tone) 9%,transparent);border:1px solid color-mix(in srgb,var(--tone) 38%,transparent);transition:transform .2s var(--muelle)}.at.movil .sinc::after{content:"";position:absolute;inset:-7px -4px}.at.movil .sinc:active{transform:scale(.95)}
+.at.movil .sinc .ch{width:13px;height:13px;color:color-mix(in srgb,var(--tone) 55%,#c3cfe2);transition:transform .35s var(--muelle)}.at.movil .sinc[aria-expanded=true] .ch{transform:rotate(180deg)}
 .at.movil .sinc>i,.at.movil .pulso h2>i{position:relative;width:8px;height:8px;border-radius:50%;background:var(--tone);flex:none}
 .at.movil .sinc:is(.info,.viola)>i::after,.at.movil .pulso:is(.info,.viola) h2>i::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--tone);animation:late 1.6s ease-out infinite}
 @keyframes late{to{transform:scale(2.6);opacity:0}}

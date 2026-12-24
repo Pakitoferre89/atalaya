@@ -908,6 +908,15 @@ class Movil(unittest.TestCase):
         for estado in ('Loading', 'Error'):
             self.assertEqual(hora(dict(bien, state=estado)), '88:88')
 
+    def test_el_indicador_se_ve_como_un_boton(self):
+        out = self.pintado({'state': 'Done', 'series': [{'refId': 'pulso-do-not-chunk', 'fields': [
+            columna('Time', 'time', [1]), columna('Line', 'string', ['{"tipo": "estado", "estado": "sincronizado", "hora": 1}'])]}]})
+        boton = re.search(r'<button[^>]*data-hoja="pulso".*?</button>', out)[0]
+        self.assertIn('<svg class="ic ch"', boton)
+        css = atalaya.ui('movil.css')
+        self.assertRegex(css, r'\.at\.movil \.sinc\{[^}]*border:1px solid')
+        self.assertIn('.at.movil .sinc[aria-expanded=true] .ch{transform:rotate(180deg)}', css)
+
     def test_la_vista_del_telefono_no_comparte_estilos_ni_dibujos_con_el_pc(self):
         estilos = lambda panel: panel['vizConfig']['spec']['options']['styles']
         for vista in ('Ahora', 'Detalle'):

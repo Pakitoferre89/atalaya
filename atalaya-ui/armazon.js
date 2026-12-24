@@ -64,7 +64,7 @@ function armazon(D, cuerpo, periodo = PERIODO, espera = false, url = '', hora = 
   <div class="rollo">
     <div class="cima"><div class="marca">${h.logo()}<span><b>Atalaya</b><b aria-hidden="true">${nombre}</b></span></div>
       <${tag} class="veredicto ${e.tone}"${e.n ? ` href="${h.esc(enlaceMovil(e.url))}" aria-label="${h.esc(e.text)}"` : ''}><i></i><span>${dicho}</span></${tag}></div>
-    <div class="titulo"><h1>${nombre}</h1>${espera ? '<small class="hora">Cargando…</small>' : `<button type="button" class="hora sinc ${vivo.tone}" data-hoja="pulso" aria-expanded="false" aria-label="Atalaya: ${h.esc(vivo.nombre)}. ${h.esc(vivo.texto)}"><i></i>${h.esc(vivo.nombre)}</button>`}</div>
+    <div class="titulo"><h1>${nombre}</h1>${espera ? '<small class="hora">Cargando…</small>' : `<button type="button" class="hora sinc ${vivo.tone}" data-hoja="pulso" aria-expanded="false" aria-label="Atalaya: ${h.esc(vivo.nombre)}. ${h.esc(vivo.texto)}"><i></i>${h.esc(vivo.nombre)}${ico('abajo', 'ch')}</button>`}</div>
     <div class="ctl">${vistas}${propio ? buscador : ''}${cuando || boton ? `<div class="lado">${cuando}${boton}</div>` : ''}</div>
     ${largas && !propio ? `<div class="ctl">${buscador}</div>` : ''}
     ${activos.length ? `<div class="ctl fichas-puestas">${activos.map(([f, t]) => `<button type="button" class="ficha-puesta" data-quitar="${f.name}" data-def="${h.esc(f.def)}" aria-label="Quitar el filtro ${h.esc(f.label)}"><span>${h.esc(t)}</span>${ico('cerrar')}</button>`).join('')}</div>` : ''}
