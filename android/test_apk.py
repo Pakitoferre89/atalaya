@@ -20,6 +20,7 @@ PRUEBA = '''
 import casa.atalaya.Reglas;
 class Prueba { public static void main(String[] a) {
   if (a[0].equals("juzgar")) { System.out.println(Reglas.juzgar(a[1].equals("1"), a[2], a[3].equals("1"), a[4], a[5].equals("1"))); return; }
+  if (a[0].equals("certificado")) { System.out.println(Reglas.certificado("%s", a[1], a[2].equals("1"), a[3], a[4], a[5].equals("1"))); return; }
   if (a[0].equals("primera")) { System.out.println(Reglas.primera(a[1], a[2], a[3].equals("1"))); return; }
   for (int i = 1; i < a.length; i++) System.out.println(uno(a[0], a[i]));
 }
@@ -32,7 +33,7 @@ static String uno(String que, String x) {
     case "corto": byte[] b = new byte[32]; for (int i = 0; i < 32; i++) b[i] = (byte) Integer.parseInt(x.substring(2 * i, 2 * i + 2), 16); return Reglas.corto(b) + " " + Reglas.base64(b);
     default: return Reglas.aviso(Integer.parseInt(x))[0];
   }
-} }''' % (CASA, CASA)
+} }''' % (CASA, CASA, CASA)
 
 
 class Reglas(unittest.TestCase):
@@ -60,6 +61,19 @@ class Reglas(unittest.TestCase):
 
     def test_nada_que_no_sea_una_web_se_abre(self):
         self.assertEqual(self.pide('url', 'intent://x#Intent;end', 'file:///data/x', 'javascript:alert(1)', 'content://x', 'tel:112', '', 'no es una url'), ['NADA'] * 7)
+
+    def test_la_conexion_en_directo_tambien_es_de_casa(self):
+        """24/12: Grafana abre «wss://» al entrar, y la app decía «Este no parece tu servidor» siéndolo."""
+        BIEN, CERTIFICADO, CADUCADO, CALLAR = '1', '-1', '-2', '2'
+        directo = 'wss://192.0.2.14/api/live/ws'
+        for caso, sale in (((directo, 0, CLAVE, CLAVE, 0), BIEN), ((CASA + 'login', 0, CLAVE, CLAVE, 0), BIEN),
+                           ((directo, 0, CLAVE, OTRA, 0), CERTIFICADO), ((CASA, 0, CLAVE, OTRA, 0), CERTIFICADO), ((CASA, 0, CLAVE, '', 0), CERTIFICADO),
+                           ((directo, 0, CLAVE, CLAVE, 1), CADUCADO),
+                           # lo de otra web no se acepta nunca, ni con la clave buena, pero tampoco tapa la página
+                           (('https://malo.example/x.js', 0, CLAVE, CLAVE, 0), CALLAR), (('wss://malo.example/', 0, CLAVE, OTRA, 0), CALLAR),
+                           (('wss://192.0.2.14@malo.example/', 0, CLAVE, CLAVE, 0), CALLAR), (('wss://192.0.2.14:8443/', 0, CLAVE, CLAVE, 0), CALLAR)):
+            self.assertEqual(self.pide('certificado', *caso), [sale], caso)
+        self.assertEqual(self.pide('url', directo), ['NADA'])               # como enlace sigue sin abrirse
 
     def test_solo_se_guarda_el_programa_de_grafana_que_no_cambia(self):
         self.assertEqual(self.pide('eterno', CASA + 'public/build/grafana.dark.b3a9f0c1d2e4a5b6.css', CASA + 'public/build/npm.react-dom.0123456789abcdef0123.js',

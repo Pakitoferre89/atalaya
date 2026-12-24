@@ -132,7 +132,8 @@ Los paneles abiertos se refrescan solos cada 30 segundos.
 
 Al pulsarlo se abre lo que hay en marcha, paso a paso, lo que espera y cuatro fechas distintas: último
 análisis, último cambio aplicado, última sincronización y cuándo se refrescó la página. Refrescar
-la página nunca hace pasar por actual un dato viejo. En las gráficas de carga y de fallos, cada cambio
+la página nunca hace pasar por actual un dato viejo. En el móvil lo que espera sale junto por hora y por
+tipo de trabajo, y aparte lo que espera tu botón. En las gráficas de carga y de fallos, cada cambio
 aplicado lleva su marca. Hace falta tener instalados los botones de Telegram (apartado 10).
 
 El CT de Monitoring sale como un equipo más. Sus imágenes también cuentan en los CVE.

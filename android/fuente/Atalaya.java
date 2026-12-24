@@ -124,6 +124,11 @@ public class Atalaya extends Activity {
 
             @Override public void onPageStarted(WebView v, String url, Bitmap icono) { if (!olvidando) pendiente = url; }
 
+            // Grafana cambia de pantalla sin cargar otra página: «Reintentar» vuelve a la que se estaba viendo.
+            @Override public void doUpdateVisitedHistory(WebView v, String url, boolean otraVez) {
+                if (!olvidando && Reglas.destino(suyo.casa, url).equals("DENTRO")) pendiente = url;
+            }
+
             @Override public void onPageFinished(WebView v, String url) {
                 CookieManager.getInstance().flush();  // la sesión, a disco ya: el sistema puede cerrar la app sin avisar
                 if (olvidando) olvidado();
@@ -148,11 +153,11 @@ public class Atalaya extends Activity {
             @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError e) {
                 String clave = clave(e.getCertificate());
                 boolean caducado = e.hasError(SslError.SSL_EXPIRED) || e.hasError(SslError.SSL_NOTYETVALID) || e.hasError(SslError.SSL_DATE_INVALID);
-                int que = Reglas.destino(suyo.casa, e.getUrl()).equals("DENTRO") ? Reglas.juzgar(suyo.publico, suyo.clave, false, clave, caducado) : Reglas.CERTIFICADO;
+                int que = Reglas.certificado(suyo.casa, e.getUrl(), suyo.publico, suyo.clave, clave, caducado);
                 if (que == Reglas.BIEN) h.proceed();
                 else {
                     h.cancel();
-                    avisar(que, e.getUrl());
+                    if (que != Reglas.CALLAR) avisar(que, pendiente);
                 }
             }
 

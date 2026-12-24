@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 
 /** Lo que decide la app, sin nada de Android para poder probarlo en cualquier equipo. */
 public final class Reglas {
-    public static final int CERTIFICADO = -1, SIN_RED = 0, CADUCADO = -2, CAMBIO = -3, AJENO = -4, BIEN = 1;
+    public static final int CERTIFICADO = -1, SIN_RED = 0, CADUCADO = -2, CAMBIO = -3, AJENO = -4, BIEN = 1, CALLAR = 2;
     private static final Pattern WEB = Pattern.compile("(https?)://([^/?#\\\\]+)(?:[/?#\\\\].*)?", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern SITIO = Pattern.compile("(?i)(?:https://)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::(\\d{1,5}))?/?");
     private static final Pattern QR = Pattern.compile("atalaya:1\\?((?:[dnk]=[\\w.%+~*-]*&?)+)");
@@ -94,6 +94,15 @@ public final class Reglas {
         if (caducado) return !eraPublico && !presenta.equals(clave) ? CERTIFICADO : CADUCADO;
         if (eraPublico != esPublico) return CAMBIO;
         return eraPublico || presenta.equals(clave) ? BIEN : CERTIFICADO;
+    }
+
+    /**
+     * Un certificado que el móvil no da por bueno. En tu servidor decide su clave, también en la conexión en directo de
+     * Grafana (wss). CALLAR: es de otra web; no se acepta, pero tampoco dice nada de tu servidor.
+     */
+    public static int certificado(String casa, String url, boolean publico, String clave, String presenta, boolean caducado) {
+        String web = url == null ? "" : url.replaceFirst("(?i)^wss://", "https://");
+        return destino(casa, web).equals("DENTRO") ? juzgar(publico, clave, false, presenta, caducado) : CALLAR;
     }
 
     /** Al vincular con un QR que lleva huella, el servidor tiene que presentar esa clave. */

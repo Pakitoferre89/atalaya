@@ -24,6 +24,8 @@ todavía no se ha podido comprobar. No hay fechas.
 
 ## Sin comprobar todavía
 
+- La instalación de cero en un Proxmox recién instalado. Se ensaya en una máquina de GitHub con las
+  órdenes de Proxmox simuladas.
 - Una casa real sin OPNsense ni Cloudflare: está probada en simulado.
 - El segundo disco de copias después de reiniciar el nodo.
 - La app en más modelos de teléfono. Está probada en el emulador oficial con Android 16 y, solo la

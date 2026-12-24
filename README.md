@@ -193,6 +193,19 @@ guarda en `/var/log/atalaya.log`.
   integra sin tu botón**; lo que solo cambia versiones, solo si lo activas.
 - No publiques en Internet Grafana ni el puerto 9443.
 
+## 🧱 Limitaciones conocidas
+
+- **Investigar todos los fallos lleva tiempo.** La primera pasada depende de la cuota de tu IA y puede
+  durar semanas. El panel enseña cuántos quedan sin mirar.
+- **Las cifras de autonomía son prudentes:** dicen «sin contrastar» hasta que un análisis posterior
+  confirma lo que decidió la IA.
+- **Un ensayo no lo ve todo.** El clon no tiene red: lo que dependa de un servicio de fuera se comprueba
+  después, en el equipo real, con vuelta atrás.
+- **Si se deshace el cambio de una base de datos**, se pierde lo que se guardó desde la copia. El botón
+  lo dice antes de hacerlo.
+- La app solo funciona donde llegue tu servidor: en casa o con tu VPN.
+- Lo que todavía no se ha podido comprobar está en [ROADMAP.md](ROADMAP.md).
+
 ## 📚 Más
 
 - [GUIA.md](GUIA.md): paso a paso, con GitHub, Cloudflare, Telegram y OPNsense.
