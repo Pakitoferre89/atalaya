@@ -12,14 +12,14 @@ import time
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent.parent), str(Path(__file__).resolve().parent)]
-from bot import autonomia, cobertura, cuaderno, fallos  # noqa: E402
-from bot.aplicabilidad import proven  # noqa: E402
+from bot import afectados, autonomia, cobertura, cuaderno  # noqa: E402
 from bot.ejecutor import GROUPS, Acciones  # noqa: E402
 from bot.investigador import SETTLED, Casos, limits  # noqa: E402
 from bot.memoria import Memoria  # noqa: E402
+import politicas  # noqa: E402
 
 GRAVE = {'critica': 'Crítica', 'alta': 'Alta', 'media': 'Media', 'baja': 'Baja'}
-WHERE = {'afecta': 'Nos afecta', 'no afecta': 'No nos afecta'}
+WHERE = {afectados.YES: 'Nos afecta', afectados.NO: 'No nos afecta'}
 COLUMNS = dict(equipo='Equipo', problema='Problema', accion='Decisión', resultado='Qué haría', motivo='Motivo', evidencias='Evidencias', cambios='Cambios', pruebas='Pruebas',
                riesgo='Riesgo', vuelta='Vuelta atrás', aprobacion='¿Tu aprobación?', falla='Si falla', recupera='Cómo se recupera', otros='Otros equipos')
 
@@ -39,18 +39,13 @@ def count(rows):
 
 
 def verdict(row):
-    seen = row.get('aplica') or {}
-    return WHERE.get(proven(seen)) or ('Con documentación, falta comprobarlo' if seen.get('dictamen') in WHERE else 'Por determinar')
-
-
-def fixed(row):
-    return row.get('corregida') not in (None, '', '—')
+    return WHERE.get(row['estado']) or ('Con documentación, falta comprobarlo' if row['documentado'] else 'Por determinar')
 
 
 def figures(service):
-    rows = [dict(r, ct=ct) for ct, book in service.books().items() for r in book.values() if r['estado'] not in fallos.CLOSED]
+    rows = [dict(r, ct=ct) for ct, book in service.books().items() for r in afectados.census(book)]     # la misma cuenta que los paneles
     groups = {'Gravedad': lambda r: GRAVE.get(r['prioridad'], 'Desconocida'), 'Aplicabilidad': verdict,
-              'Corrección': lambda r: 'Publicada' if fixed(r) else 'Sin publicar', 'Equipo': lambda r: f"{r['ct']} · {service.machine(int(r['ct']))}"}
+              'Corrección': lambda r: 'Publicada' if r['arreglo'] else 'Sin publicar', 'Equipo': lambda r: f"{r['ct']} · {service.machine(int(r['ct']))}"}
     yield '**{} hallazgos, {} CVE únicas.** Un hallazgo es un CVE en un componente de un equipo.'.format(*count(rows))
     for title, key in groups.items():
         parts = collections.defaultdict(list)
@@ -58,7 +53,7 @@ def figures(service):
             parts[key(row)].append(row)
         order = {name: n for n, name in enumerate([*GRAVE.values(), 'Desconocida'])} if title == 'Gravedad' else {}
         yield table([title, 'Hallazgos', 'CVE únicas', 'Con corrección'], [
-            [name, *count(mine), count([r for r in mine if fixed(r)])[0]]
+            [name, *count(mine), count([r for r in mine if r['arreglo']])[0]]
             for name, mine in sorted(parts.items(), key=lambda x: (order.get(x[0], 9), x[0]))])
 
 
@@ -91,8 +86,13 @@ def proposals(service):
     for name, spec in DEPLOY.items():
         if not (service.hub and spec.get('repo')):
             continue
-        have, published = service.heads(spec)
-        for pull in service.hub('GET', f"/repos/{spec['repo']}/pulls?state=open&per_page=50"):
+        try:
+            have, published = service.heads(spec)
+            pulls = service.hub('GET', f"/repos/{spec['repo']}/pulls?state=open&per_page=50")
+        except (*politicas.ERRORS, ValueError) as exc:
+            rows.append([name, f'No se ha podido leer: {exc}', '—', '—', '—'])
+            continue
+        for pull in pulls:
             ours = pull['head']['ref'].startswith('agente/') and str((pull['head'].get('repo') or {}).get('full_name')).lower() == spec['repo'].lower()
             offer = next((o for o in service.state.get('offers', {}).values() if o['target'] == name and o.get('pull') == pull['number']), None) if ours else None
             hand = ours and service.held(spec, pull, service.hub('GET', f"/repos/{spec['repo']}/pulls/{pull['number']}/files?per_page=100"), have == published,
@@ -147,20 +147,21 @@ def report(service, now):
     yield from simulation(service, now)
 
 
-def reader(state, central, node, hub):
+def reader(state, central, node, hub, token=''):
     """El servicio de siempre sobre una copia de su estado: ni guarda, ni avisa, ni tiene clon."""
     import aprobaciones
 
     def silent(*_):
         raise RuntimeError('El informe solo lee.')
-    return aprobaciones.Service(central, node, silent, 0, copy.deepcopy(state), save=lambda: None, hub=readable(hub))
+    return aprobaciones.Service(central, node, silent, 0, copy.deepcopy(state), save=lambda: None, hub=readable(hub), token=token)
 
 
 def main():
     import aprobaciones
     config = json.loads(aprobaciones.CONFIG.read_text(encoding='utf-8'))
     central = aprobaciones.load_central()
-    service = reader(aprobaciones.read_state(aprobaciones.STATE), central, central.Node(), aprobaciones.github_api(config['github']) if config.get('github') else None)
+    service = reader(aprobaciones.read_state(aprobaciones.STATE), central, central.Node(), aprobaciones.github_api(config['github']) if config.get('github') else None,
+                     config.get('github', ''))
     text = '\n\n'.join(report(service, time.time())) + '\n'
     if len(sys.argv) > 1:
         Path(sys.argv[1]).write_text(text, encoding='utf-8')

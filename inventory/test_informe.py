@@ -30,20 +30,27 @@ class Informe(Base):
             self.assertIn(part, text)
 
     def test_documented_is_not_proven(self):
-        self.assertEqual(informe.verdict(dict(aplica=dict(dictamen='afecta', nivel='documentado'))), 'Con documentación, falta comprobarlo')
-        self.assertEqual(informe.verdict(dict(aplica=dict(dictamen='afecta', nivel='verificado'))), 'Nos afecta')
-        self.assertEqual(informe.verdict({}), 'Por determinar')
+        row = dict(estado='pendiente', componente='web', cve='CVE-1', paquete='zlib', prioridad='alta', corregida='—')
+        told = lambda **label: informe.verdict(afectados.census({'a': dict(row, aplica=label or None)})[0])
+        self.assertEqual(told(dictamen='afecta', nivel='documentado'), 'Con documentación, falta comprobarlo')
+        self.assertEqual(told(dictamen='afecta', nivel='verificado'), 'Nos afecta')
+        self.assertEqual(told(), 'Por determinar')
 
     def test_findings_and_unique_flaws_are_told_apart(self):
         rows = [dict(cve='CVE-1'), dict(cve='CVE-1'), dict(cve='CVE-2')]
         self.assertEqual(informe.count(rows), (3, 2))
 
     def test_the_same_figure_as_the_panel(self):
-        books = self.bot.books()
-        mine = sum(r['estado'] not in fallos.CLOSED for book in books.values() for r in book.values())
-        self.assertIn(f'**{mine} hallazgos', self.text())
-        self.assertGreater(mine, 0)
-        self.assertTrue(afectados)
+        """Un CVE en tres paquetes de la misma imagen es un hallazgo, no tres: 24/12, salían 18.803 y eran 8.848."""
+        book = self.bot.books()
+        ct, rows = next((ct, rows) for ct, rows in book.items() if any(r['estado'] not in fallos.CLOSED for r in rows.values()))
+        one = next(r for r in rows.values() if r['estado'] not in fallos.CLOSED)
+        rows['otro'] = dict(one, paquete='otro-del-mismo-fuente')
+        self.swap(type(self.bot), 'books', lambda *_: book)
+        panel = [afectados.tally(afectados.census(rows))['total'] for rows in book.values()]
+        self.assertIn(f'**{sum(panel)} hallazgos', self.text())
+        self.assertEqual(self.bot.machine(int(ct)) in self.text(), True)
+        self.assertGreater(sum(panel), 0)
 
     def test_github_is_only_read(self):
         asked = []
@@ -56,7 +63,8 @@ class Informe(Base):
 
     def test_the_copy_cannot_touch_the_real_state(self):
         state = dict(self.state)
-        twin = informe.reader(state, self.bot.central, self.bot.node, None)
+        twin = informe.reader(state, self.bot.central, self.bot.node, None, 'clave')
+        self.assertEqual(twin.token, 'clave')       # sin ella no se leen los repositorios privados
         twin.state['seen'].clear()
         twin.save()
         self.assertIn('sobra-112', state['seen'])
@@ -73,6 +81,19 @@ class Abiertas(unittest.TestCase):
         bot = SimpleNamespace(hub=lambda _, path: [] if 'files' in path else [pull], heads=lambda _: ('a', 'a'), state=dict(offers={'1': offer} if offer else {}), held=lambda *_: held)
         with mock.patch.dict('bot.comun.DEPLOY', {'tienda': dict(ct=105, repo='usuario/tienda', market=market)}, clear=True):
             return informe.proposals(bot)
+
+    def test_one_that_cannot_be_read_does_not_hide_the_rest(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        def heads(spec):
+            if spec['ct'] == 105:
+                raise RuntimeError('CT 105: sin acceso')
+            return 'a', 'a'
+        bot = SimpleNamespace(hub=lambda *_: [dict(number=8, title='Otra', head=dict(ref='otra/cosa', repo=None))], heads=heads, state={})
+        with mock.patch.dict('bot.comun.DEPLOY', {'tienda': dict(ct=105, repo='u/tienda'), 'club': dict(ct=106, repo='u/club')}, clear=True):
+            text = informe.proposals(bot)
+        self.assertIn('No se ha podido leer: CT 105: sin acceso', text)
+        self.assertIn('8 · Otra', text)
 
     def test_each_one_says_what_will_happen(self):
         ready = dict(kind='desplegar', target='tienda', pull=7)

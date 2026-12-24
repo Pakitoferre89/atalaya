@@ -70,7 +70,8 @@ function pulsar(context, D, win = window) {
     for (let n = context.element, i = 0; n && i < 4 && n !== doc.body; n = n.parentElement, i++) n.classList.forEach(c => /^css-/.test(c) && clases.add(c));
     caja.className = [...clases].join(' ');
     const donde = boton.getBoundingClientRect();
-    Object.assign(caja.style, {position: 'fixed', zIndex: 1000, width: '400px', height: 'auto', top: donde.bottom + 8 + 'px', left: Math.max(8, Math.min(donde.left, win.innerWidth - 416)) + 'px'});
+    // Y sin su recorte: el «contain: size» de Grafana la dejaba sin altura.
+    Object.assign(caja.style, {contain: 'none', overflow: 'visible', padding: '0', position: 'fixed', zIndex: 1000, width: '400px', height: 'auto', top: donde.bottom + 8 + 'px', left: Math.max(8, Math.min(donde.left, win.innerWidth - 416)) + 'px'});
     const baja = (caja.querySelector('.pulso') || {}).scrollTop || 0;
     caja.innerHTML = `<div class="at suelta">${hojaPulso(p, ahora, visto)}</div>`;
     caja.querySelector('.pulso').scrollTop = baja;

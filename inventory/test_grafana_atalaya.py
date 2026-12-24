@@ -207,6 +207,24 @@ class Pulso(unittest.TestCase):
         self.assertNotIn('<img', out)
         self.assertNotIn('<i>"', out)
 
+    def test_la_hoja_no_hereda_el_recorte_del_panel(self):
+        """24/12: en el 08 llevaba la clase de Grafana con «contain: size» y quedaba en 16 px, tapada por el panel de debajo."""
+        code = atalaya.ui('base.js') + atalaya.ui('pulso.js') + '''
+          const nodo = (mas = {}) => ({style: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, querySelector: () => nodo(), contains: () => false, remove() {}, ...mas});
+          let caja = null;
+          const boton = nodo({isConnected: true, getBoundingClientRect: () => ({bottom: 40, left: 10})});
+          const body = {append: n => { caja = n; }};
+          const element = {querySelector: () => boton, classList: ['css-1-panel-content'], parentElement: body};
+          const win = {innerWidth: 1600, setInterval: () => 1, clearInterval() {}, document: {body, addEventListener() {}, createElement: () => nodo(), getElementById: () => caja}};
+          pulsar({element}, {}, win);
+          boton.onclick();
+          process.stdout.write(JSON.stringify([caja.className, caja.style]));'''
+        done = subprocess.run(['node', '-e', code], text=True, encoding='utf-8', capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        clases, estilo = json.loads(done.stdout)
+        self.assertEqual(clases, 'css-1-panel-content')
+        self.assertEqual({k: estilo.get(k) for k in ('contain', 'overflow', 'padding')}, dict(contain='none', overflow='visible', padding='0'))
+
     def test_todas_las_cabeceras_lo_llevan(self):
         head = atalaya.panel(930, 'cabecera', 'vector(0)')['spec']
         self.assertIn('infra_atalaya', json.dumps(head['data']))

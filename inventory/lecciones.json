@@ -170,5 +170,15 @@
   "prueba": "test_cuota.Reparto.test_what_was_spent_before_it_came_back_no_longer_counts",
   "casos": [],
   "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-24",
+  "que": "Un ensayo daba por roto un equipo que estaba bien",
+  "falta": "prueba",
+  "faltaba": "El agente del clon, sin su clave, fallaba cada minuto, y la foto de antes podía pillarlo justo reintentando.",
+  "mejora": "En el clon, el agente sin clave se salta su turno en vez de fallar.",
+  "prueba": "test_sandbox.Cycle.test_the_agent_without_its_key_does_not_fail_every_minute",
+  "casos": [],
+  "estado": "cerrada"
  }
 ]

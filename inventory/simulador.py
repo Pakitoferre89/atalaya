@@ -389,6 +389,8 @@ class Casa:
             return ''
         if 'ip -4 route' in line:
             return 'default via 192.168.1.1\n' if self.clone_net else ''
+        if 'infra-report.service.d' in line:        # en el clon, el agente sin clave se salta su turno
+            return ''
         if 'dhclient' in line or line.startswith('systemctl start'):
             return ''
         if 'systemctl stop' in line:

@@ -71,6 +71,10 @@ class Unproven(RuntimeError):
 
 
 # Lo que imprime una descarga que falla por la red, no por el cambio que se prueba.
+# Sin su clave, el agente se salta el turno en vez de fallar cada minuto: un fallo que va y viene parecería del cambio.
+SILENT = ('command -v systemctl >/dev/null || exit 0; D=/etc/systemd/system/infra-report.service.d; mkdir -p $D '
+          '&& printf "[Unit]\\nConditionPathExists=/etc/infra/key\\n" > $D/clon.conf && systemctl daemon-reload '
+          '&& { systemctl reset-failed infra-report.service 2>/dev/null || true; }')
 OFFLINE = re.compile(r'could not resolve|temporary failure|name resolution|network is unreachable|'
                      r'no route to host|connection (?:refused|reset|timed out)|i/o timeout|'
                      r'tls handshake timeout|failed to fetch|no such host', re.I)
@@ -171,6 +175,7 @@ class Sandbox:
                 self.node.pct('start', str(clone))
                 self.sleep(BOOT)
                 self.node.run(clone, 'rm', '-f', '/etc/infra/key')     # que no se anuncie al monitor
+                self.node.run(clone, 'sh', '-c', SILENT)
                 before = self.node.health(clone)
                 tested = True
                 self.settle(clone, config, plan)

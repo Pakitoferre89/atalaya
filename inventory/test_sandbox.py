@@ -178,6 +178,15 @@ class Cycle(unittest.TestCase):
         orders = [row[2] for row in self.node.log if row[0] == 'orden']
         self.assertTrue(any('/etc/infra/key' in o and o.startswith('rm') for o in orders))
 
+    def test_the_agent_without_its_key_does_not_fail_every_minute(self):
+        """24/12: fallaba en el clon, y según el instante de la primera foto parecía que lo había roto el cambio."""
+        self.probe()
+        quiet = next(n for n, row in enumerate(self.node.log) if row[0] == 'orden' and 'infra-report.service.d' in row[2])
+        self.assertIn('ConditionPathExists=/etc/infra/key', self.node.log[quiet][2])
+        self.assertNotIn('infra-report.timer', self.node.log[quiet][2])      # el temporizador sigue en marcha: hay quien lo comprueba
+        self.assertIn('reset-failed infra-report.service', self.node.log[quiet][2])
+        self.assertLess(quiet, next(n for n, row in enumerate(self.node.log) if row[0] == 'health'))
+
     def test_it_never_keeps_the_real_address(self):
         self.probe()
         nets = [row[row.index('--net0') + 1] for row in self.node.log
