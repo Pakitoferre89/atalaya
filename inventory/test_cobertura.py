@@ -223,7 +223,7 @@ class Cifras(Casa):
         with mock.patch.object(type(self.bot), 'next_case', lambda *_: None):
             self.think()
         self.assertEqual(self.bot.write_investigaciones(self.house.now)['cobertura']['sin_investigar'], [1, 1])
-        self.assertIn('Investigados: 0 de 1', self.bot.situation(self.house.now))
+        self.assertIn(f"🔎 Investigados a las {time.strftime('%H:%M', time.localtime(self.house.now))}: 0 de 1", self.bot.situation(self.house.now + 600))   # la hora de la cuenta
 
 
 if __name__ == '__main__':

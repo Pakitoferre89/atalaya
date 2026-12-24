@@ -99,7 +99,7 @@ def summary(operations, queue, machines, analysing, waiting, names, now):
                                     dict(t=analysing['que'], e='')]))
     working = [op for op in live if 'fin' not in op]
     busy = [c for c in cards if c['estado'] in ('Analizando', 'Sincronizando')]
-    late = [item for item in queue.values() if item['intentos']]
+    late = [item for item in queue.values() if item['intentos'] and not sincronia.landed(item)]
     stuck = [item for item in late if item.get('avisado')]
     old = [ct for ct, seen in machines.items() if seen.get('analisis') and now - seen['analisis'] > STALE]
     if working:

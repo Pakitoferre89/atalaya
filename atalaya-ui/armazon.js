@@ -64,7 +64,7 @@ function hojaActividad(p, ahora, visto) {
   const turno = ([cita, filas]) => `<section class="turno ${cita ? 'info' : 'warn'}"><header><h3>${cita ? cuandoToca(cita, ahora) : 'Esperan tu botón'}</h3><small>${cita ? 'Se aplican solas' : 'En Telegram'}</small></header>
     <ul>${[...filas].map(([titulo, f]) => `<li>${cuadro(f.icono)}<div><b>${h.esc(titulo)}</b>${f.de.length ? `<span>${h.esc(enumera(f.de))}</span>` : ''}</div>${f.de.length > 1 ? `<em>${f.de.length}</em>` : ''}</li>`).join('')}</ul></section>`;
   const fechas = [['Último análisis', fecha(e.analisis)], ['Último cambio', e.cambio ? fecha(e.cambio) : 'Sin registrar'], ['Sincronización', fecha(e.sincronizado)], ['Vista refrescada', visto]];
-  return `<div class="act ${p.tone}"><i class="asa"></i><div class="cabeza">${cuadro(SENAS[p.tone] || 'pulso')}<div><h2>${h.esc(p.nombre)}</h2><p>${h.esc(p.texto)}</p></div></div>
+  return `<div class="act ${p.tone}"><div class="tope"><i class="asa"></i><div class="cabeza">${cuadro(SENAS[p.tone] || 'pulso')}<div><h2>${h.esc(p.nombre)}</h2><p>${h.esc(p.texto)}</p></div><button type="button" class="fuera" data-cerrar aria-label="Cerrar">${ico('cerrar')}</button></div></div>
     ${(e.operaciones || []).length ? `<div class="pulso">${e.operaciones.map(o => cambioPulso(o, ahora)).join('')}</div>` : ''}
     ${[...turnos].sort((a, b) => (a[0] || Infinity) - (b[0] || Infinity)).map(turno).join('')}
     ${p.e ? `<dl>${fechas.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` : ''}</div>`;
@@ -306,6 +306,30 @@ function quitarPuente(win) {
 // Al bajar, la cabecera toma fondo enseguida y, cuando el título ya no se ve, lo enseña ella.
 const asomar = (raiz, y) => { raiz.classList.toggle('movido', y > 4); raiz.classList.toggle('bajado', y > 46); };
 
+// Una hoja se cierra arrastrándola hacia abajo: desde su cabecera siempre; desde la lista, solo si ya está arriba del todo.
+function arrastre(raiz, cerrar) {
+  let toque = null;
+  raiz.ontouchstart = ev => {
+    const hoja = ev.touches.length === 1 && ev.target.closest('.hoja.arriba'), dedo = ev.touches[0];
+    toque = hoja && (hoja.scrollTop <= 0 || ev.target.closest('.tope')) ? {hoja, x: dedo.clientX, y: dedo.clientY, hora: ev.timeStamp, baja: 0} : null;
+  };
+  raiz.ontouchmove = ev => {
+    if (!toque) return;
+    const baja = ev.touches[0].clientY - toque.y;
+    if (!toque.baja && (baja < 0 || Math.abs(ev.touches[0].clientX - toque.x) > baja)) { toque = null; return; }
+    if (ev.cancelable) ev.preventDefault();
+    toque.baja = Math.max(1, baja);
+    Object.assign(toque.hoja.style, {transition: 'none', transform: `translateY(${toque.baja}px)`});
+  };
+  raiz.ontouchend = raiz.ontouchcancel = ev => {
+    if (!toque) return;
+    const {hoja, baja, hora} = toque;
+    toque = null;
+    Object.assign(hoja.style, {transition: '', transform: ''});
+    if (ev.type === 'touchend' && (baja > 90 || baja > 24 && baja / (ev.timeStamp - hora) > .5)) cerrar();
+  };
+}
+
 // Pinta sin perder el sitio: cada minuto llegan datos y solo cambia el contenido; el menú no se toca.
 function montar(context, html, win = window) {
   const caja = context.element, sitio = win.atalayaMovil = win.atalayaMovil || {}, doc = win.document;
@@ -418,6 +442,7 @@ function montar(context, html, win = window) {
     for (const n of raiz.querySelectorAll('.hoja')) n.classList.toggle('arriba', n.id === 'hoja-' + cual);
     for (const b of raiz.querySelectorAll('[data-hoja]')) b.setAttribute('aria-expanded', String(b.dataset.hoja === cual));
     const abierta = cual && raiz.querySelector('#hoja-' + cual);
+    if (abierta && enfocar && cual === 'pulso') abierta.scrollTop = 0;
     if (abierta && enfocar && cual === 'mas') abierta.querySelector('a').focus({preventScroll: true, focusVisible: false});
     if (cual !== 'elegir' && sitio.pendiente) sitio.pendiente();
   };
@@ -434,6 +459,8 @@ function montar(context, html, win = window) {
     puesta.focus({preventScroll: true, focusVisible: false});
   };
   const cerrar = () => subir(sitio.hoja === 'elegir' && campo.closest('#hoja-filtros') ? 'filtros' : '');
+  for (const n of raiz.querySelectorAll('.hoja')) Object.assign(n.style, {transition: '', transform: ''});
+  arrastre(raiz, cerrar);
   const elegida = valor => {
     const suyo = campo, cambia = suyo.value !== valor;
     // Primero el cambio: al cerrar puede repintarse la página con los datos que esperaban.

@@ -28,7 +28,7 @@ todavía no se ha podido comprobar. No hay fechas.
   órdenes de Proxmox simuladas.
 - Una casa real sin OPNsense ni Cloudflare: está probada en simulado.
 - El segundo disco de copias después de reiniciar el nodo.
-- La app en más modelos de teléfono. Está probada en el emulador oficial con Android 16 y, solo la
-  vinculación, con Android 8.
+- La app en más modelos de teléfono. Está probada en un móvil real, en el emulador oficial con
+  Android 16 y, solo la vinculación, con Android 8.
 - La exactitud de la IA a largo plazo. Las cifras de autonomía dicen «sin contrastar» hasta que un
   análisis posterior lo confirma.

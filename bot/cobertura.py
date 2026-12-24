@@ -259,5 +259,5 @@ def told(count):
         return ''
     n = lambda value: f'{value:,}'.replace(',', '.')
     total, waiting = count['total'], count['sin_investigar']
-    return (f"🔎 Investigados: {n(total[0] - waiting[0])} de {n(total[0])} hallazgos ({n(total[1])} CVE únicas). Determinados por reglas {n(count['reglas'][0])} y por la IA {n(count['ia'][0])}. "
+    return (f"🔎 Investigados a las {time.strftime('%H:%M', time.localtime(count['hora']))}: {n(total[0] - waiting[0])} de {n(total[0])} hallazgos ({n(total[1])} CVE únicas). Determinados por reglas {n(count['reglas'][0])} y por la IA {n(count['ia'][0])}. "
             + (f"Primera pasada: hacia el {time.strftime('%d/%m', time.localtime(count['fin']))}." if count['fin'] else count['sin_fecha']))

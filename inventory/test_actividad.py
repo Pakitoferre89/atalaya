@@ -146,6 +146,17 @@ class ConElBotOcupado(Actividad):
             self.settle(1)
         self.assertEqual(self.queue, {})
 
+    def test_what_arrives_at_the_second_try_is_not_pending(self):
+        """24/12: la tarjeta decía «Paneles al día» y la cabecera, «1 comprobación pendiente»."""
+        self.lost = True
+        self.analysed(texto='Hecho', mensaje=None, intentos=1, avisado=True)
+        self.assertEqual(self.shot()['estado'], 'error')
+        self.stored.add(float(self.house.now))
+        self.house.now += 11
+        self.shot()
+        self.assertTrue(sincronia.landed(self.queue['112']))
+        self.assertEqual((self.shot()['estado'], self.shot()['texto']), ('sincronizado', ''))
+
     def test_a_newer_change_is_not_closed_by_old_data(self):
         self.analysed()
         inner = type(self.bot).received

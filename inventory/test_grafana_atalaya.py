@@ -949,6 +949,40 @@ class Movil(unittest.TestCase):
         self.assertRegex(css, r'\.at\.movil \.sinc\{[^}]*border:1px solid')
         self.assertIn('.at.movil .sinc[aria-expanded=true] .ch{transform:rotate(180deg)}', css)
 
+    def test_la_hoja_del_pulso_se_puede_cerrar(self):
+        """24/12: ocupaba casi toda la pantalla y solo se cerraba tocando fuera."""
+        out = self.pintado({'state': 'Done', 'series': [{'refId': 'pulso-do-not-chunk', 'fields': [
+            columna('Time', 'time', [1]), columna('Line', 'string', ['{"tipo": "estado", "estado": "sincronizado", "hora": 1}'])]}]})
+        hoja = out[out.index('id="hoja-pulso"'):out.index('id="hoja-elegir"')]
+        self.assertRegex(hoja, r'class="tope">.*<button type="button" class="fuera" data-cerrar aria-label="Cerrar">')
+        self.assertRegex(atalaya.ui('movil.css'), r'\.at\.movil \.act \.tope\{[^}]*position:sticky')         # a la vista aunque se baje
+
+    def test_una_hoja_se_cierra_arrastrandola_hacia_abajo(self):
+        code = "const PAGE = '', VISTA = '', VISTAS = [], PERIODO = '', FIJO = '', FILTROS = [];\n" + ''.join(map(atalaya.ui, ('base.js', 'tactil.js', 'armazon.js'))) + """
+const gesto = (puntos, {baja = 0, tope = false, fin = 'touchend', dedos = 1, cada = 100} = {}) => {
+  const hoja = {scrollTop: baja, style: {}}, raiz = {}, vistos = [];
+  let cerradas = 0, quietos = 0;
+  const target = {closest: q => q === '.hoja.arriba' ? hoja : q === '.tope' && tope ? {} : null};
+  const ev = ([x, y], i, type) => ({type, target, timeStamp: i * cada, cancelable: true, touches: Array(dedos).fill({clientX: x, clientY: y}), preventDefault: () => quietos++});
+  arrastre(raiz, () => cerradas++);
+  raiz.ontouchstart(ev(puntos[0], 0, 'touchstart'));
+  puntos.slice(1).forEach((p, i) => { raiz.ontouchmove(ev(p, i + 1, 'touchmove')); vistos.push(hoja.style.transform || ''); });
+  raiz[fin === 'touchend' ? 'ontouchend' : 'ontouchcancel'](ev(puntos.at(-1), puntos.length - 1, fin));
+  return [cerradas, quietos, vistos.at(-1), hoja.style.transform || ''];
+};
+process.stdout.write(JSON.stringify({
+  lejos: gesto([[0, 0], [0, 40], [0, 120]]), rapido: gesto([[0, 0], [0, 40]], {cada: 40}), poco: gesto([[0, 0], [0, 20], [0, 40]], {cada: 300}),
+  arrepentido: gesto([[0, 0], [0, 120], [0, 10]], {cada: 300}), leyendo: gesto([[0, 0], [0, 120]], {baja: 50}), cabecera: gesto([[0, 0], [0, 120]], {baja: 50, tope: true}),
+  sube: gesto([[0, 0], [0, -30], [0, 120]]), lado: gesto([[0, 0], [60, 20], [60, 120]]), cortado: gesto([[0, 0], [0, 120]], {fin: 'touchcancel'}), pellizco: gesto([[0, 0], [0, 120]], {dedos: 2})}));"""
+        out = subprocess.run(['node', '-'], input=code, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(out.returncode, 0, out.stderr[-400:])
+        out = json.loads(out.stdout)
+        self.assertEqual(out['lejos'], [1, 2, 'translateY(120px)', ''])             # sigue al dedo y al soltar queda limpia
+        self.assertEqual({k: v[0] for k, v in out.items()}, dict(lejos=1, rapido=1, poco=0, arrepentido=0, leyendo=0, cabecera=1, sube=0, lado=0, cortado=0, pellizco=0))
+        for name in ('leyendo', 'sube', 'lado', 'pellizco'):
+            self.assertEqual(out[name][1], 0, name)                                  # ahí manda el desplazamiento de siempre
+        self.assertEqual({v[3] for v in out.values()}, {''})
+
     def test_la_vista_del_telefono_no_comparte_estilos_ni_dibujos_con_el_pc(self):
         estilos = lambda panel: panel['vizConfig']['spec']['options']['styles']
         for vista in ('Ahora', 'Detalle'):
