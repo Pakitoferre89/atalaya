@@ -789,6 +789,12 @@ class Movil(unittest.TestCase):
     def consultas(self, vista):
         return [(q['spec']['refId'], q['spec']['query']['spec']['expr']) for q in self.panel(vista)['data']['spec']['queries']]
 
+    def test_lo_que_sigue_abierto_no_se_llama_decision_tuya(self):
+        """Cuenta propuestas abiertas y código sin desplegar, como «Sin terminar» en el PC: casi todo entra solo."""
+        vista = self.dibujo(self.DATOS)
+        self.assertIn('2 cosas sin terminar', vista)
+        self.assertNotIn('tu decisión', vista)
+
     # --- cómo está hecho
     def test_tiene_las_mismas_subpestanas_que_el_pc_y_un_panel_en_cada_una(self):
         doc = self.doc()

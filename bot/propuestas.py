@@ -19,7 +19,7 @@ from .dependencias import names
 from .mandos import moment
 from .sincronia import levels
 from .telegram import REPLACED
-from .textos import pinned, proposal, short, undeployed
+from .textos import STEPS, pinned, proposal, short, undeployed
 
 LANES = {'etiqueta': 'etiqueta-', 'desplegar': 'pr-', 'base': 'base-'}       # carril -> cómo se recuerda
 VERSIONS = ('dependencias', 'mayores', 'paquete', 'imagen', 'etiqueta')      # lo demás espera al botón
@@ -94,7 +94,8 @@ class Propuestas:
                 print(f'{name}: sin preparar la propuesta que lo deshace: {exc}', file=sys.stderr, flush=True)
         waiting = [p for p in ours if p['state'] == 'open']
         self.unblock(name, pulls, LANES)
-        for pull in waiting + [p for p in ours[:1] if p not in waiting]:
+        told = self.state.get('tracked', {})        # la que constaba sin terminar se sigue hasta el final
+        for pull in waiting + [p for p in ours if p not in waiting and (p is ours[0] or told.get(p['html_url'], [3])[0] < STEPS['desplegado'])]:
             self.track(name, pull, have == published, now)
         self.note('codigo:' + name, len(changes), now,
                   dict(tipo='codigo', repo=name, sin_desplegar=len(changes),

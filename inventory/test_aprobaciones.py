@@ -1732,6 +1732,21 @@ class Cycle(DeployBase):
         self.service.projects(NOW)
         self.assertEqual(self.events()[0]['paso'], 4)
 
+    def test_the_older_of_two_proposals_does_not_stay_open(self):
+        """24/12: entraron dos a las 07:00 y el panel las siguió dando por abiertas."""
+        old = self.hub.pull()
+        newer = dict(old, number=8, html_url=old['html_url'] + '8', head=dict(old['head'], ref='agente/imagenes-1', sha='a11'))
+        rows, plain = [newer, old], self.service.hub
+        self.service.hub = lambda method, path, body=None: rows if '/pulls?state=all' in path else plain(method, path, body)
+        self.service.projects(NOW)
+        rows[1] = dict(old, state='closed', merged=True, merged_at='2026-12-24T06:01:00Z')
+        self.service.projects(NOW + 600)
+        last = {e['url']: e['abierta'] for e in self.events()}
+        self.assertEqual(last, {newer['html_url']: 1, old['html_url']: 0})
+        told = len(self.events())
+        self.service.projects(NOW + 25 * 3600)
+        self.assertEqual([e['url'] for e in self.events()[told:]], [newer['html_url']])      # la terminada ya no se repite
+
     def test_code_waiting_is_counted_and_goes_to_zero(self):
         self.service.hub, self.node.remote = None, 'bbb2222'
         self.service.projects(NOW)

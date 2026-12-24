@@ -48,7 +48,7 @@ function render(D, h) {
   const demas = `<section class="card"><ul class="filas">
     ${fila('/d/infra-seguridad', 'escudo', '', 'Seguridad', Number.isFinite(cve) ? `${plural(cve, 'fallo crítico', 'fallos críticos')}${lapso}` : 'Sin datos')}
     ${OCULTAS.includes('infra-cloudflare') ? '' : fila('/d/infra-cloudflare', 'nube', '', ATAQUES, `${cifraCorta(h.value(D, 'cf'))} ${CASA.cloudflare ? 'bloqueos' : 'intentos'} en 24 h`)}
-    ${fila('/d/infra-agentes', 'chispa', '', 'Agentes IA', esperan > 0 ? `<em class="warn">${plural(esperan, 'cosa espera', 'cosas esperan')} tu decisión</em>` : 'Nada pendiente de ti')}
+    ${fila('/d/infra-agentes', 'chispa', '', 'Agentes IA', esperan > 0 ? plural(esperan, 'cosa sin terminar', 'cosas sin terminar') : 'Todo terminado')}
     ${plegado('red', 'pulso', gw.length && activas < gw.length ? 'warn' : '', 'Conexión', [ip ? h.esc(ip.l.ip) : '', h.sola(gw) ? gw.filter(g => g.v !== 1).map(g => `${h.esc(g.l.nombre)} ${h.salida(g)}`).join(' · ') || 'Internet funciona'
       : gw.length ? `${activas} de ${plural(gw.length, 'salida activa', 'salidas activas')}` : h.rate(h.value(D, 'net'))].filter(Boolean).join(' · '),
       `${curvita(serie('inr'), TINTAS.info, {min: 0})}<dl><dt>IP pública</dt><dd class="copia">${ip ? h.esc(ip.l.ip) : 'Sin configurar'}</dd>${gw.map(g => `<dt>${h.esc(g.l.nombre)}</dt><dd>${punto(g.v === 1 ? 'good' : 'bad', h.sola(gw) ? h.salida(g) + (g.l.ip ? ' · ' + h.esc(g.l.ip) : '') : g.v === 1 ? 'Activa' : 'Caída')}</dd>`).join('')}${(D.nodo || []).length ? `<dt>Tráfico del nodo</dt><dd>${h.rate(h.value(D, 'net'))}</dd>` : ''}
