@@ -15,10 +15,9 @@ from pathlib import Path
 DATA = {}
 ROOT = Path('/')
 BACKUP = Path('respaldo-71')
-# Sin esto no es la instalación que se sabe actualizar.
+# Sin esto no es la instalación que se sabe actualizar. Proxmox y NPM se conectan después, o nunca.
 NEEDED = ('runtime/installed', 'app/collector.py', 'guard-v4/guard.py', 'conf/rules.yml',
-          'runtime/collector/network.json', 'runtime/collector/pve.json', 'runtime/collector/keys/npm.key',
-          'runtime/inventory/npm.report', 'compose.yaml', 'npm.py')
+          'runtime/collector/network.json', 'compose.yaml', 'npm.py')
 OLD_BOARDS = {'dashboards/npm-incidencias-v4.json': 'infra-incidentes-v4',
               'dashboards/npm-seguridad-v4.json': 'infra-npm-seg-v4'}
 MOUNT = '      - ./runtime/collector:/etc/infra:ro'
@@ -30,7 +29,8 @@ for l in s.splitlines():
 print('Registros de estado:',s.count('infra_ficha{'))
 from pathlib import Path
 assert "emit('ficha'," in Path('/app/collector.py').read_text()
-assert s.count('infra_ficha{')==s.count('infra_registrado{')>0
+assert s.count('infra_ficha{')==s.count('infra_registrado{')
+assert s.count('infra_registrado{') or not list(Path('/etc/infra/keys').glob('*.key'))
 """
 
 
@@ -101,7 +101,7 @@ def compatible():
     """Se comprueba todo antes de tocar nada."""
     need(not BACKUP.exists(), 'Ya hay respaldo 7.1. Usa estado o revertir.')
     for name in NEEDED:
-        need(place(name).is_file(), f'Falta {name}. Se requiere la instalación existente con PVE y NPM conectados.')
+        need(place(name).is_file(), f'Falta {name}. Monitoring no está instalado entero.')
     need('infra_ua_text' in text('npm.py'), 'Se requiere NPM V4 o superior.')
     run('systemctl', 'is-active', 'infra-guard.timer')
     compose('config', '-q')

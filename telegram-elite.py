@@ -777,6 +777,11 @@ def inbox(*args, data=None, quiet=False):
                           stderr=subprocess.DEVNULL if quiet else None).returncode
 
 
+# La imagen no lleva «pip», para que no cuente sus fallos: se usa el que Python trae guardado, sin instalarlo.
+PIP = ("import ensurepip, pathlib, runpy, sys; sys.path.insert(0, str(next(pathlib.Path(ensurepip.__file__).parent.glob('_bundled/pip-*.whl')))); "
+       "sys.argv[0] = 'pip'; runpy.run_module('pip', run_name='__main__')")
+
+
 def graphics():
     """Pillow y la fuente Inter, en la carpeta de datos del collector: su imagen no se toca."""
     def fonts():
@@ -798,7 +803,7 @@ def graphics():
             raise SystemExit('No se pudo copiar ' + name)
     check = (f"import sys; sys.path.insert(0, '{LIB.as_posix()}'); import PIL; "
              f"sys.exit(PIL.__version__ != '{PILLOW}')")
-    if inbox('python', '-c', check, quiet=True) and inbox('pip', 'install', '--no-cache-dir', '-q', '--upgrade',
+    if inbox('python', '-c', check, quiet=True) and inbox('python', '-c', PIP, 'install', '--no-cache-dir', '-q', '--upgrade',
                                              '--target', LIB.as_posix(), 'Pillow==' + PILLOW):
         raise SystemExit('No se pudo instalar Pillow')
     # pip deja la ficha de la versión anterior, y Trivy seguiría contando sus fallos.

@@ -54,6 +54,8 @@ Primera versión estable.
 ### Instalación
 - El instalador elige la plantilla de Debian 13 de la arquitectura correcta; Proxmox lista ahora
   más de una.
+- Instalar de cero termina aunque Proxmox y Nginx Proxy Manager no estén conectados todavía, apunta la
+  dirección correcta de Monitoring y enseña el QR de la app.
 
 ## Antes de la 1.0
 

@@ -195,6 +195,37 @@ class Installer(unittest.TestCase):
         self.run_action('revertir')
         self.assertEqual(self.snapshot(), before)
 
+    def test_a_new_house_has_nothing_connected_yet(self):
+        """Recién instalado no hay Proxmox ni NPM: se conectan después, desde la consola."""
+        for name in ('pve.json', 'keys/npm.key'):
+            (self.home / 'runtime/collector' / name).unlink()
+        (self.home / 'runtime/inventory/npm.report').unlink()
+        self.run_action('instalar')
+        self.assertTrue((self.home / 'respaldo-71/plan').exists())
+
+    def test_without_the_program_itself_it_is_refused(self):
+        (self.home / 'compose.yaml').unlink()
+        with self.assertRaises(SystemExit) as stop:
+            self.run_action('instalar')
+        self.assertIn('compose.yaml', str(stop.exception))
+
+    def check(self, registered, cards, keys):
+        """Lo que se comprueba dentro del collector, con esas métricas y esas claves."""
+        lines = ['infra_registrado{a="%d"} 1' % n for n in range(registered)] + ['infra_ficha{a="%d"} 1' % n for n in range(cards)]
+        page = mock.Mock(read=lambda: '\n'.join(lines).encode())
+        with mock.patch.dict(sys.modules, fcntl=types.SimpleNamespace()):
+            source = load('instalador', 'upgrade/instalador.py').CHECK
+        with mock.patch('urllib.request.urlopen', lambda *_, **__: page), mock.patch.object(Path, 'read_text', lambda *_, **__: "emit('ficha',"), \
+                mock.patch.object(Path, 'glob', lambda *_: iter(keys)), contextlib.redirect_stdout(io.StringIO()):
+            exec(source, {})
+
+    def test_no_agents_is_fine_only_if_none_was_registered(self):
+        self.check(0, 0, [])
+        self.check(2, 2, ['a.key', 'b.key'])
+        for wrong in ((0, 0, ['npm.key']), (2, 1, ['a.key', 'b.key'])):
+            with self.assertRaises(AssertionError):
+                self.check(*wrong)
+
     def test_if_something_fails_everything_goes_back(self):
         before, self.broken = self.snapshot(), 'restart'
         with self.assertRaises(subprocess.CalledProcessError):

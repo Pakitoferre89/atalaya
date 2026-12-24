@@ -198,7 +198,9 @@ class Atalaya:
             return False
 
     def address(self, ct):
-        for word in self.inside(ct, 'hostname', '-I', capture=True, check=False).split():
+        """Con la que sale a la red: dentro hay Docker, y sus puentes también tienen dirección."""
+        out = re.search(r'\bsrc (\S+)', self.inside(ct, 'ip', '-4', 'route', 'get', '1.1.1.1', capture=True, check=False))
+        for word in [*(out.groups() if out else ()), *self.inside(ct, 'hostname', '-I', capture=True, check=False).split()]:
             if re.match(r'(10|192\.168|172\.(1[6-9]|2\d|3[01]))\.', word) \
                     and not word.startswith('172.17.'):
                 return word

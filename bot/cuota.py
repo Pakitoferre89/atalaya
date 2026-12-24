@@ -56,7 +56,9 @@ class Cuota:
             self.change(turnos=rows)
 
     def used(self, now):
-        return sum(n for at, n in self.data.get('turnos', []) if -600 < now - at < WINDOW)
+        """Lo gastado en este tramo. Lo de antes de que volviera la última vez ya no cuenta."""
+        back = self.data.get('vuelve', 0)
+        return sum(n for at, n in self.data.get('turnos', []) if -600 < now - at < WINDOW and (back > now or at >= back))
 
     def hit(self, now, back):
         """Se ha llegado al límite. Lo gastado hasta aquí enseña cuánto cabe."""

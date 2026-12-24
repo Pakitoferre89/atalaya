@@ -770,6 +770,11 @@ class Install(unittest.TestCase):
 
 
 class Pillow(unittest.TestCase):
+    def test_it_does_not_need_pip_installed(self):
+        done = subprocess.run([sys.executable, '-c', avisos.PIP, '--version'], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('_bundled', done.stdout)
+
     @unittest.skipUnless(shutil.which('sh'), 'sin sh')
     def test_no_trace_of_the_old_version_is_left(self):
         """Trivy lee esas fichas: con la vieja ahí, sus fallos se seguirían contando."""

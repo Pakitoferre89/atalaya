@@ -2006,12 +2006,14 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import ajustes                      # solo en el nodo; dentro del CT no existe
     cfg = ajustes.load()
-    subprocess.run(['pct', 'exec', str(cfg['monitoring_ct']), '--', 'python3', '-', args.accion,
-                    '--dentro'],
-                   input=ajustes.localize(program(),
-                                    ACORTAR=cfg['acortar'], BOT=bot_name(),
-                                    OWN=ajustes.own_pattern(cfg)),
-                   text=True, check=True)
+    done = subprocess.run(['pct', 'exec', str(cfg['monitoring_ct']), '--', 'python3', '-', args.accion,
+                           '--dentro'],
+                          input=ajustes.localize(program(),
+                                           ACORTAR=cfg['acortar'], BOT=bot_name(),
+                                           OWN=ajustes.own_pattern(cfg)),
+                          text=True)
+    if done.returncode:                 # lo que haya pasado ya lo ha dicho dentro
+        sys.exit(done.returncode)
 
 
 if __name__ == '__main__':

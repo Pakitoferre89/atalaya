@@ -62,6 +62,19 @@ class Reparto(Vigia):
         self.assertTrue(q.may(SERIOUS, later))
         self.assertEqual(q.may(INCIDENT, later), '')
 
+    def test_what_was_spent_before_it_came_back_no_longer_counts(self):
+        """24/12: volvió a las 23:20 y, dos horas después, todo seguía parado por lo gastado antes del límite."""
+        q = Cuota()
+        q.turn(NOON - HOUR, 27)
+        q.hit(NOON, 1800)
+        self.assertEqual(q.left(NOON + 1801), (1., 'estimación'))
+        self.assertEqual(q.may(EXAM, NOON + 1801), '')
+        q.turn(NOON + 3600, 9)
+        self.assertAlmostEqual(q.left(NOON + 3700)[0], 2 / 3)
+        q.turn(NOON + 3600, 11)
+        q.hit(NOON + 4300, 600)                     # y lo que cupo entre un límite y otro es lo que se aprende
+        self.assertEqual([used for _, used in q.data['limites']], [27, 20])
+
     def test_after_a_limit_all_wait_until_it_says(self):
         q = Cuota()
         q.hit(NOON, 7200)

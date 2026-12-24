@@ -160,5 +160,15 @@
   "prueba": "test_telegram_elite.PublicIp.test_no_answer_and_ipv6_are_not_a_change",
   "casos": [],
   "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-24",
+  "que": "Con la cuota de la IA ya renovada, las investigaciones seguían paradas",
+  "falta": "informacion",
+  "faltaba": "La estimación contaba también lo gastado antes del último límite.",
+  "mejora": "Al volver la cuota se cuenta desde cero.",
+  "prueba": "test_cuota.Reparto.test_what_was_spent_before_it_came_back_no_longer_counts",
+  "casos": [],
+  "estado": "cerrada"
  }
 ]

@@ -69,6 +69,13 @@ class Servidor(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.look(installed='')
 
+    def test_it_does_not_need_pip_installed(self):
+        """La imagen de Monitoring se construye sin «pip»: instalando de cero, el QR no salía."""
+        orders = []
+        vinculo.ready(dict(monitoring_ct=205), lambda ct, *command: orders.append(' '.join(command)))
+        self.assertIn('ensurepip', orders[0])
+        self.assertNotRegex(orders[0], r'\| pip ')
+
     def test_the_qr_piece_is_pinned(self):
         self.assertRegex(vinculo.SEGNO, r'^segno==[\d.]+ --hash=sha256:[0-9a-f]{64}$')
 

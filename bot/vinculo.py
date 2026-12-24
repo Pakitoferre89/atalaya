@@ -109,10 +109,14 @@ def collector(*command):
     return ('sh', '-c', 'cd /opt/monitor-compose && exec docker compose exec -T collector ' + ' '.join(map(shlex.quote, command)))
 
 
+# La imagen no lleva «pip», para que no cuente sus fallos: se usa el que Python trae guardado, sin instalarlo.
+PIP = '''python "$(python -c "import ensurepip, pathlib; print(next(pathlib.Path(ensurepip.__file__).parent.glob('_bundled/pip-*.whl')))")/pip"'''
+
+
 def ready(cfg, run):
     """La pieza que dibuja el QR, con su versión y su suma fijadas. Se instala una vez, donde las tarjetas."""
     ct = cfg['monitoring_ct']
-    install = f"printf '%s\\n' {shlex.quote(SEGNO)} | pip install --disable-pip-version-check --no-cache-dir -q --no-deps --require-hashes --upgrade --target {LIB} -r /dev/stdin"
+    install = f"printf '%s\\n' {shlex.quote(SEGNO)} | {PIP} install --disable-pip-version-check --no-cache-dir -q --no-deps --require-hashes --upgrade --target {LIB} -r /dev/stdin"
     run(ct, *collector('sh', '-c', f'mkdir -p {LIB} && (python -c {shlex.quote(HAVE)} 2>/dev/null || {install})'))
 
 

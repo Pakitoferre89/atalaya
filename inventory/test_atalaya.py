@@ -112,7 +112,7 @@ class Adopting(Base):
         self.assertEqual(cfg['acortar'], ['club_'])
         self.assertEqual(cfg['no_parchear'], [102])      # lo de mercado no se parchea solo
         for line in self.host.lines():
-            self.assertRegex(line, r'^(pct list|pct exec \d+ -- (hostname|test|sh -c .?command))')
+            self.assertRegex(line, r'^(pct list|pct exec \d+ -- (hostname|ip -4 route get|test|sh -c .?command))')
 
     def test_without_the_final_yes_nothing_is_saved(self):
         app = self.app('205', '', '206', False)
@@ -212,6 +212,16 @@ class Installing(Base):
         cfg = self.config()
         self.assertEqual((cfg['monitoring_ct'], cfg['monitoring_ip']), (210, '10.0.0.9'))
         self.assertEqual(cfg['piezas'], ['base', 'telegram', 'agentes'])
+
+    def test_the_address_is_the_one_it_goes_out_with(self):
+        """Con Docker dentro hay varias, y la de un puente interno puede salir la primera."""
+        inner = '172.' '18.0.1'
+        self.host.answers['hostname -I'] = f'{inner} 10.0.0.5\n'
+        self.host.answers['route get'] = f'1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.5 uid 0\n'
+        self.assertEqual(self.app().address(205), '10.0.0.5')
+        self.host.answers['route get'] = ''             # sin salida a Internet se mira como antes
+        self.host.answers['hostname -I'] = '10.0.0.7\n'
+        self.assertEqual(self.app().address(205), '10.0.0.7')
 
     def test_a_number_already_in_use_is_never_reused(self):
         app = self.app([], 'avanzada', '100', 'monitoring', 'local-lvm', 'vmbr0', 'dhcp', True)

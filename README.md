@@ -39,9 +39,9 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pakitoferre89/atalaya/ma
 
 Se abre un menú. Después se vuelve a él con `atalaya`.
 
-> [!WARNING]
-> La instalación de cero todavía no se ha ensayado en un nodo real. Pruébala primero con
-> contenedores que puedas borrar.
+> [!NOTE]
+> La instalación de cero se ha ensayado entera en un contenedor de Debian 13 vacío, con las
+> órdenes de Proxmox simuladas. En un nodo Proxmox recién instalado todavía no.
 
 ## 🔭 Qué hace
 
