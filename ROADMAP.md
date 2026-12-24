@@ -14,8 +14,8 @@ todavía no se ha podido comprobar. No hay fechas.
   Proxmox.
 - **Compilador de Rust en las aplicaciones instaladas a mano**, como Vaultwarden, que se queda en
   el equipo después de actualizar.
-- **Afinar el recuento de la vista móvil.** «Esperan tu decisión» incluye las propuestas de GitHub que
-  entran solas a su hora, no solo las que piden un botón.
+- **Investigar una sola vez los fallos idénticos.** Cuando varios contenedores salen de la misma
+  imagen, sus fallos son los mismos y hoy cada uno tiene su investigación.
 - **Mirar la memoria libre antes de clonar.** Hoy se comprueba el disco; si al nodo le falta memoria,
   lo nota la vigilancia con la prueba ya empezada, y entonces la frena o la para.
 - **Conservar más de un snapshot de los parches nocturnos.** Cada noche sustituye al de la anterior.

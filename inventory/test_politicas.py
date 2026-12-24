@@ -1,6 +1,7 @@
 """La política común, el historial y la compatibilidad con lo que hubiera de antes."""
 import json
 import re
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -296,10 +297,11 @@ class DeAntes(Escenario):
         """Con otro programa u otros ajustes puede haber algo nuevo que ofrecer: no espera seis horas."""
         state = dict(scanned=1000)
         app.renewed(state, 'v1')
+        self.assertAlmostEqual(state.pop('version_desde'), time.time(), delta=5)
         self.assertEqual(state, dict(scanned=0, version='v1'))
-        state['scanned'] = 2000
+        state.update(scanned=2000, version_desde=5)
         app.renewed(state, 'v1')
-        self.assertEqual(state['scanned'], 2000)
+        self.assertEqual((state['scanned'], state['version_desde']), (2000, 5))
         self.assertEqual(app.version(), app.version())
 
 

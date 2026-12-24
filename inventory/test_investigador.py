@@ -331,10 +331,49 @@ class DeNuevo(Vigia):
 class Propios(unittest.TestCase):
     def test_an_error_atalaya_repeats_all_day_is_a_case(self):
         bot = investigador.Investigador()
-        bot.node = mock.Mock()
+        bot.node, bot.state = mock.Mock(), {}
         bot.node.host.return_value = '\n'.join(['mandos: URLError 1'] * 6 + ['scan: KeyError x', 'Hecho.'] * 2)
         found = list(bot.own_errors(1798000000))
         self.assertEqual([c['que'] for c in found], ['Atalaya repite un error: mandos: URLError 1'])
+
+    def bot(self, lines, **state):
+        bot = investigador.Investigador()
+        bot.node, bot.state, bot.unread = mock.Mock(), dict(version='b', **state), []
+        bot.node.host.return_value = '\n'.join(lines)
+        bot.policy = mock.Mock()
+        bot.policy.journal.operations.return_value = []
+        bot.problems = lambda now: {c['firma']: c for c in bot.own_errors(now)}
+        return bot
+
+    def test_only_what_the_version_in_use_has_written_counts(self):
+        now = 1798000000
+        for since, asked in ((now - 3600, now - 3600), (now - 9 * 86400, now - 86400), (0, now - 86400)):
+            bot = self.bot([], version_desde=since)
+            list(bot.own_errors(now))
+            args = bot.node.host.call_args[0]
+            self.assertEqual(args[args.index('--since') + 1], f'@{asked}')
+
+    def case(self, state, now, **more):
+        return {**dict(firma='atalaya|x: URLError', clase='atalaya', cts=[], que='x', datos='', hechos={}, texto='x: URLError', urgencia=30, desde=now - 9000,
+                       estado=state, historia=[], veces=1, visto=now - 9000, prueba=''), **more}
+
+    def test_a_new_version_does_not_reopen_an_error_that_no_longer_happens(self):
+        now, settled = 1798000000, dict(fin=1798000000 - 8000, decision=dict(metodo=investigador.METHOD), circunstancias={'Atalaya': 'a'})
+        for lines, state in (([], 'decidida'), (['x: URLError'] * 6, 'pendiente')):
+            cases = Casos()
+            cases.rows.clear()
+            cases.rows['atalaya|x: URLError'] = self.case('decidida', now, **settled)
+            cases.save()
+            self.assertEqual(self.bot(lines).review(now).rows['atalaya|x: URLError']['estado'], state)
+
+    def test_an_error_that_has_stopped_waits_without_spending(self):
+        now = 1798000000 + 8 * 3600         # fuera de la franja reservada
+        for seen, chosen in ((now, True), (now - 3600, False)):
+            cases, bot = Casos(), self.bot([])
+            cases.rows.clear()
+            cases.rows['atalaya|x: URLError'] = self.case('pendiente', now, visto=seen)
+            bot.looked = now
+            self.assertEqual(bool(bot.next_case(cases, now)), chosen)
 
 
 del Escenario, Sincro

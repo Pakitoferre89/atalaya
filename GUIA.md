@@ -413,6 +413,9 @@ por lo que puede tener arreglo y, a igualdad, por lo que afecta a más equipos.
   no encuentre el fallo, o que la misma prueba salga bien después.
 - **Aprende.** Lo averiguado se guarda como hipótesis y pasa a verificado cuando se demuestra. Si cambia la
   versión o el equipo, deja de valer y se vuelve a mirar.
+- **No gasta en lo que ya ha pasado.** Un error de la propia Atalaya solo se investiga mientras se repite con la versión
+  en uso; si deja de salir, espera sin consultar y se cierra a los dos días. Cada caso concluido solo se vuelve a mirar
+  si cambia algo o al cumplirse su plazo.
 - Si la IA no contesta, el caso espera 15 minutos, 1 hora y 6 horas. Si ha llegado a su límite de uso, espera hasta la
   hora que ella diga y **sigue la conversación donde estaba**, salvo que mientras tanto se haya resuelto o haya cambiado.
 - **Lo urgente va antes.** Averías y cambios programados; después lo explotado, crítico y alto; después lo menos grave,

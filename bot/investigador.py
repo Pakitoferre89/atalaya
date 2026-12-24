@@ -169,8 +169,9 @@ class Investigador:
         return {str(name).split('|')[0] for name in self.state.get('kev2', [])} | {str(name) for name in self.state.get('kev', [])}
 
     def own_errors(self, now):
-        """Los errores que Atalaya repite: nadie los ve si no se miran."""
-        out = self.node.host('journalctl', '-u', 'aprobaciones', '--since', '-24h', '-o', 'cat', '--no-pager', '-n', '4000')
+        """Los errores que Atalaya repite: nadie los ve si no se miran. Solo los de la versión en uso."""
+        since = max(int(now) - DAY, self.state.get('version_desde', 0))
+        out = self.node.host('journalctl', '-u', 'aprobaciones', '--since', f'@{since}', '-o', 'cat', '--no-pager', '-n', '4000')
         count = {}
         for line in out.splitlines():
             if re.match(r'[\w .-]+: \S', line) and re.search(r'error|exception|fail|falló', line, re.I):
@@ -256,7 +257,7 @@ class Investigador:
                 Casos.move(case, 'pendiente', now, acted[name]['que'])
             elif case['estado'] in SETTLED and case['decision'].get('quedan') and now - case['fin'] > DAY:
                 Casos.move(case, 'pendiente', now, f"Quedan {case['decision']['quedan']} CVE por mirar")
-            elif case['estado'] in SETTLED:
+            elif case['estado'] in SETTLED and (name in found or not case.get('texto')):     # un error que ya no sale no se vuelve a mirar
                 gone = changed(case.get('circunstancias'), self.circumstances(case))
                 if gone or now - case['fin'] > AGAIN * (6 if case.get('menor') else 1):
                     memory.review(name, self.circumstances(case))
@@ -278,7 +279,8 @@ class Investigador:
         Los exámenes, siempre los últimos. El orden dentro de lo grave lo pone el cerebro, menos lo que se está
         explotando y nadie ha mirado: eso va siempre delante."""
         quota = Cuota()
-        open_ = {name: c for name, c in cases.rows.items() if c['estado'] in OPEN and c.get('no_antes', 0) <= now and room(c) and not quota.may(level(c), now)}
+        stopped = lambda c: c.get('texto') and c.get('visto', 0) < self.looked       # un error propio que ha dejado de salir
+        open_ = {name: c for name, c in cases.rows.items() if c['estado'] in OPEN and c.get('no_antes', 0) <= now and not stopped(c) and room(c) and not quota.may(level(c), now)}
         half = next((c for c in open_.values() if c.get('a_medias')), None)
         if half:
             return half

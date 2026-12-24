@@ -197,7 +197,7 @@ def version():
 def renewed(state, current):
     """Con otro programa u otros ajustes puede haber algo nuevo que ofrecer: se busca ya."""
     if state.get('version') != current:
-        state.update(version=current, scanned=0)
+        state.update(version=current, version_desde=int(time.time()), scanned=0)
 
 
 def read_state(path):
