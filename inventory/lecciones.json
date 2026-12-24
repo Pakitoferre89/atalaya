@@ -180,5 +180,25 @@
   "prueba": "test_sandbox.Cycle.test_the_agent_without_its_key_does_not_fail_every_minute",
   "casos": [],
   "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-24",
+  "que": "Un cambio deshecho con «Volver atrás» quedó programado otra vez para aplicarse solo",
+  "falta": "regla",
+  "faltaba": "El freno comparaba letra por letra lo que se pedía, y la misma limpieza se pidió con otra lista de paquetes.",
+  "mejora": "Se compara lo que se cambia, no cómo se pide, y se mira otra vez justo antes de aplicar lo programado.",
+  "prueba": "test_reversion.LosPaquetes.test_nor_when_the_same_is_asked_for_in_another_way",
+  "casos": [],
+  "estado": "cerrada"
+ },
+ {
+  "fecha": "2026-12-24",
+  "que": "Nadie quitaba los paquetes que quedaron de Debian 12 tras pasar a Debian 13",
+  "falta": "regla",
+  "faltaba": "Figuraban con corrección, así que se esperaba un parche que nunca les iba a llegar.",
+  "mejora": "La limpieza reconoce los paquetes que ya no están en ningún repositorio y los quita si nada actual los usa.",
+  "prueba": "test_limpieza.Restos.test_they_are_removed_at_their_time",
+  "casos": [],
+  "estado": "cerrada"
  }
 ]

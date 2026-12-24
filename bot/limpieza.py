@@ -5,6 +5,9 @@ Solo se pide quitar lo de una lista corta. «apt» dice antes qué se llevaría 
 algo que no esté en ella no se toca. Se prueba en un clon, se aplica con lo demás que pasó la
 prueba y, si algo deja de funcionar, el CT vuelve a su snapshot.
 
+También sobran los restos de la versión anterior de Debian: figuran con corrección, pero es la de la
+versión nueva y ningún parche se la va a poner.
+
 En el CT de agentes sobran además los lenguajes que ningún repositorio usa. El propio agente los
 instala el día que hacen falta.
 """
@@ -16,7 +19,7 @@ import subprocess
 import sys
 
 import politicas
-from . import comprobacion, reversion
+from . import comprobacion, fallos, reversion
 from .comun import AGENTS, APPS, BACK, COMMUNITY, COMPILERS, Untouched, WAIT
 
 # Utilidades de consola que trae la plantilla de Proxmox y las bibliotecas que solo usan ellas.
@@ -32,7 +35,9 @@ USED = '/var/lib/agente/tecnologias.json'       # lo escribe el agente: lo que u
 KEEP = re.compile(r'^(ifupdown|openssh|ssh$|docker|containerd|samba|systemd|dbus|python3$|python3-(minimal|apt|venv)'
                   r'|curl$|git$|sudo$|ca-certificates$|apt$|dpkg$|bash$|libc6$|nginx|openresty|postgres|mariadb'
                   r'|mysql|alloy)')
-OWN = 'Trivy / Paquetes del CT'
+PART = 'Paquetes del CT'
+OWN = f'Trivy / {PART}'
+ALWAYS = {'apt', 'bash', 'dpkg'}        # si dice que tampoco los tiene Debian, es que faltan sus listas
 # Los compiladores que un programa de Community Scripts solo usa al actualizarse. Llevan detrás las
 # cabeceras del núcleo, con sus fallos. Se apuntan, y el actualizador los repone antes de empezar.
 HEADERS = 'linux-libc-dev'
@@ -68,13 +73,32 @@ class Limpieza:
             spare += SPARE_NODE
         return [p for p in spare if p in installed]
 
+    def abandoned(self, ct):
+        """Los instalados que ya no están en ningún repositorio del equipo."""
+        out = self.node.run(ct, 'sh', '-c', "LC_ALL=C apt list '~o' 2>/dev/null || true", timeout=120)
+        found = set(re.findall(r'^([^/\s]+)/.*\[.*installed', out, re.M))
+        return set() if found & ALWAYS else found
+
+    def remains(self, ct, listed, tools):
+        """Los restos de otra versión de Debian con fallos, si quitarlos no se lleva nada que siga vivo."""
+        names = {str(row.get('paquete')).split(' (')[0] for row in listed}
+        names |= {row['paquete'] for row in fallos.records(ct).values() if row['componente'] == PART and row['estado'] not in fallos.CLOSED}
+        gone = self.abandoned(ct)
+        asked = sorted(names & gone)
+        if not asked:
+            return []
+        lost = self.removal(ct, tools + asked, orphans=True)
+        out = self.node.run(ct, 'env', 'LC_ALL=C', 'apt-get', '-s', 'autoremove', timeout=300)
+        loose = set(re.findall(r'^(?:Purg|Remv) (\S+)', out, re.M))     # lo que apt ya da por suelto: se va igual
+        return asked if lost <= gone | ALONG | loose and not any(KEEP.match(p) for p in lost) else []
+
     def spare(self, ct, machine):
         """(lo que se pide quitar, todo lo que se iría, sus fallos), o None si no hay nada que ganar."""
-        rows = [row for row in self.listed(ct) or []
-                if row.get('fuente') == OWN and row.get('prioridad') in ('critica', 'alta')
-                and row.get('corregida', '—') == '—']       # con parche no hace falta quitarlo
+        listed = [row for row in self.listed(ct) or [] if row.get('fuente') == OWN]
+        grave = [row for row in listed if row.get('prioridad') in ('critica', 'alta')]
+        rows = [row for row in grave if row.get('corregida', '—') == '—']       # con parche no hace falta quitarlo
         flawed = {str(row.get('paquete')).split(' (')[0] for row in rows}
-        if not flawed:
+        if not grave:
             return None
         installed = self.installed_packages(ct)
         every = tools = sorted(flawed & ALONG & installed)
@@ -87,6 +111,12 @@ class Limpieza:
             if all(COMPILER.match(p) for p in compilers):
                 tools, gone = tools + [HEADERS], gone | compilers
         asked = tools
+        old = self.remains(ct, listed, [p for p in tools if p != HEADERS]) if len(rows) < len(grave) else []
+        if old and HEADERS not in tools:        # los compiladores se quitan sin arrastrar nada más: cada cosa en su tarjeta
+            lost = self.removal(ct, tools + old, orphans=True)
+            fixed = [row for row in grave if row not in rows and str(row['paquete']).split(' (')[0] in lost]
+            if fixed:
+                asked, gone, rows = tools + old, lost, rows + fixed
         languages = self.unused_languages(ct, installed) if machine == AGENTS else []
         if languages:
             by_hand = self.manual_packages(ct)
@@ -164,7 +194,9 @@ class Limpieza:
                                    if len(gone) > len(shown) else '')
         return (f'🔵 <b>{html.escape(machine)}: quitar programas que sobran</b>\nCT {ct}\n\n'
                 f'<blockquote>{html.escape(what)}</blockquote>\nQuita {critical} fallos críticos y '
-                f'{len(found) - critical} altos que Debian no ha corregido. Nada de lo instalado depende de ellos.'
+                f'{len(found) - critical} altos ' + ('que ningún parche va a quitar: hay restos de la versión anterior de Debian.'
+                                                     if any(row.get('corregida', '—') != '—' for row in found) else 'que Debian no ha corregido.')
+                + ' Nada de lo instalado depende de ellos.'
                 + (' Los compiladores solo los usa su actualizador. Se vuelven a poner solos antes de cada versión nueva.'
                    if HEADERS in asked else ''))
 

@@ -126,6 +126,40 @@ class Elegir(Limpieza):
         self.assertEqual(len(self.house.messages), before)
 
 
+class Restos(Limpieza):
+    """Lo que se quedó de la versión anterior de Debian: figura con corrección, pero ningún parche se la va a poner."""
+    OLD = {'libperl5.36': dict(needs=['perl-modules-5.36'], old=True), 'perl-modules-5.36': dict(old=True), 'perl': {}, 'openssh-server': {}}
+
+    def test_they_are_removed_at_their_time(self):
+        self.put(112, self.OLD, finding('libperl5.36', 'alta', '5.40'), finding('perl-modules-5.36', 'media', '5.40'), finding('perl', 'alta', '5.41'))
+        offer = self.look()['112']
+        self.assertIn('versión anterior de Debian', offer['text'])
+        self.bot_until(FOUR + 7200)
+        self.assertEqual(self.packages(), {'perl', 'openssh-server'})
+        self.assertEqual(self.results(), ['hecho'])
+
+    def test_what_apt_already_says_nobody_needs_does_not_stop_it(self):
+        self.put(112, {**self.OLD, 'libuv1t64': dict(auto=True)}, finding('libperl5.36', 'alta', '5.40'))
+        self.assertIn('libuv1t64', self.look()['112']['text'])
+
+    def test_but_what_only_the_leftover_was_using_does(self):
+        self.put(112, {**self.OLD, 'libperl5.36': dict(needs=['libnew'], old=True), 'libnew': dict(auto=True)}, finding('libperl5.36', 'alta', '5.40'))
+        self.assertEqual(self.look(), {})
+
+    def test_what_something_current_needs_stays(self):
+        self.put(112, {**self.OLD, 'web': dict(needs=['libperl5.36'])}, finding('libperl5.36', 'alta', '5.40'))
+        self.assertEqual(self.look(), {})
+
+    def test_without_the_lists_of_debian_nothing_is_a_leftover(self):
+        everything = {name: dict(p, old=True) for name, p in {**self.OLD, 'dpkg': {}, 'bash': {}}.items()}
+        self.put(112, everything, finding('libperl5.36', 'alta', '5.40'))
+        self.assertEqual(self.look(), {})
+
+    def test_with_only_minor_flaws_it_is_not_worth_it(self):
+        self.put(112, self.OLD, finding('libperl5.36', 'media', '5.40'))
+        self.assertEqual(self.look(), {})
+
+
 class Lenguajes(Limpieza):
     TOOLKIT = {'golang-go': dict(needs=['golang-1.24-go']), 'golang-1.24-go': dict(auto=True), 'npm': dict(needs=['node-tar']),
                'node-tar': dict(auto=True), 'nodejs': {}, 'cargo': dict(needs=['libgit2']), 'libgit2': dict(auto=True), 'git': {}}

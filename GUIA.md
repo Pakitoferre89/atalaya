@@ -536,6 +536,8 @@ alguno:
 - con prueba en un clon, snapshot, comprobación y marcha atrás. Con `automatico`, solas; si no, con botón;
 - en el contenedor de los agentes, también los lenguajes que ningún repositorio usa. Si un día hacen falta,
   el agente los instala;
+- en un contenedor que pasó de una versión de Debian a otra, los paquetes que quedaron de la anterior. Figuran
+  con corrección, pero es la de la versión nueva: ningún parche se la pondría. Solo si nada actual los usa;
 - en Nginx Proxy Manager y Vaultwarden de Community Scripts, los compiladores, que solo se usan al actualizar.
   Vuelven solos antes de cada versión nueva.
 
@@ -994,7 +996,9 @@ hasta cuándo se puede, si se corta el servicio y **qué datos se perderían**.
 - Volver al snapshot deshace también lo que vino después en ese equipo; la tarjeta lo enumera. Antes se
   copian sus bases de datos y se hace otro snapshot: volver atrás también se puede deshacer.
 - Si la versión anterior ya no funciona con los datos de ahora, se queda la que había.
-- Lo mismo no vuelve a aplicarse solo hasta que salga otra versión.
+- Lo que deshaces, o frenas con «No aplicar», no vuelve a aplicarse solo. Si sigue haciendo falta, llega una
+  tarjeta que lo dice y espera tu botón, aunque ahora se pida de otra manera o ya estuviera programado. Con
+  otra versión sí vuelve a su camino de siempre.
 - Unos parches nuevos borran el snapshot de los anteriores: desde ese momento, los de antes ya no se deshacen.
 
 ### El guardián: si falla la propia Atalaya

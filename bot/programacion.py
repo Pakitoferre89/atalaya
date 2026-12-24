@@ -18,6 +18,19 @@ from .textos import MARKET, STEPS, closing_card, digest, links, short, totals
 PROJECT = ('desplegar', 'reconstruir', 'etiqueta', 'base', 'imagen')      # lo que se hace en un proyecto propio
 
 
+STOPPED = 'Ya lo deshiciste o lo frenaste: no se repite sin ti.'
+
+
+def same(kind, pin, kept):
+    """¿Es lo mismo que se deshizo o se frenó, aunque hoy se pida de otra manera o con algo más?"""
+    if not pin or not kept or pin == kept:
+        return bool(pin) and pin == kept
+    if kind == 'sobra':             # lo que se pide y la huella de todo lo que se va
+        (asked, _, mark), (before, _, old) = pin.partition('#'), kept.partition('#')
+        return mark == old or bool(set(asked.split()) & set(before.split()))
+    return kind == 'plataforma' and bool(set(pin.split()) & set(kept.split()))
+
+
 class Programacion:
     def slot(self, offer, now):
         """Cuándo le toca: la próxima hora de aplicar, o la de su día de la semana si tiene uno."""
@@ -31,11 +44,11 @@ class Programacion:
         automático está puesto, queda programado; si no, o si «hand» da un motivo, espera al botón."""
         key, offers = f'{kind}:{target}', self.state.setdefault('offers', {})
         passed = bool(trial) and trial['tested'] and trial['ok']
+        hand = hand or STOPPED * same(kind, pin, self.state.get('vetoed', {}).get(key))
         self.state.get('refused', {}).pop(str(self.offer_ct(dict(kind=kind, target=target))), None)
         no = self.policy.decide(self.offer_ct(dict(kind=kind, target=target)), kind, 'programada',
                                 now=now, trial=passed)
-        if not automatic() or not passed or hand or no and no.code in ('excluido', 'monitoring') \
-                or self.state.get('vetoed', {}).get(key) == pin:
+        if not automatic() or not passed or hand or no and no.code in ('excluido', 'monitoring'):
             more = dict(pin=pin) if kind in ('plataforma', 'sobra', 'propias') else {}        # hay que saber cuáles son
             more.update({k: v for k, v in facts.items() if k in ('pull', 'sha', 'esperado', 'caso') or k == 'main' and passed})
             wait = f'\n\n👤 <b>Espera tu botón.</b> {html.escape(hand)}' if hand and passed and automatic() else ''
@@ -159,6 +172,12 @@ class Programacion:
             if not automatic():
                 del offer['at']
                 self.save()
+                continue
+            if same(offer['kind'], offer.get('pin'), self.state.get('vetoed', {}).get(f"{offer['kind']}:{offer['target']}")):
+                del offer['at']                 # se programó antes de que lo deshicieras
+                offer['text'] = offer['text'].split('\n\n⏰')[0] + f'\n\n👤 <b>Espera tu botón.</b> {STOPPED}'
+                self.save()
+                self.edit(offer.get('message'), offer['text'], keyboard(('Aplicar ahora', 'a:' + ident), ('No aplicar', 'x:' + ident)))
                 continue
             if not self.policy.on_time(offer['at']):        # se ha cambiado la hora en los ajustes
                 offer['at'] = self.slot(offer, now)

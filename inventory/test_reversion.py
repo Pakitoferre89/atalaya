@@ -2,7 +2,7 @@
 import unittest
 
 from test_limpieza import PLAIN, Limpieza, finding
-from test_regresiones import DAY, Escenario
+from test_regresiones import DAY, FOUR, Escenario
 
 import historial
 
@@ -152,6 +152,31 @@ class LosPaquetes(Limpieza, Vuelta):
         self.state['seen'].clear()
         offer = self.look()['112']
         self.assertNotIn('at', offer)
+
+    def test_nor_when_the_same_is_asked_for_in_another_way(self):
+        self.go_back('programas que sobraban')
+        self.state['seen'].clear()
+        self.put(112, self.house.cts[112].inside['packages'], finding('libxml2', 'alta'))      # hoy solo falla uno de los dos
+        offer = self.look()['112']
+        self.assertNotIn('at', offer)
+        self.assertIn('no se repite sin ti', offer['text'])
+
+    def test_one_already_scheduled_stops_being_so(self):
+        self.go_back('programas que sobraban')
+        kept = self.state['vetoed'].pop('sobra:112')
+        self.state['seen'].clear()
+        self.assertIn('at', self.look()['112'])
+        self.state['vetoed']['sobra:112'] = kept
+        self.bot.run_due(self.house.now)
+        offer = self.look()['112']
+        self.assertNotIn('at', offer)
+        self.assertIn('no se repite sin ti', self.house.texts()[-1] + self.last())
+        before = self.packages()
+        self.bot_until(FOUR + 7200)
+        self.assertEqual(self.packages(), before)
+        self.press('Aplicar ahora', 'no se repite sin ti')          # con su botón, sí
+        self.press('Confirmar', 'no se repite sin ti')
+        self.assertNotIn('libxml2', self.packages())
 
     def test_if_debian_no_longer_has_that_version_the_whole_machine_goes_back(self):
         self.house.mirror['libxml2'] = '9'

@@ -340,6 +340,8 @@ class Casa:
             return ''
         if argv[0] == 'dpkg-query':
             return ''.join(f'{name} installed\n' for name in sorted(inside['packages']))
+        if "apt list '~o'" in line:                          # los que su Debian ya no tiene
+            return 'Listing...\n' + ''.join(f'{name}/now 1 amd64 [installed,local]\n' for name, p in inside['packages'].items() if p.get('old'))
         if line == 'apt-mark showmanual':
             return '\n'.join(name for name, p in inside['packages'].items() if not p.get('auto'))
         if line == 'dpkg --audit':
@@ -353,6 +355,8 @@ class Casa:
         if line.startswith('sh -c [ ! -s /etc/infra/compiladores ]') and 'update </dev/null' not in line:
             inside['packages'].update(inside.pop('away'))
             return ''
+        if 'apt-get -s autoremove' in line:
+            return ''.join(f'Purg {name} [1]\n' for name in sorted(self.purged(inside['packages'], [], True)))
         if 'apt-get' in line and ' purge ' in line:
             if 'showmanual | sort' in line:             # antes apunta los compiladores que se van
                 away = self.purged(inside['packages'], ['linux-libc-dev'], False)
