@@ -75,6 +75,27 @@ class Reparto(Vigia):
         q.hit(NOON + 4300, 600)                     # y lo que cupo entre un límite y otro es lo que se aprende
         self.assertEqual([used for _, used in q.data['limites']], [27, 20])
 
+    def test_a_limit_already_surpassed_is_not_a_limit(self):
+        """24/12: con 27 aprendidas y 41 hechas después sin que nadie frenara, todo se paró a las 27 siguientes."""
+        q = Cuota()
+        q.turn(NOON - HOUR, 27)
+        q.hit(NOON, 600)
+        q.turn(NOON + HOUR, 25)
+        self.assertEqual(q.left(NOON + HOUR)[1], 'estimación')          # aún no la ha superado: sigue valiendo
+        q.turn(NOON + HOUR + 600, 16)
+        self.assertEqual(q.left(NOON + HOUR + 700), (None, ''))
+        later = NOON + 7 * HOUR
+        q.turn(later, 27)
+        self.assertEqual((q.left(later), q.may(EXAM, later)), ((None, ''), ''))
+        q.hit(later + 60, 7200)                     # el siguiente aviso sí enseña, y mientras dure se respeta
+        self.assertTrue(q.may(SERIOUS, later + 120))
+        self.assertEqual(q.left(later + 7300), (1., 'estimación'))
+
+    def test_what_was_saved_before_is_corrected_too(self):
+        q = Cuota()
+        q.change(vuelve=NOON, limites=[[NOON - 600, 27]], turnos=[[NOON + 600, 1], [NOON + 1200, 40], [NOON + 7 * HOUR, 27]])
+        self.assertEqual(q.may(EXAM, NOON + 7 * HOUR), '')
+
     def test_after_a_limit_all_wait_until_it_says(self):
         q = Cuota()
         q.hit(NOON, 7200)

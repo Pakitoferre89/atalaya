@@ -53,7 +53,14 @@ class Cuota:
                 rows[-1][1] += count
             else:
                 rows.append([slot, count])
-            self.change(turnos=rows)
+            self.data['turnos'] = rows
+            self.change(turnos=rows, limites=self.limits())
+
+    def limits(self):
+        """Los límites que siguen valiendo: si después se ha gastado más sin que nadie frenara, no lo eran."""
+        rows = [row for row in self.data.get('turnos', []) if row[0] >= self.data.get('vuelve', 0)]
+        most = max((sum(n for at, n in rows if 0 <= end - at < WINDOW) for end, _ in rows), default=0)
+        return [row for row in self.data.get('limites', []) if row[1] >= most]
 
     def used(self, now):
         """Lo gastado en este tramo. Lo de antes de que volviera la última vez ya no cuenta."""
@@ -76,7 +83,7 @@ class Cuota:
         read = self.data.get('leida') or {}
         if 'queda' in read and now - read['hora'] < FRESH and not 0 < read.get('vuelve', 0) <= now:
             return read['queda'], 'dato'
-        limits = [used for _, used in self.data.get('limites', [])]
+        limits = [used for _, used in self.limits()]
         if limits:
             return max(0., 1 - self.used(now) / statistics.median(limits)), 'estimación'
         return None, ''

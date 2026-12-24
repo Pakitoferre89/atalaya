@@ -584,7 +584,7 @@ instala**. Ten a mano:
 Solo se piden la dirección y la clave: el modelo se configura en el servidor. El contenedor
 de agentes debe poder llegar a esa dirección.
 
-**Que diga cuánta cuota queda (opcional).** Sin esto, Atalaya lo estima con los límites a los que ya ha llegado. En OmniRoute:
+**Que diga cuánta cuota queda (opcional).** Sin esto, Atalaya lo estima con los límites a los que ya ha llegado; uno que después se supera deja de contar. En OmniRoute:
 
 1. Activa `QUOTA_SELF_PANEL` en su configuración y reinícialo.
 2. Añade el proveedor a sus cuotas compartidas.
