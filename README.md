@@ -197,6 +197,10 @@ guarda en `/var/log/atalaya.log`.
 
 - **Investigar todos los fallos lleva tiempo.** La primera pasada depende de la cuota de tu IA y puede
   durar semanas. El panel enseña cuántos quedan sin mirar.
+- **La IA todavía se queda a menudo sin decidir.** En el examen de la 1.0, con 12 problemas al azar que
+  nadie había mirado, acertó 4 y en 5 no llegó a una conclusión. En los otros 3 dijo que el paquete ya no
+  estaba, y era cierto, pero cuentan como fallo porque la clave era anterior. No dio por verificado nada
+  falso. Lo que no decide queda pendiente y a la vista; por eso `actua` viene apagado.
 - **Las cifras de autonomía son prudentes:** dicen «sin contrastar» hasta que un análisis posterior
   confirma lo que decidió la IA.
 - **Un ensayo no lo ve todo.** El clon no tiene red: lo que dependa de un servicio de fuera se comprueba
