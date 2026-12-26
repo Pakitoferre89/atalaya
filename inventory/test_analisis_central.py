@@ -1144,6 +1144,34 @@ class Databases(unittest.TestCase):
         with mock.patch.object(central.subprocess, 'check_output', lambda argv, **_: listing if argv[1] == 'list' else configs[argv[2]]):
             self.assertEqual(central.running(), [(108, 'club'), (114, 'sandbox-mio')])
 
+    def test_asking_again_for_the_machines_runs_no_more_commands_until_something_changes(self):
+        """Cada orden «pct» es cara: lo ya preguntado no se repite mientras nada cambie."""
+        ran, clock, on = [], [1000.0], [('108', '109')]
+        def listing(*_, **__):
+            ran.append('lista')
+            return 'VMID Status Lock Name\n' + ''.join(f'{ct} running m{ct}\n' for ct in on[0])
+        def inside(ct, *_, **__):
+            ran.append(ct)
+            return 'si\n' if ct == 108 else ''
+        node = central.Node()
+        node.run = inside
+        with mock.patch.object(central.subprocess, 'check_output', listing), \
+                mock.patch.object(central, 'started', lambda: on[0]), \
+                mock.patch.object(central.time, 'monotonic', lambda: clock[0]):
+            self.assertEqual(node.eligible(), [(108, 'm108')])
+            ran.clear()
+            self.assertEqual(node.eligible(), [(108, 'm108')])
+            self.assertEqual(ran, [109])        # el que no tiene agente se vuelve a mirar: puede estrenarlo ya
+            on[0] = ('109',)                    # se apaga uno: se nota sin esperar
+            ran.clear()
+            self.assertEqual(node.eligible(), [])
+            self.assertEqual(ran, ['lista', 109])
+            on[0] = ('108', '109')
+            clock[0] += central.Node.KEEP + 1
+            ran.clear()
+            node.eligible()
+            self.assertEqual(ran, ['lista', 108, 109])
+
     def mirrored(self, mounted=True, runs=1):
         node = self.node(self.FOUND)
 

@@ -3,6 +3,15 @@
 Las versiones siguen [versionado semántico](https://semver.org/lang/es/). El número está en
 [`VERSION`](VERSION) y se ve en el panel de Autorreparación, bloque «Impacto de Atalaya».
 
+## 1.0.1 · 26/12/2026
+
+Corrección de rendimiento: Atalaya usa bastante menos procesador en el nodo.
+
+- El bot recuerda qué equipos hay y cuáles llevan agente en vez de preguntárselo a Proxmox cada
+  vez. Vuelve a preguntar al encender o apagar un contenedor, o pasados diez minutos.
+- El repaso de los casos de vulnerabilidades lee cada fichero de fallos una sola vez.
+- No hay ajustes nuevos. La app de Android es la misma que en la 1.0.0.
+
 ## 1.0.0 · 24/12/2026
 
 Primera versión estable.

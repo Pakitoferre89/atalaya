@@ -227,6 +227,10 @@ class Investigador:
 
     def review(self, now):
         """Pone al día los casos: lo resuelto se cierra, lo nuevo entra y lo que ha cambiado se vuelve a mirar."""
+        with fallos.reading():
+            return self._review(now)
+
+    def _review(self, now):
         cases, memory, found = Casos(), Memoria(), self.problems(now)
         acted = (fallos.load(historial.folder() / 'acciones.json') or {}).get('acciones', {})
         for name, fresh in found.items():

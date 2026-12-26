@@ -7,10 +7,12 @@ Un fallo es el mismo mientras esté en el mismo equipo, componente, paquete y CV
 imagen son datos suyos: cambiarlas no lo hace desaparecer. Solo está resuelto cuando un análisis que
 cubre ese componente deja de encontrarlo y se sabe que no es porque Trivy haya cambiado su base.
 """
+import contextlib
 import gzip
 import json
 import os
 import re
+import threading
 import time
 
 import historial
@@ -59,8 +61,28 @@ def read(ct):
     return found if found and isinstance(found.get('fallos'), list) else None
 
 
+_held = threading.local()
+
+
+@contextlib.contextmanager
+def reading():
+    """Mientras dura, este hilo lee cada fichero de fichas una sola vez. Solo para mirar: quien escriba, fuera."""
+    before = getattr(_held, 'books', None)
+    _held.books = {} if before is None else before
+    try:
+        yield
+    finally:
+        _held.books = before
+
+
 def records(ct):
-    return (load(path(ct, '-fichas')) or {}).get('fichas', {})
+    books = getattr(_held, 'books', None)
+    if books is not None and ct in books:
+        return books[ct]
+    found = (load(path(ct, '-fichas')) or {}).get('fichas', {})
+    if books is not None:
+        books[ct] = found
+    return found
 
 
 def key(row):

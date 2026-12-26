@@ -130,6 +130,19 @@ class Resolver(Vigia):
     def flaw(self):
         return next(c for c in self.cases().values() if c['clase'] == 'cve')
 
+    def test_a_review_reads_each_file_of_flaws_only_once(self):
+        """Releer los ficheros para cada caso cuesta más cuantos más fallos hay."""
+        self.think()
+        seen, load = [], fallos.load
+        with mock.patch.object(fallos, 'load', lambda where: (seen.append(where.name), load(where))[1]):
+            self.bot.review(self.house.now + 60)
+            books = [name for name in seen if name.endswith('-fichas.json')]
+            self.assertTrue(books)
+            self.assertEqual(len(books), len(set(books)))
+            seen.clear()
+            fallos.records(112), fallos.records(112)        # fuera del repaso se lee siempre lo último
+            self.assertEqual(len(seen), 2)
+
     def test_what_the_ai_decides_does_not_close_the_case(self):
         self.answers = [[call('fallos', equipo='112', filtro='')], [done(accion='actualizar', via='paquete', opinion='convencida')]]
         self.think()

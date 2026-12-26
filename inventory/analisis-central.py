@@ -40,6 +40,7 @@ except ImportError:        # instalación antigua sin el módulo: se analiza igu
 
 CFG = ajustes.load()
 MONITOR = CFG['monitoring_ct']
+CGROUPS = '/sys/fs/cgroup/lxc'
 AGENT_MENU = 'v7/root/opt/monitor-compose/nodo.py'       # de aquí salen las altas de agentes
 MARK = 'analisis-central'
 SYSTEM = 'Paquetes del CT'
@@ -777,6 +778,14 @@ def running(monitor=False):
             if parts[1] == 'running' and (monitor or int(parts[0]) != MONITOR) and not a_clone(parts[0], parts[-1])]
 
 
+def started():
+    """Qué contenedores hay arrancados según el propio Linux, sin pedírselo a Proxmox. None si no se sabe."""
+    try:
+        return tuple(sorted(name for name in os.listdir(CGROUPS) if name.isdigit()))
+    except OSError:
+        return None
+
+
 def a_clone(ct, name):
     """Lo dice su marca, no solo el nombre. Si no se puede leer y se llama así, se deja fuera."""
     if not name.startswith(sandbox.PREFIX):
@@ -826,6 +835,26 @@ def enrol(node, skip):
 
 
 class Node:
+    KEEP = 600      # segundos que vale lo ya preguntado
+
+    def remembered(self, key, seconds, ask):
+        """Cada orden «pct» es cara y el bot pregunta qué equipos hay varias veces por vuelta.
+        Un sí vale un rato; un no o un fallo se vuelve a preguntar."""
+        kept, now = self.__dict__.setdefault('_kept', {}), time.monotonic()
+        if key in kept and now - kept[key][0] < seconds:
+            return kept[key][1]
+        value = ask()
+        if value:
+            kept[key] = now, value
+        return value
+
+    def listed(self, monitor=False):
+        """La lista vale mientras sigan arrancados los mismos: apagar o encender uno se nota al momento."""
+        now_on = started()
+        if now_on is None:
+            return running(monitor)
+        return self.remembered(('lista', monitor, now_on), self.KEEP, lambda: running(monitor))
+
     def run(self, ct, *args, input=None, timeout=120):
         done = subprocess.run(['pct', 'exec', str(ct), '--', *args], input=input,
                               capture_output=True, text=True, errors='replace', timeout=timeout)
@@ -847,17 +876,18 @@ class Node:
 
     def has_agent(self, ct):
         try:
-            return bool(self.run(ct, 'sh', '-c', 'test -s /etc/infra/key && echo si || true').strip())
+            return self.remembered(('agente', ct), self.KEEP, lambda: bool(
+                self.run(ct, 'sh', '-c', 'test -s /etc/infra/key && echo si || true').strip()))
         except (RuntimeError, subprocess.TimeoutExpired) as exc:     # uno colgado no para al resto
             print(f'CT {ct} no contesta: {exc}', file=sys.stderr, flush=True)
             return False
 
     def eligible(self):
         """Los que llevan agente. Monitoring no sale aquí aunque lo lleve: va siempre el último."""
-        return [(ct, name) for ct, name in running() if self.has_agent(ct)]
+        return [(ct, name) for ct, name in self.listed() if self.has_agent(ct)]
 
     def monitoring(self):
-        return [(ct, name) for ct, name in running(monitor=True) if ct == MONITOR]
+        return [(ct, name) for ct, name in self.listed(monitor=True) if ct == MONITOR]
 
     def watched(self):
         """Los que se analizan: todos los que llevan agente, Monitoring incluido."""
