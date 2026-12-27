@@ -396,6 +396,10 @@ por lo que puede tener arreglo y, a igualdad, por lo que afecta a más equipos.
   lo lleva por los caminos de siempre: vuelve a probar en un clon, reconstruye la imagen, pide el cambio en un
   PR u ofrece quitar un paquete que sobra. Pasa por las mismas pruebas, horas y botones que lo demás; la IA no
   puede saltarse ninguno. Un mismo remedio se intenta dos veces como mucho.
+- **«actua» se abre por pasos, en `etapas`.** Sin decir nada solo vale `documentar`: apunta lo que no se puede
+  hacer solo y lo que espera, y te avisa. `ensayos` añade probar en un clon y reconstruir imágenes; `propuestas`,
+  pedir cambios en un PR; `tarjetas`, ofrecer quitar lo que sobra. Ejemplo: `"etapas": ["documentar", "ensayos"]`.
+  El panel 08 las enseña todas, abiertas o no, con lo que falta de cada una.
 - **Antes de hacer algo, vuelve a mirarlo.** Versiones instaladas, configuración, estado del fallo, página oficial,
   propuestas abiertas, bloqueos y sitio en disco. Si algo ha cambiado, la decisión queda obsoleta y se investiga otra
   vez. Si algo no se deja leer, no se ejecuta y se mira más tarde.
