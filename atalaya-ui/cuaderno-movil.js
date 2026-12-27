@@ -3,12 +3,12 @@ const tonoMovil = t => ({viola: 'info', viejo: 'warn'}[t] || t);
 const cifraMovil = c => ({titulo: c.label, texto: String(c.texto ?? c.v ?? '—'), tono: tonoMovil(c.tono || ''), nota: c.nota || '', vs: [], url: c.va ? `/d/infra-agentes?dtab=${encodeURIComponent(c.va)}` : ''});
 const icoCaso = {good: 'bien', bad: 'aviso', warn: 'aviso', viejo: 'aviso', viola: 'lupa', info: 'chispa', idle: 'info'};
 const listaCuaderno = (b, parte, v) => {
-  const filas = PREPARA[parte](v);
-  if (!filas.length) return bloque(b, `<p class="tranquilo">${ico('bien')}${NADA[parte]}</p>${v.activa === false ? `<p class="nada">${DIBUJOS.apagada}</p>` : ''}`);
-  return listado(b, 'filas', filas.map(f => `<li class="${tonoMovil(f.tono)}" data-fila="${h.esc(f.estado)}"><details data-k="${h.esc(parte + f.k)}"><summary>${
-    cara(icoCaso[f.tono] || 'chispa', tonoMovil(f.tono), f.titulo, `${h.esc([f.sub, f.estado].filter(Boolean).join(' · '))}${f.nota && parte === 'reparacion' && (f.quitados || f.estado === 'El fallo sigue') ? ` · <em class="${f.quitados ? 'good' : ''}">${h.esc(f.nota)}</em>` : ''}`)}</summary>
-    <div class="dentro"><dl class="ayuda">${[...f.detalle, ...f.lados].map(([t, d]) => `<dt>${h.esc(t)}</dt><dd>${d}</dd>`).join('')}</dl>${f.url ? ancla(f.url, 'abrir', h.esc(f.boton)) : ''}</div></details></li>`),
-    {estados: [...new Set(filas.map(f => f.estado))].slice(0, 8), cuenta: true}) + (cortada(v) ? `<p class="nada">${cortada(v)}</p>` : '');
+  const filas = PREPARA[parte](v), muchas = filas.length > 40;        // con muchas, cada detalle se escribe al abrirlo
+  if (!filas.length) return bloque(b, v.sinLista ? '<p class="nada">La lista no está disponible ahora.</p>' : `<p class="tranquilo">${ico('bien')}${NADA[parte]}</p>${v.activa === false ? `<p class="nada">${DIBUJOS.apagada}</p>` : ''}`);
+  const dentro = f => `<div class="dentro"><dl class="ayuda">${[...f.detalle, ...f.lados].map(([t, d]) => `<dt>${h.esc(t)}</dt><dd>${d}</dd>`).join('')}</dl>${f.url ? ancla(f.url, 'abrir', h.esc(f.boton)) : ''}</div>`;
+  return listado(b, 'filas', filas.map(f => `<li class="${tonoMovil(f.tono)}" data-fila="${h.esc(f.estado)}"${muchas ? ` data-texto="${textoFila(f)}"` : ''}><details data-k="${h.esc(parte + f.k)}"${muchas ? ` data-cuerpo="${cuerpos.push(() => dentro(f)) - 1}"` : ''}><summary>${
+    cara(icoCaso[f.tono] || 'chispa', tonoMovil(f.tono), f.titulo, `${h.esc([f.sub, f.estado].filter(Boolean).join(' · '))}${f.nota && parte === 'reparacion' && (f.quitados || f.estado === 'El fallo sigue') ? ` · <em class="${f.quitados ? 'good' : ''}">${h.esc(f.nota)}</em>` : ''}`)}</summary>${muchas ? '' : dentro(f)}</details></li>`),
+    {estados: [...new Set(filas.map(f => f.estado))].slice(0, 14), cuenta: true}) + (cortada(v) ? `<p class="nada">${cortada(v)}</p>` : '');
 };
 // Miles de fallos: cada ficha se escribe al abrirla. El buscador de la página mira CVE, paquete, equipo, contenedor, imagen y proyecto.
 const listaAplicables = (b, v) => listado(b, 'filas', gruposAplicables(v).map(filaAplicable).map(f => `<li class="${tonoMovil(f.tono)}" data-fila="${h.esc(f.estado)}" data-texto="${h.esc(f.texto)}"><details data-k="${h.esc(f.k)}" data-cuerpo="${
@@ -43,5 +43,5 @@ function cuadernoMovil(b, D) {
   const v = leerHoja({[HOJA]: D[b.cfg.ref]}, b.cfg.parte);
   if (!v) return bloque({titulo: 'Atalaya'}, `<p class="nada">${llegando ? 'Cargando…' : DIBUJOS.tira}</p>`);
   const viejo = caduco(v, Date.now() / 1000);
-  return (viejo ? `<p class="card aviso">${ico('aviso')}${viejo}</p>` : '') + CUADERNO[b.cfg.parte](v, b);
+  return (v.aviso ? `<p class="card aviso">${ico('aviso')}${h.esc(v.aviso)}</p>` : '') + (viejo ? `<p class="card aviso">${ico('aviso')}${viejo}</p>` : '') + CUADERNO[b.cfg.parte](v, b);
 }

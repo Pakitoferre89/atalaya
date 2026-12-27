@@ -45,9 +45,73 @@ COMPILER = re.compile(r'^(build-essential|dpkg-dev|rpcsvc-proto|libc-dev-bin|lin
                       r'|[a-z0-9][\w.+-]*-dev(?:-compat|-bin)?)$')
 NOTE = (f"export LC_ALL=C; apt-get -s purge {HEADERS} | sed -n 's/^Purg \\([^ ]*\\).*/\\1/p' | sort > /tmp/fuera; "
         f'mkdir -p /etc/infra; apt-mark showmanual | sort | comm -12 - /tmp/fuera > {COMPILERS}; ')
+# Firmar y verificar, descargar, copiar y restaurar, y diagnosticar. Se usan de tarde en tarde y a mano,
+# así que no encontrar quién las usa no demuestra que sobren.
+MAINTENANCE = re.compile(r'^(gnupg.*|gpg.*|dirmngr|libgcrypt\d*|libgpg-error\d*|wget|cpio|iputils-ping|less|patch|unzip|zip'
+                         r'|xz-utils|bzip2|attr|acl|rsync|nmap|tcpdump|strace|lsof|bind9-(host|dnsutils)|openssl)$')
+# Dónde se mira quién usa los programas y bibliotecas de un paquete: programas, tareas y servicios. Solo se
+# abren ficheros que pueden ejecutar o configurar algo; documentos, fotos, copias y carpetas compartidas, no.
+# De lo encontrado sale qué clase de cosa es, nunca su nombre ni su ruta.
+USES = ('una tarea programada', 'un servicio', 'un proceso en marcha, una tarea o un healthcheck', 'un programa instalado a mano', 'un script')
+REFERENCES = r"""
+export LC_ALL=C
+extra=$(mktemp); list=$(mktemp); own=$(mktemp); trap 'rm -f "$extra" "$list" "$own"' EXIT
+R=${R:-}
+ps -eo pid=,ppid=,args= > "$own" 2>/dev/null
+{ crontab -l; awk -v me=$$ '$1 != me && $2 != me' "$own"; command -v docker >/dev/null && docker ps -aq | xargs -r docker inspect --format '{{json .Config.Healthcheck}}'; } > "$extra" 2>/dev/null
+asked="$*"
+set -f; IFS='
+'
+set --
+for d in $(testparm -s 2>/dev/null | sed -n 's/^[[:space:]]*path = //p'); do set -- "$@" -path "$R$d" -prune -o; done
+unset IFS
+{ echo "$extra"
+  for d in /etc/crontab /etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly /var/spool/cron /etc/systemd/system; do
+    [ -e "$R$d" ] && find "$R$d" -type f -size -1024k -print
+  done
+  for d in /usr/local /opt /root /home /srv /etc/network /etc/apt/apt.conf.d /etc/logrotate.d; do
+    [ -e "$R$d" ] || continue
+    find "$R$d" "$@" -type d \( -name node_modules -o -name .git -o -name site-packages -o -name .cache -o -name .npm -o -name share -o -name pod -o -name locale \
+         -o -iname '*backup*' -o -iname '*respaldo*' -o -iname '*copias*' -o -iname '*compartid*' -o -iname documentos -o -iname documents -o -iname fotos \
+         -o -iname photos -o -iname pictures -o -iname uploads -o -iname media -o -iname descargas -o -iname downloads -o -iname datos -o -iname data \) -prune \
+      -o -type f -size -1024k \( -name '*.sh' -o -name '*.bash' -o -name '*.py' -o -name '*.pl' -o -name '*.pm' -o -name '*.rb' -o -name '*.php' -o -name '*.js' \
+         -o -name '*.mjs' -o -name '*.ts' -o -name '*.inc' -o -name '*.service' -o -name '*.timer' -o -name '*.conf' -o -name '*.cfg' -o -name '*.ini' \
+         -o -name '*.yml' -o -name '*.yaml' -o -name '*.toml' -o -name 'Dockerfile*' -o -name Makefile -o -name package.json -o -name .gitconfig \
+         -o -name .bashrc -o -name .profile -o \( -perm -u+x ! -name '*.*' \) \) -print
+  done
+} 2>/dev/null > "$list"
+set -- $asked
+set +f
+for p in "$@"; do
+  dpkg -L "$p" > "$own" 2>/dev/null || continue
+  words=$( { sed -nE 's#^/(usr/)?s?bin/([A-Za-z0-9_.+-]+)$#\2#p' "$own" | sed 's/[.+]/\\&/g'
+             sed -nE 's#^/usr/lib/python3/dist-packages/([A-Za-z0-9_]+)(/__init__)?\.py$#(import|from) +\1#p' "$own"
+             sed -nE 's#^/usr/share/perl5/(.+)\.pm$#(use|require) +\1#p' "$own" | sed 's#/#::#g'; } | sort -u | paste -sd'|' - )
+  [ -n "$words" ] || continue
+  found=$(grep -vxF -f "$own" "$list" | tr '\n' '\0' | xargs -0 -r grep -IlwE -- "$words" 2>/dev/null | head -1)
+  [ -n "$found" ] || continue
+  case "$found" in
+    "$extra") kind='un proceso en marcha, una tarea o un healthcheck' ;;
+    "$R"/etc/cron*|"$R"/var/spool/cron*) kind='una tarea programada' ;;
+    "$R"/etc/systemd/*) kind='un servicio' ;;
+    "$R"/usr/local/*|"$R"/opt/*) kind='un programa instalado a mano' ;;
+    *) kind='un script' ;;
+  esac
+  printf '%s\t%s\n' "$p" "$kind"
+done
+exit 0
+"""
 
 
 class Limpieza:
+    def references(self, ct, packages):
+        """{paquete: dónde se usa}. No encontrarlo no demuestra que sobre; encontrarlo sí que se usa."""
+        if not packages:
+            return {}
+        out = self.node.run(ct, 'sh', '-c', REFERENCES, 'sh', *sorted(packages), timeout=600)
+        found = dict(line.split('\t', 1) for line in out.splitlines() if '\t' in line)
+        return {name: kind if kind in USES else 'algo del equipo' for name, kind in found.items()}
+
     def removal(self, ct, asked, orphans=False):
         """Todo lo que «apt» quitaría. No cambia nada."""
         if not asked:

@@ -28,7 +28,67 @@ function leerHoja(D, parte) {
   if (!v || !v.trozos) return v;
   if (!trozos[0]) return null;                 // la primera trae los nombres: sin ella no se entiende nada
   const hay = trozos.filter(Boolean);
-  return {...trozos[0], grupos: hay.flatMap(x => x.grupos), falta: hay.length < v.trozos};
+  const pruebas = [];                          // cada trozo numera las suyas desde cero
+  const grupos = hay.flatMap(x => {
+    const desde = pruebas.length;
+    pruebas.push(...(x.pruebas || []));
+    return x.grupos.map(g => g[7] < 0 ? g : [...g.slice(0, 7), desde + g[7], ...g.slice(8)]);
+  });
+  return {...trozos[0], pruebas, grupos, falta: hay.length < v.trozos};
+}
+
+// Las investigaciones llegan en dos tiempos: un índice con las cifras y, aparte, los casos en las partes que hagan
+// falta. Solo se da por bueno un envío entero; si no lo está, sigue el último que lo estuvo y se dice.
+function unirLote(m, lineas) {
+  const partes = [];
+  for (const linea of lineas) {
+    try { const x = JSON.parse(linea); if (x.lote === m.lote) partes[x.trozo] = x.filas; } catch { /* una línea rota no dice nada */ }
+  }
+  const llegan = partes.filter(Boolean).length;
+  if (llegan < m.trozos) throw new Error(`faltan ${m.trozos - llegan} de ${m.trozos} partes`);
+  const filas = [...new Map(partes.flat().map(r => [r.id, r])).values()];
+  if (filas.length !== m.total) throw new Error(`han llegado ${filas.length} casos de ${m.total}`);
+  return filas;
+}
+
+async function pedirLote(m) {
+  const ms = m.enviado * 1000;
+  const r = await fetch('/api/ds/query', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
+    from: String(ms - 60000), to: String(ms + 60000), queries: [{refId: 'filas', datasource: {type: 'loki', uid: 'infra-loki'},
+      expr: `{job="infra_atalaya", tipo="investigaciones_filas"} |= "${m.lote}"`, queryType: 'range', maxLines: m.trozos * 3}]})});
+  if (!r.ok) throw new Error(`Grafana contesta ${r.status}`);
+  return ((await r.json()).results.filas.frames || []).flatMap(f => {
+    const n = f.schema.fields.findIndex(c => c.name === 'Line');
+    return n < 0 ? [] : f.data.values[n];
+  });
+}
+
+async function juntarFilas(D, pedir, memo, ahora = Date.now() / 1000) {
+  const indices = [];
+  for (const s of D[HOJA] || []) for (const linea of s.lines) {
+    try { const x = JSON.parse(linea); if (x.tipo === 'investigaciones') indices.push(x); } catch { /* una línea rota no dice nada */ }
+  }
+  indices.sort((a, b) => b.hora - a.hora || (b.fallo || 0) - (a.fallo || 0));
+  const ultimo = indices[0];
+  if (ultimo && !ultimo.lote) return D;                 // la hoja de una sola línea, de antes
+  const listo = (m, filas, aviso) => {
+    const {lote, trozos, ...v} = m;
+    return {...D, [HOJA]: [{lines: [JSON.stringify({...v, filas, aviso})]}]};
+  };
+  const edad = m => hace(ahora - m.hora);
+  let motivo = '';
+  for (const m of indices.filter(x => x.lote)) {
+    let filas = memo.lote === m.lote ? memo.filas : null;
+    if (!filas) {
+      try { filas = unirLote(m, await pedir(m)); } catch (e) { motivo = motivo || e.message; continue; }
+    }
+    Object.assign(memo, {lote: m.lote, filas, indice: m});
+    return listo(m, filas, m !== ultimo ? `No se ha podido cargar la última actualización (${motivo}). Se muestra la completa de hace ${edad(m)}.`
+      : m.fallo ? `Atalaya no pudo enviar la última actualización (${fecha(m.fallo)}). Se muestra la anterior, de hace ${edad(m)}.` : '');
+  }
+  if (memo.filas) return listo(memo.indice, memo.filas, `No se ha podido cargar la última actualización (${motivo || 'sin respuesta'}). Se muestra la completa de hace ${edad(memo.indice)}.`);
+  if (!ultimo) return D;
+  return listo({...ultimo, sinLista: true}, [], `No se ha podido cargar la lista de casos (${motivo}). Las cifras sí son de la última actualización.`);
 }
 
 // Un apartado del detalle: título y texto ya preparado. Los vacíos no salen.
@@ -40,11 +100,12 @@ const pasoCaso = ([hora, que, nota]) => [`<time>${fecha(hora)}</time> <b>${h.esc
 // Cada fila: su tono, lo que se lee cerrada, el grupo por el que se filtra y el detalle que se abre.
 const PREPARA = {
   investigaciones: v => v.filas.map(r => ({
-    k: `${r.que}|${r.equipo}`, tono: TONO_CASO[r.estado] || 'info', titulo: r.que, sub: r.equipo, estado: r.estado,
+    k: r.id || `${r.que}|${r.equipo}`, tono: TONO_CASO[r.estado] || 'info', titulo: r.que, sub: r.equipo, estado: r.estado,
     grupo: r.cerrada ? 'Cerradas' : r.estado === 'Investigando' ? 'En curso' : ['Te necesita', 'Sin solución segura', 'Esperando', 'No funcionó'].includes(r.estado) ? 'Bloqueadas' : 'Abiertas',
     cuando: r.cerrada ? fecha(r.fin) : `desde ${fecha(r.desde)}`, nota: r.siguiente || r.espera,
     url: enlaceSeguro(r.url), boton: 'Abrir la propuesta',
     detalle: [
+      ...apartado('Texto acortado', r.recortada ? 'Este caso no cabía entero: parte de sus listas se ha quitado.' : ''),
       ...apartado('Por qué lo investiga', h.esc(r.por)),
       ...apartado(r.cerrada ? 'Causa' : 'Causa, según la investigación', h.esc(r.causa)),
       ...apartado('Confianza, la pone Atalaya', confia(r.nivel, r.justifica)),
@@ -82,6 +143,9 @@ const PREPARA = {
     lados: [...apartado('Solo vale si', lineas_(r.vale)), ...apartado('Fuentes que sirvieron', lineas_((r.fuentes || []).map(([quien, url]) => [enlaceSeguro(url) ? `<a href="${h.esc(url)}" target="_blank" rel="noopener">${h.esc(quien)}</a>` : h.esc(quien)]))),
       ...apartado('Historial', h.esc([r.verificada ? `verificada el ${fecha(r.verificada)}` : 'sin verificar', r.intentos ? varios(r.intentos, 'intento', 'intentos') : ''].filter(Boolean).join(' · ')))]}))
 };
+
+// Todo lo que se puede buscar de una fila: lo que se lee cerrada y su detalle, sin etiquetas.
+const textoFila = f => [h.esc([f.titulo, f.sub, f.nota, f.cuando, f.estado].join(' ')), ...[...f.detalle, ...f.lados].map(([, d]) => String(d).replace(/<[^>]*>/g, ' '))].join(' ');
 
 // Las cifras de cada hoja. La primera es la que importa.
 const GUARDIAN = {vigilando: ['info', 'Vigilando'], tranquilo: ['good', 'Tranquilo'], recuperado: ['viejo', 'Recuperó'], bloqueado: ['bad', 'Te necesita'], apagado: ['idle', 'Apagado']};

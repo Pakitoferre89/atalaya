@@ -426,9 +426,16 @@ CUADERNO = {'Hoy': ('hoy', 12), 'Investigaciones': ('investigaciones', 25), 'Aut
 HOJA = 'hoja-do-not-chunk'
 BOOT_CUADERNO = """
 const v = context.panelData || {}, D = h.read(v.series);
+const caja = context.element;
 if (v.state !== 'Loading' || D[HOJA]) {
-  context.element.innerHTML = v.state === 'Error' ? '<div class="at"><div class="card fill">' + h.empty('No se pudo consultar', 'Revisa Loki en el CT de monitorización.') + '</div></div>' : render(D);
-  atender(context.element);
+  const memos = window.atalayaFilas = window.atalayaFilas || {}, turno = caja.turno = (caja.turno || 0) + 1;
+  const pinta = D => {
+    context.element.innerHTML = v.state === 'Error' && !D[HOJA] ? '<div class="at"><div class="card fill">' + h.empty('No se pudo consultar', 'Revisa Loki en el CT de monitorización.') + '</div></div>' : render(D);
+    atender(context.element);
+  };
+  // La lista de investigaciones se pide aparte: mientras llega sigue la anterior, y la que se adelanta no pisa a la nueva.
+  juntarFilas(v.state === 'Error' ? {} : D, pedirLote, memos[CFG.parte] = memos[CFG.parte] || {})
+    .then(D => { if (caja.turno === turno) pinta(D); });
 }
 context.element.style.height = '100%';
 """
@@ -510,7 +517,7 @@ def cuaderno(doc, todo):
     spec['elements']['atalaya-cabecera'] = head
     new = []
     for number, (title, (sheet, height)) in enumerate(CUADERNO.items()):
-        key, asked = 'atalaya-' + sheet, logs(HOJA, '{job="infra_atalaya", tipo="%s"}' % sheet, 1)
+        key, asked = 'atalaya-' + sheet, logs(HOJA, '{job="infra_atalaya", tipo="%s"}' % sheet, 5 if sheet == 'investigaciones' else 1)     # con varios índices queda uno entero al que volver
         code = 'const CFG = %s;\n' % json.dumps({'tipo': 'cuaderno', 'ref': HOJA, 'parte': sheet})
         spec['elements'][key] = envuelve(931 + number, [query(asked, todo)], {'timeFrom': '24h', 'hideTimeOverride': True},
                                          code + ui('base.js') + ui('pulso.js') + ui('cuaderno.js') + ui('cuaderno-pc.js') + BOOT_CUADERNO,
@@ -584,11 +591,18 @@ const reloj = navegador ? window.atalayaMovil = window.atalayaMovil || {} : {}, 
 reloj.horas = reloj.horas || {};
 if (!failed && !espera && !nada) reloj.horas[sitio] = new Date().toLocaleTimeString('es-ES', {hour: '2-digit', minute: '2-digit'});
 reloj.llega = nada ? espera ? 'espera' : 'nada' : failed ? 'fallo' : espera ? 'parte' : 'datos';
+const pintar = D => {
 return montar(context, armazon(D, nada && (failed || espera)
   ? (espera ? '<section class="card hueso"><span>Cargando…</span></section><section class="card hueso"></section>'
     : '<section class="card">' + h.empty('No se pudo consultar', 'Revisa el colector y Prometheus en el CT de monitorización.') + '</section>')
   : (failed ? '<p class="card aviso">' + ico('aviso') + 'Una parte de los datos no se ha podido consultar</p>' : '') + render(D, h, series, espera, url),
   PERIODO && (((context.grafana.timeRange || {}).raw || {}).from || PERIODO), espera && nada, url, reloj.horas[sitio] || ''));
+};
+const casos = typeof BLOQUES !== 'undefined' && BLOQUES.find(b => (b.cfg || {}).parte === 'investigaciones');
+if (!casos || !navegador) return pintar(D);
+const caja = context.element, turno = caja.turno = (caja.turno || 0) + 1;
+return juntarFilas({[HOJA]: D[casos.cfg.ref]}, pedirLote, window.atalayaFilasMovil = window.atalayaFilasMovil || {})
+  .then(d => { if (caja.turno === turno) pintar(d[HOJA] ? {...D, [casos.cfg.ref]: d[HOJA]} : D); });
 """
 
 

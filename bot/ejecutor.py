@@ -13,15 +13,20 @@ import typing
 import historial
 import politicas
 
-from . import cerebro, fallos
+from . import aplicabilidad, cerebro, fallos
 from .comun import AGENTS, DEPLOY, PANEL
-from .investigador import SETTLED, Casos, limits
-from .limpieza import KEEP, OWN
+from .investigador import EXPLOITED, SETTLED, Casos, limits
+from .limpieza import COMPILER, KEEP, MAINTENANCE, OWN
 from .mecanico import ACTIONS, REASONS
 from .vigencia import GOOD, OLD
 
 TWICE = 2               # veces que se intenta el mismo remedio para el mismo problema
 DETAIL = 'Investigaciones'
+# Lo que «actua» puede hacer se abre por pasos, en «etapas». Sin decir nada, solo se anota.
+STAGES = ('documentar', 'ensayos', 'propuestas', 'tarjetas')
+STAGE = dict(documentar='documentar', esperar='documentar', esperar_propuesta='documentar', mitigar='documentar', persona='documentar',
+             repetir='ensayos', reconstruir='ensayos', actualizar='propuestas', cambiar_codigo='propuestas', corregir_atalaya='propuestas',
+             quitar='tarjetas')
 BY_AI = 'Lo propone la investigación de la IA, no la lista de siempre.'
 
 
@@ -52,6 +57,24 @@ def because(case):
 
 def told(text):
     return html.escape(historial.redact(str(text or ''), names=True))
+
+
+def opening(text, most=200):
+    """La primera frase: lo que se lee de un vistazo."""
+    first = re.split(r'(?<=[.!?])\s+', ' '.join(str(text or '').split()), maxsplit=1)[0]
+    return first if len(first) <= most else first[:most].rsplit(' ', 1)[0] + '…'
+
+
+def in_brief(case, row):
+    """El aviso que se lee en el móvil: dónde, por qué y lo primero que se ha visto. Lo demás, en el panel."""
+    found, cts = case.get('decision') or {}, case.get('cts') or []
+    lines = [f"<b>Equipo:</b> {f'{len(cts)} equipos' if len(cts) > 2 else told(case['equipo'])}"]
+    if row['estado'] == 'persona' and found.get('motivo') in REASONS:
+        lines.append(f"<b>Por qué hace falta:</b> {told(REASONS[found['motivo']])}.")
+    lines.append(f"<b>Qué he visto:</b> {told(opening(found.get('explicacion') or found.get('causa')))}")
+    if row['que'] and row['que'] != found.get('explicacion'):       # lo que queda pendiente, o qué lo haría cambiar
+        lines.append(f"<b>{'Volveré a intentarlo si' if row['estado'] == 'agotada' else 'Qué queda'}:</b> {told(opening(row['que']))}")
+    return [*lines, '', 'El detalle, en «Ver la investigación».']
 
 
 GROUPS = {'sola': 'La ejecutaría sola', 'clon': 'Solo la probaría en un clon', 'programada': 'Ya está en su camino', 'aprobacion': 'Necesita tu aprobación',
@@ -86,6 +109,7 @@ class Ejecutor:
         acting = bool(limit['activa'] and limit['actua'])
         if acting != ('actua_desde' in self.state):         # lo decidido antes de activarlo es historia: no sale todo de golpe
             self.state.update(actua_desde=int(now)) if acting else self.state.pop('actua_desde')
+            self.state.pop('resumen', None)
             self.save()
         if not acting or self.policy.paused(now) or self.state.get('running'):
             return
@@ -96,10 +120,35 @@ class Ejecutor:
                 mine['contada'] = True
                 book.save()
                 return self.tell_solved(case, mine)
-        ready = [c for c in cases.values() if self.to_carry_out(c, book, now) and not any(self.locked(ct) for ct in c['cts'])]
+        allowed = limit.get('etapas') or ('documentar',)
+        if self.sum_up(cases, book, list(allowed), now):
+            return
+        ready = [c for c in cases.values() if self.to_carry_out(c, book, now) and STAGE.get(c['decision']['accion']) in allowed
+                 and not any(self.locked(ct) for ct in c['cts'])]
         if not ready or not self.quiet():
             return
         self.obey(max(ready, key=lambda c: c['urgencia']), book, now)
+
+    def sum_up(self, cases, book, allowed, now):
+        """Una tarjeta con lo decidido antes de encender «actua», cuando ya no queda nada de eso por mirar."""
+        summary = self.state.get('resumen')
+        if not summary or summary['etapas'] != allowed:         # al abrir otra etapa sale su propio atraso
+            summary = self.state['resumen'] = dict(etapas=allowed, filas={}, enviado=False)
+            self.save()
+        if summary['enviado'] or not summary['filas'] or any(
+                c['estado'] in SETTLED and c['fin'] < self.state['actua_desde'] and STAGE.get(c['decision']['accion']) in allowed
+                and self.to_carry_out(c, book, now) for c in cases.values()):
+            return False
+        rows = [(cases[name], state) for name, state in summary['filas'].items() if name in cases]
+        need, stuck = (sum(state == which for _, state in rows) for which in ('persona', 'agotada'))
+        top = sorted(rows, key=lambda row: -row[0]['urgencia'])[:5]
+        self.notify('\n'.join(['🟠 <b>Decisiones anteriores a activar «actua»</b>', '',
+                               f'<b>{need}</b> necesitan que intervengas · <b>{stuck}</b> sin solución segura por ahora', '',
+                               '<b>Lo más urgente:</b>', *(f"• {told(case['que'])}" for case, _ in top), '',
+                               'El detalle de todas está en Grafana.']), self.detail())
+        summary['enviado'] = True
+        self.save()
+        return True
 
     @staticmethod
     def to_carry_out(case, book, now):
@@ -137,13 +186,18 @@ class Ejecutor:
     def obey(self, case, book, now):
         found, before = case['decision'], book.rows.get(case['firma'], {})
         row = dict(hora=int(now), accion=found['accion'], objetivo=found['objetivo'], url='', intentos=before.get('intentos', []), dicho=before.get('dicho', ''),
-                   **({'historica': True} if case['fin'] < self.state.get('actua_desde', 0) else {}))
+                   vueltas=before.get('vueltas', 0), resumida=before.get('resumida', False),
+                   **({'historica': True} if case['fin'] < self.state.get('actua_desde', 0)
+                      or before.get('historica') and before.get('estado') == 'obsoleta' else {}))       # volver a mirarlo no lo hace nuevo
+        mates, grupo = [], ''
         try:
             step = self.plan(case, book, now)
             row.update(estado=step.estado, que=step.que, url=step.url)
+            grupo = step.grupo
             if step.hacer:
                 row['intentos'] = (row['intentos'] + [[found['accion'], found['objetivo']]])[-10:]
                 row.update({'estado': 'hecho', **step.hacer()})
+                mates = row.pop('juntas', [])
         except Unable as exc:
             row.update(estado='persona', que=str(exc))
         except politicas.ERRORS as exc:
@@ -152,12 +206,17 @@ class Ejecutor:
             with self.lock():               # que no se cruce con un análisis que esté guardando las fichas
                 for ct in case['cts']:
                     fallos.attempted(ct, [key for where, key in case.get('claves', []) if where == ct], row['que'], now)
-        if row['estado'] == 'ilegible':     # no se ha hecho nada: sigue pendiente
-            book.rows[case['firma']] = dict(row, no_antes=int(now + WAIT_BLIND))
+        if row['estado'] == 'obsoleta':
+            row['vueltas'] += 1
+        if row['estado'] in ('ilegible', 'otra_abierta'):     # no se ha hecho nada: sigue pendiente
+            book.rows[case['firma']] = dict(row, estado='espera' if row['estado'] == 'otra_abierta' else row['estado'], no_antes=int(now + WAIT_BLIND))
             return book.save()
         book.rows[case['firma']] = dict(row, investigacion=case['fin'])
+        for mate in mates:          # cada fallo conserva su propio rastro
+            book.rows[mate['firma']] = dict(row, objetivo=mate['decision']['objetivo'], accion=mate['decision']['accion'], investigacion=mate['fin'],
+                                            intentos=(book.rows.get(mate['firma'], {}).get('intentos', []) + [[mate['decision']['accion'], mate['decision']['objetivo']]])[-10:])
         book.save()
-        self.tell_decision(case, book, row)
+        self.tell_decision(case, book, row, grupo)
 
     # --- simular ------------------------------------------------------------------------
     def simulate(self, now):
@@ -247,50 +306,167 @@ class Ejecutor:
         return Paso('aprobacion', 'Lo probaría en un clon y te daría el botón.', hacer=do, cambios='Una versión más nueva de ese paquete, de los backports oficiales', pruebas=CLONE + ' y un reinicio',
                     riesgo='Medio: menos cobertura de seguridad que la versión normal', vuelta='Repone las versiones y quita el repositorio', falla='No se ofrece', recupera='Con el snapshot de antes')
 
+    @staticmethod
+    def proven_parts(case):
+        """Componentes del caso en los que está verificado en el equipo que el fallo les afecta."""
+        out = set()
+        for ct, key in case.get('claves', []):
+            row = fallos.records(ct).get(key)
+            if row and row['estado'] not in fallos.CLOSED and aplicabilidad.proven(row.get('aplica')) == 'afecta':
+                out.add(row['componente'])
+        return out
+
+    def unfounded(self, case):
+        """Por qué no basta lo que se sabe para tocar tu código, o vacío. La convicción de la IA no cuenta."""
+        parts, target = self.proven_parts(case), case['decision']['objetivo'].lower()
+        if not parts:
+            return 'en ningún componente está verificado en el equipo que el fallo le afecte'
+        services = {re.sub(r'-\d+$', '', part).lower() for part in parts} | {part.lower() for part in parts}
+        named = [s for s in services if any(re.search(rf'(?<![\w-]){re.escape(n)}(?![\w-])', target) for n in (s, s.split('-', 1)[-1]))]
+        if not named:
+            return f"lo verificado es de {', '.join(sorted(services))}, que no es lo que se pretende cambiar"
+        easier = [v['que'] for v in case['decision'].get('vias') or [] if v.get('via') in ('actualizar', 'reconstruir', 'repetir') and v['estado'] == 'sirve']
+        return f"hay un camino más sencillo que sirve: {', '.join(easier)}" if easier else ''
+
     def change_code(self, case, now):
         name, found = self.project_of(case), case['decision']
+        why = self.unfounded(case)
+        if why:
+            again = Acciones().rows.get(case['firma'], {}).get('vueltas', 0) < 1
+            return Paso('investigar' if again else 'no_puede', f'No se propone código: {why}.' + (' Se investiga otra vez.' if again else ''),
+                        'obsoleta' if again else 'persona')
+        parts, mates = self.proven_parts(case), []
+        for other in Casos().rows.values():
+            if other['firma'] == case['firma'] or other['estado'] not in SETTLED or other['decision']['accion'] != 'cambiar_codigo':
+                continue
+            if (self.to_carry_out(other, Acciones(), now) and other['cts'] == case['cts'] and not self.unfounded(other)
+                    and self.proven_parts(other) == parts and self.still_good(other, now)[0] == GOOD):
+                mates.append(other)
 
         def do():
-            text = '\n'.join((f"Problema: {case['que']}", f"Datos: {case['datos'][:1200]}", f"Causa ({found['confianza']}): {found['causa']}",
-                              f"Qué hacer, sobre «{found['objetivo']}»: {found['explicacion']}"))
+            text = '\n\n'.join('\n'.join((f"Problema: {c['que']}", f"Datos: {c['datos'][:1200]}",
+                                           f"Causa ({c['decision']['confianza']}): {c['decision']['causa']}",
+                                           f"Qué hacer, sobre «{c['decision']['objetivo']}»: {c['decision']['explicacion']}"))
+                                for c in [case, *mates][:6])
             event = self.ask_fix(name, historial.redact(text, names=True), 'investigacion')
             if event.get('estado') == 'pr':
-                return dict(que='Cambio propuesto en un PR' + (', en borrador y sin comprobar.' if event.get('borrador') else '.'), url=event.get('url', ''))
+                return dict(que='Cambio propuesto en un PR' + (', en borrador y sin comprobar.' if event.get('borrador') else '.'), url=event.get('url', ''),
+                            juntas=mates[:5])
             if event.get('estado') == 'pendiente':
-                return dict(estado='espera', que='Ya hay otra propuesta abierta en ese repositorio.', url=event.get('url', ''))
+                return dict(estado='otra_abierta', que='Ya hay otra propuesta abierta en ese repositorio.', url=event.get('url', ''),
+                            no_antes=int(now + WAIT_BLIND))
             raise RuntimeError(event.get('motivo') or 'La IA no ha propuesto ningún cambio.')
-        return Paso('sola', f'Abriría una propuesta en {name}. Integrarla sigue necesitando tu botón.', hacer=do, cambios='Una propuesta en tu repositorio, sin integrar',
+        return Paso('sola', f'Abriría una propuesta en {name}{f", junto con {len(mates)} casos del mismo cambio" if mates else ""}. Integrarla sigue necesitando tu botón.',
+                    hacer=do, cambios='Una propuesta en tu repositorio, sin integrar',
                     pruebas='Las de tu repositorio y, antes de ofrecerla, un clon', riesgo='Ninguno hasta que la integres', vuelta='Cerrar la propuesta',
                     falla='No se abre ninguna propuesta', recupera='No hace falta: no se ha desplegado nada')
 
-    def remove_it(self, case, now):
-        """Quitar un paquete con fallos, si nada de lo que se usa depende de él. Siempre con tu botón."""
-        asked_for, ready, waiting, why = set(re.findall(r'[a-z0-9][a-z0-9.+_-]+', case['decision']['objetivo'].lower())), [], [], ''
+    def flawed_asked(self, case, ct, installed=None):
+        """Lo que la decisión pide quitar de ese equipo y tiene fallos allí: (paquetes, filas)."""
+        named = set(re.findall(r'[a-z0-9][a-z0-9.+_-]+', case['decision']['objetivo'].lower()))
+        rows = [row for row in self.listed(ct) or [] if row.get('fuente') == OWN or row.get('componente') in self.parts(case, ct)]
+        flawed = {str(row['paquete']).split(' (')[0] for row in rows}
+        return {p for p in named & flawed & (self.installed_packages(ct) if installed is None else installed) if not KEEP.match(p)}, rows
+
+    def dispensable(self, ct, asked):
+        """De lo pedido, lo que se puede quitar y por qué se conserva el resto. Ante la duda, se queda."""
+        gone, kept = {}, {}
+        for name in sorted(asked):
+            if MAINTENANCE.match(name) or COMPILER.match(name):       # se conserva de todos modos: no se simula
+                kept[name] = 'es de firma, copia, diagnóstico o construcción'
+                continue
+            try:
+                gone[name] = self.removal(ct, [name], self.with_orphans([name]))
+            except RuntimeError as exc:
+                if 'selected for' not in str(exc):
+                    raise
+                kept[name] = 'apt no sabe quitarlo sin instalar otra cosa a cambio'
+        try:
+            used = self.references(ct, set().union(*gone.values()) if gone else set())
+        except RuntimeError:        # sin poder mirar quién lo usa, se queda; el error puede traer nombres y no se repite
+            kept.update(dict.fromkeys(gone, 'no se ha podido comprobar quién lo usa'))
+            gone, used = {}, {}
+        manual = self.manual_packages(ct)
+        for name, all_ in gone.items():
+            needed = {p for p in all_ if KEEP.match(p)} | (all_ & manual - set(asked))
+            tools = {p for p in all_ if MAINTENANCE.match(p) or COMPILER.match(p)}
+            if not all_:
+                kept[name] = 'no está instalado o hace falta'
+            elif needed:
+                kept[name] = f"se llevaría por delante {', '.join(sorted(needed))[:100]}"
+            elif tools:
+                kept[name] = f"{', '.join(sorted(tools))[:100]} es de firma, copia, diagnóstico o construcción"
+            elif used.keys() & all_:
+                who = sorted(used.keys() & all_)[0]
+                kept[name] = f'{who} lo usa {used[who]}'
+        return sorted(set(gone) - set(kept)), kept
+
+    def removal_plan(self, case, mates, installed):
+        """(qué se ensayaría en cada equipo, los que esperan a otra tarjeta, por qué se conserva, de qué casos es)."""
+        ready, waiting, why, served = [], [], [], set()
         for ct in case['cts']:
-            rows = [row for row in self.listed(ct) or [] if row.get('fuente') == OWN or row.get('componente') in self.parts(case, ct)]
             with self.lock():
-                flawed = {str(row['paquete']).split(' (')[0] for row in rows}
-                asked = sorted(p for p in asked_for & flawed & self.installed_packages(ct) if not KEEP.match(p))
-                gone = self.removal(ct, asked, self.with_orphans(asked)) if asked else set()
-                kept = {p for p in gone if KEEP.match(p)} | (gone & self.manual_packages(ct) - set(asked)) if gone else set()
-            if self.coming_off(ct, asked):
-                waiting.append(str(ct))
-            elif not gone or kept:
-                why = f"Se llevaría por delante {', '.join(sorted(kept))[:150]}." if kept else 'Eso no se puede quitar: no está instalado o hace falta.'
-            else:
-                ready.append((ct, asked, gone, [r for r in rows if str(r['paquete']).split(' (')[0] in gone]))
+                if ct not in installed:
+                    installed[ct] = self.installed_packages(ct)
+                wanted, rows = self.flawed_asked(case, ct, installed[ct])
+                if not wanted:
+                    continue
+                if self.coming_off(ct, sorted(wanted)):
+                    waiting.append(str(ct))
+                    continue
+                shares = {case['firma']: wanted}
+                for mate in mates:
+                    if ct in mate['cts']:
+                        shares[mate['firma']], more = self.flawed_asked(mate, ct, installed[ct])
+                        rows = rows + [row for row in more if row not in rows]
+                held = [o for o in self.state.get('offers', {}).values() if o['kind'] == 'sobra' and str(o['target']) == str(ct) and o.get('caso')]
+                before = {p for o in held for p in str(o.get('pin', '')).partition(' #')[0].split()}       # la tarjeta nueva no las pierde
+                reverted = set(str(self.state.get('vetoed', {}).get(f'sobra:{ct}', '')).partition(' #')[0].split())
+                asked, kept = self.dispensable(ct, (set().union(*shares.values()) | before) - reverted)
+                if not set(asked) & wanted:     # de lo suyo no sale nada: los vecinos ya tendrán su turno
+                    why += [f'{name}: {reason}' for name, reason in kept.items() if name in wanted]
+                    why += [f'{name}: lo revertiste' for name in wanted & reverted]
+                    continue
+                gone = self.removal(ct, asked, self.with_orphans(asked))
+            served |= {name for name, wants in shares.items() if wants & set(asked)}
+            ready.append((ct, asked, gone, [r for r in rows if str(r['paquete']).split(' (')[0] in gone]))
+        return ready, waiting, why, served
+
+    def remove_it(self, case, now):
+        """Quitar un paquete con fallos, si nada de lo que se usa depende de él. Siempre con tu botón.
+
+        Lo que piden otros casos ya decididos para esos mismos equipos se prueba a la vez: un ensayo y una tarjeta."""
+        book = Acciones()
+        mates = [c for c in Casos().rows.values()
+                 if c['firma'] != case['firma'] and c['estado'] in SETTLED and c['decision']['accion'] == 'quitar'
+                 and set(c['cts']) <= set(case['cts']) and self.to_carry_out(c, book, now)]
+        installed, checked = {}, {}
+        while True:     # comprobar un caso cuesta: solo los que de verdad van en el ensayo
+            ready, waiting, why, served = self.removal_plan(case, mates, installed)
+            stale = []
+            for mate in mates:
+                if mate['firma'] in served:
+                    if mate['firma'] not in checked:
+                        checked[mate['firma']] = self.still_good(mate, now)[0] == GOOD
+                    if not checked[mate['firma']]:
+                        stale.append(mate)
+            if not stale:
+                break
+            mates = [c for c in mates if c not in stale]
         if waiting and not ready:
             return Paso('programada', f"Ya hay una limpieza preparada que lo quita (CT {', '.join(waiting)}).", cambios='Los de esa limpieza', pruebas='Ya superadas en un clon',
                         riesgo='Bajo', vuelta=BACK, falla='El equipo vuelve a su snapshot', recupera='Con el snapshot de antes')
         if not ready:
-            raise Unable(why)
+            raise Unable(f"Se conserva: {'; '.join(dict.fromkeys(why))}."[:500] if why else 'Eso no se puede quitar: no está instalado o hace falta.')
+        together = [c for c in mates if c['firma'] in served]
 
         def do():
             for ct, asked, gone, rows in ready:
-                self.offer_removal(ct, case, asked, gone, rows, now)
-            return dict(que=f"Probado en un clon. Espera tu botón (CT {', '.join(str(ct) for ct, *_ in ready)}).")
-        return Paso('aprobacion', 'Lo probaría en un clon y te daría el botón.', hacer=do, cambios='Quitar ' + '; '.join(f"{', '.join(sorted(gone))[:150]} (CT {ct})" for ct, _, gone, _ in ready),
-                    pruebas=CLONE, riesgo='Bajo: nada de lo que se usa depende de ellos', vuelta=BACK, falla='No se ofrece', recupera='Con el snapshot de antes')
+                self.offer_removal(ct, [case, *together], asked, gone, rows, now)
+            return dict(que=f"Probado en un clon. Espera tu botón (CT {', '.join(str(ct) for ct, *_ in ready)}).", juntas=together)
+        return Paso('aprobacion', 'Lo probaría en un clon y te daría el botón.', hacer=do,
+                    cambios='Quitar ' + '; '.join(f"{', '.join(sorted(gone))[:150]} (CT {ct})" for ct, _, gone, _ in ready),
+                    pruebas=CLONE, riesgo='Bajo: nada de lo que se ha encontrado los usa', vuelta=BACK, falla='No se ofrece', recupera='Con el snapshot de antes')
 
     def coming_off(self, ct, asked):
         """¿Lo quita ya otra tarjeta, porque se pide o porque se va detrás? Entonces no se hace otra."""
@@ -304,7 +480,8 @@ class Ejecutor:
     def parts(case, ct):
         return {key.split('|')[0] for where, key in case.get('claves', []) if where == ct}
 
-    def offer_removal(self, ct, case, asked, gone, rows, now):
+    def offer_removal(self, ct, cases, asked, gone, rows, now):
+        case = cases[0]
         pin, left = self.sealed(asked, gone), []
         trial = self.rehearse_spare(ct, pin, left)
         if not trial or self.failed(trial) or not trial['ok']:
@@ -312,7 +489,8 @@ class Ejecutor:
         machine = dict(self.machines()).get(ct, f'CT {ct}')
         card = '\n'.join([self.spare_card(ct, machine, asked, gone, rows), *because(case)])
         self.propose('sobra', str(ct), card, trial, now, 'Quitarlos', pin, hand=BY_AI,
-                     esperado=[key for where, key in case.get('claves', []) if where == ct and key.split('|')[1] in gone], caso=case['firma'])
+                     esperado=[key for case in cases for where, key in case.get('claves', []) if where == ct and key.split('|')[1] in gone],
+                     caso=cases[0]['firma'])
 
     def mend_atalaya(self, case, now):
         if not limits()['corrige']:
@@ -338,7 +516,7 @@ class Ejecutor:
         return [f'<b>{told(label)}:</b> {told(text)}' for label, text in cerebro.think('contar', dict(
             resuelta=solved, que=case['que'], decision=found, accion=dict(estado=row['estado'], que=str(row['que'] or ''))))]
 
-    def tell_decision(self, case, book, row):
+    def tell_decision(self, case, book, row, grupo=''):
         """Solo lo que te interesa: lo que necesita de ti, un cambio propuesto o que no queda salida."""
         title = dict(persona='🟡 <b>Necesito que intervengas</b>', agotada='🟠 <b>Sin solución segura por ahora</b>').get(row['estado'])
         if row['estado'] == 'hecho' and row['url']:
@@ -346,7 +524,19 @@ class Ejecutor:
         same = f"{row['estado']}|{row['accion']}|{row['objetivo']}"
         if not title or same == row['dicho']:
             return
-        lines = [title, told(case['que']), '', f"<b>Equipo:</b> {told(case['equipo'])}", *self.worded(case, row, False), *because(case)]
+        said = row['dicho'].split('|')[:2] == [row['estado'], row['accion']]
+        # Lo atrasado va junto. Suelto, solo lo que se está atacando, una operación que falló o lo que pide tu permiso.
+        urgent = case['urgencia'] >= EXPLOITED or case['clase'] != 'cve' and case['urgencia'] >= 60
+        if row['estado'] in ('persona', 'agotada') and not urgent and grupo != 'aprobacion':
+            summary = self.state.get('resumen') or {}
+            if row.get('historica') or said and row.get('resumida'):
+                if row.get('historica') and not summary.get('enviado'):
+                    summary['filas'][case['firma']] = row['estado']
+                    self.save()
+                book.rows[case['firma']].update(dicho=same, resumida=True)
+                return book.save()
+        lines = [title, told(case['que']), '', *(in_brief(case, row) if PANEL else
+                 [f"<b>Equipo:</b> {told(case['equipo'])}", *self.worded(case, row, False), *because(case)])]
         self.notify('\n'.join(lines), self.detail(('Ver el PR', row['url'])))
         book.rows[case['firma']]['dicho'] = same
         book.save()

@@ -87,15 +87,23 @@ def sheet(books, names, projects, attacked=()):
 
 
 def pieces(part, most=PIECE):
-    """La hoja en líneas que Loki acepta. Cada una dice cuántas son: si falta alguna, se nota."""
-    out, size, rest = [[]], len(json.dumps(dict(part, grupos=[]), ensure_ascii=False).encode()), []
-    room = most - min(size, most // 2)
+    """La hoja en líneas que Loki acepta. Cada una dice cuántas son: si falta alguna, se nota.
+    Cada línea lleva las pruebas de sus grupos, numeradas desde cero."""
+    size = lambda value: len(json.dumps(value, ensure_ascii=False).encode()) + 2
+    head = {k: v for k, v in part.items() if k not in ('grupos', 'pruebas')}
+    out = [dict(pruebas=[], grupos=[])]
+    used, here = min(size(head), most // 2), {}              # la primera carga además con los nombres
     for group in part['grupos']:
-        long = len(json.dumps(group, ensure_ascii=False).encode()) + 2
-        if out[-1] and sum(rest) + long > room:
-            out.append([])
-            rest, room = [], most
-        out[-1].append(group)
-        rest.append(long)
-    head = {k: v for k, v in part.items() if k != 'grupos'}
-    return [dict(head if not n else {}, trozo=n, trozos=len(out), grupos=groups) for n, groups in enumerate(out)]
+        proof = group[7]
+        fresh = proof >= 0 and proof not in here
+        long = size(group) + (size(part['pruebas'][proof]) if fresh else 0)
+        if out[-1]['grupos'] and used + long > most:
+            out.append(dict(pruebas=[], grupos=[]))
+            used, here, fresh = 0, {}, proof >= 0
+            long = size(group) + (size(part['pruebas'][proof]) if fresh else 0)
+        if fresh:
+            here[proof] = len(out[-1]['pruebas'])
+            out[-1]['pruebas'].append(part['pruebas'][proof])
+        out[-1]['grupos'].append([*group[:7], here.get(proof, -1), *group[8:]])
+        used += long
+    return [dict(head if not n else {}, trozo=n, trozos=len(out), **piece) for n, piece in enumerate(out)]

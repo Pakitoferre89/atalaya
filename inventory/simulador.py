@@ -16,6 +16,8 @@ import types
 from pathlib import Path
 from unittest import mock
 
+# Con la configuración de pruebas, nunca con la de quien las lanza. Antes de importar el bot, que la lee al cargarse.
+os.environ.setdefault('ATALAYA_CONFIG', str(Path(__file__).with_name('config-pruebas.json')))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import ajustes  # noqa: E402
 from bot import cerebro, impacto  # noqa: E402
@@ -38,7 +40,7 @@ jaula_de_verdad, cerebro.cage = cerebro.cage, sin_jaula
 *rest, _, step = ajustes.calm.__defaults__
 ajustes.load5 = lambda *_: 0.0          # la carga de quien prueba no cuenta
 ajustes.calm.__defaults__ = (*rest, ajustes.load5, step)
-impacto.pressure = lambda *_: None      # ni la presión de su disco
+impacto.pressure_de_verdad, impacto.pressure = impacto.pressure, lambda *_: None      # ni la presión de su disco
 
 
 def sitio(args, used=20):

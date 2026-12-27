@@ -25,6 +25,13 @@ todavía no se ha podido comprobar. No hay fechas.
 - **Que la regla de las cabeceras valore también el núcleo del propio nodo.** Hoy solo mira los
   contenedores.
 
+- **Que el panel diga en qué etapa está «actua».** Hoy lo que ejecutaría solo se muestra sin mirar
+  las etapas abiertas.
+- **Aplicar la comprobación de usos también a la limpieza de siempre** (la de la lista fija), no solo
+  a lo que pide la investigación.
+- **Separar de quién es la culpa cuando falla un ensayo conjunto.** Hoy se apunta al caso que lo
+  lanzó y los demás se prueban por separado.
+
 ## Sin comprobar todavía
 
 - La instalación de cero en un Proxmox recién instalado. Se ensaya en una máquina de GitHub con las
@@ -35,3 +42,6 @@ todavía no se ha podido comprobar. No hay fechas.
   Android 16 y, solo la vinculación, con Android 8.
 - La exactitud de la IA a largo plazo. Las cifras de autonomía dicen «sin contrastar» hasta que un
   análisis posterior lo confirma.
+- «Volver atrás» de paquetes los deja marcados como instalados a mano; debería devolverles la marca de automático que tenían antes de quitarlos.
+- «Lo que recuerda» y «Autorreparación» del panel 08 todavía se envían en una sola línea y recortan las filas que no caben.
+- Comprobar si `c_codigo` cuenta como error las rutas que la imagen ha recortado, y corregirlo si es así.

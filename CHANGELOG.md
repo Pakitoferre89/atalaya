@@ -3,6 +3,49 @@
 Las versiones siguen [versionado semántico](https://semver.org/lang/es/). El número está en
 [`VERSION`](VERSION) y se ve en el panel de Autorreparación, bloque «Impacto de Atalaya».
 
+## 1.0.5 · 27/12/2026
+
+- El panel 08 recibe **todas** las investigaciones, abiertas y cerradas, con su detalle entero. Antes solo
+  llegaban las que cabían en una línea de 200 kB. Ahora viajan por partes: el panel
+  solo da por buena una lista completa, sigue enseñando la última que lo fue si algo falla y dice que
+  ha fallado. En el PC se ven de 50 en 50; buscar y filtrar miran todas.
+- Las pruebas usan su propia configuración y no se contaminan entre sí.
+
+## 1.0.4 · 27/12/2026
+
+- Los avisos de investigaciones («Necesito que intervengas», «Sin solución segura», cambio propuesto) son
+  una tarjeta corta: equipo, por qué, la primera frase de lo averiguado y lo que queda. El estudio está
+  en «Ver la investigación», que ahora lo muestra entero.
+
+## 1.0.3 · 26/12/2026
+
+Quitar paquetes: los casos vecinos solo se comprueban si van en el mismo ensayo, lo que acorta mucho la comprobación,
+y `bzip2`, `attr` y `acl` se conservan como herramientas de copia y revisión de permisos.
+
+La búsqueda de usos solo abre programas, tareas, servicios y configuración: no lee documentos, fotos,
+copias ni carpetas compartidas, dice qué clase de cosa usa el paquete sin nombrarla y, si no puede
+comprobarlo, lo conserva.
+
+Al activar `actua`, lo decidido antes se cuenta en una sola tarjeta. Van sueltos los avisos de lo que
+se está atacando, de operaciones que fallaron y de lo que pide tu permiso.
+
+Fiabilidad de lo que se decide sin ti. No hace nada nuevo: hace menos cuando no puede demostrarlo.
+
+- «actua» se abre por pasos (`etapas`). Sin decir nada, solo anota.
+- No propone código si no está verificado en el equipo que el fallo afecta al servicio que se quiere
+  cambiar, o si hay un camino más sencillo. Lo dudoso se vuelve a investigar una vez.
+- Los fallos que arregla el mismo cambio van en una sola propuesta.
+- Antes de ofrecer quitar un paquete mira scripts, tareas, servicios, healthchecks y procesos. Las
+  herramientas de firma, copia, diagnóstico y construcción se conservan.
+- Lo que se quiere quitar de un equipo se prueba a la vez: un ensayo y una tarjeta. Lo que revertiste
+  no vuelve a ofrecerse.
+
+## 1.0.2 · 26/12/2026
+
+- La hoja «Qué nos afecta» vuelve a llegar al panel cuando hay muchas pruebas: se reparten entre
+  varias líneas en vez de ir todas en la primera, que el almacén de registros rechazaba.
+- Si una parte del panel no se puede enviar, las demás se envían igualmente.
+
 ## 1.0.1 · 26/12/2026
 
 Corrección de rendimiento: Atalaya usa bastante menos procesador en el nodo.

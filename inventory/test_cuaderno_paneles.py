@@ -248,6 +248,20 @@ class Aplicables(Paneles):
                     self.assertIn(dicho, out)
                 self.assertNotIn('Falta una parte', out)
 
+    def test_lines_stay_small_however_much_evidence_there_is_and_each_flaw_keeps_its_own(self):
+        rows = [row(f'CVE-2025-{n}', part='db', package=f'pg{n}', aplica=dict(label('no afecta'), motivo=f'motivo del fallo {n}. ' + 'x' * 200)) for n in range(60)]
+        hoja = afectados.sheet({108: book(*rows)}, {108: 'blog'}.get, {})
+        lineas = afectados.pieces(hoja, 6000)
+        self.assertEqual([len(json.dumps(x, ensure_ascii=False).encode()) <= 7000 for x in lineas], [True] * len(lineas))
+        cuyo = 'for (const g of v.grupos) if (!v.pruebas[g[7]][2].startsWith(`motivo del fallo ${g[8][0].split("-")[1]}.`)) throw new Error("prueba ajena " + g[8][0]);'
+        js = Path(__file__).resolve().parent.parent / 'atalaya-ui' / 'cuaderno.js'
+        reader = re.search(r'^function leerHoja.*?^}', js.read_text(encoding='utf-8'), re.M | re.S).group(0)
+        code = ("const HOJA = 'h'; const lineas = JSON.parse(require('fs').readFileSync(0));\n" + reader +
+                "\nconst v = leerHoja({h: [{lines: lineas}]}, 'aplicables'); if (v.grupos.length !== 60 || v.falta) throw new Error('faltan');\n" + cuyo)
+        mandadas = [json.dumps(dict(x, tipo='aplicables', hora=NOW), ensure_ascii=False) for x in lineas]
+        ran = subprocess.run(['node', '-e', code], input=json.dumps(mandadas), capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual((ran.returncode, ran.stderr), (0, ''))
+
     def test_a_missing_part_is_told(self):
         lineas = afectados.pieces(fallos_de_prueba(), 4000)
         for movil in (False, True):

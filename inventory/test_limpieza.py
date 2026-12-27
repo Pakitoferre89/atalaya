@@ -1,6 +1,11 @@
 """Quitar lo que nadie usa y tiene fallos sin corregir, sobre el Proxmox simulado."""
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from test_regresiones import DAY, FOUR, Escenario, central
@@ -17,6 +22,43 @@ def finding(package, level='critica', fix='—', source=limpieza.OWN, cve='CVE-1
 PLAIN = {'bind9-dnsutils': dict(needs=['bind9-libs']), 'bind9-libs': dict(needs=['liblmdb0', 'libxml2']),
          'liblmdb0': {}, 'libxml2': {}, 'vim-tiny': dict(needs=['vim-common']), 'vim-common': {}, 'openssh-server': {},
          'reportbug': {}}
+
+
+class Usos(unittest.TestCase):
+    """La búsqueda de usos, con un intérprete de verdad y un equipo de mentira."""
+    SHELL = shutil.which('sh') or shutil.which('bash')
+
+    def search(self, files, shares=''):
+        if not self.SHELL:
+            self.skipTest('sin intérprete de órdenes')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder, 'ct')
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, newline='\n')
+            tools = Path(folder, 'bin')
+            tools.mkdir()
+            stubs = {'dpkg': 'echo /usr/bin/herramienta', 'testparm': f'echo "   path = {shares}"', 'crontab': 'true', 'ps': 'true', 'docker': 'true'}
+            for name, body in stubs.items():
+                (tools / name).write_text(f'#!/bin/sh\n{body}\n', newline='\n')
+                (tools / name).chmod(0o755)
+            script = 'PATH="$(cd "$1" && pwd):$PATH"; R="$2"; shift 2\n' + limpieza.REFERENCES
+            done = subprocess.run([self.SHELL, '-c', script, 'sh', tools.as_posix(), root.as_posix(), 'paquete'],
+                                  capture_output=True, text=True, encoding='utf-8', timeout=60)
+            self.assertEqual((done.returncode, done.stderr), (0, ''))
+            return done.stdout.strip()
+
+    def test_it_says_what_kind_of_thing_uses_it_and_never_a_path(self):
+        for name, kind in (('opt/copia/copiar.sh', 'un programa instalado a mano'), ('etc/cron.d/copia', 'una tarea programada'),
+                           ('etc/systemd/system/copia.service', 'un servicio'), ('home/ana/tarea.py', 'un script')):
+            with self.subTest(name=name):
+                self.assertEqual(self.search({name: 'herramienta -x\n'}), f'paquete\t{kind}')
+
+    def test_documents_photos_backups_and_shares_are_not_read(self):
+        for name in ('home/ana/apuntes.txt', 'home/ana/esquema.mup', 'opt/app/cabecera.h', 'home/ana/Documentos/guion.sh',
+                     'srv/fotos/etiqueta.py', 'opt/respaldo-npm/viejo.sh', 'root/backups/viejo.sh', 'srv/comun/guion.sh'):
+            with self.subTest(name=name):
+                self.assertEqual(self.search({name: 'herramienta -x\n'}, shares='/srv/comun'), '')
 
 
 class Limpieza(Escenario):

@@ -5,6 +5,8 @@ Cada parte se vuelve a calcular cuando cambia alguno de sus ficheros. Un número
 lo que un análisis posterior ha demostrado; lo deshecho y lo que ha vuelto se dicen aparte.
 """
 import json
+import hashlib
+import contextlib
 import time
 from pathlib import Path
 
@@ -23,6 +25,8 @@ from .memoria import STATES, Memoria
 DAY, MONTH = 86400, 30 * 86400
 PULSE = 900                             # cada cuánto se apunta cómo va el nodo
 OFTEN, REFRESH = 15, 6 * 3600           # como mucho cada tantos segundos; y otra vez aunque nada cambie
+LONG = 4000                             # ningún texto suelto de un caso pasa de aquí
+PACE = 10_000                           # octetos por segundo: una lista grande que cambia no se reenvía cada 15 s
 SHOWN, SHOWN_OPS = 60, 40
 REVIEW_AT = (8, 30)
 LATE = dict(analisis=30 * 3600, agentes=30 * 3600)
@@ -43,6 +47,37 @@ def line(part, most=200_000):
     while rows and len(json.dumps(dict(part, filas=rows), ensure_ascii=False).encode()) > most:
         del rows[-max(1, len(rows) // 10):]
     return dict(part, filas=rows) if 'filas' in part else part
+
+
+def size(value):
+    return len(json.dumps(value, ensure_ascii=False).encode())
+
+
+def fitted(row, most):
+    """Un caso que no cabe ni él solo se acorta y lo dice: desaparecer no es una opción."""
+    while size(row) > most:
+        lists = [k for k, v in row.items() if isinstance(v, list) and len(v) > 1]
+        if lists:
+            key = max(lists, key=lambda k: size(row[k]))
+            row = dict(row, recortada=True, **{key: row[key][:len(row[key]) // 2]})
+        else:
+            key = max(row, key=lambda k: size(row[k]))
+            row = dict(row, recortada=True, **{key: row[key][:len(row[key]) // 2]})
+    return row
+
+
+def batches(rows, most=afectados.PIECE):
+    """Los casos en partes que Loki acepta. Ninguno se queda fuera."""
+    out, used = [[]], 0
+    for row in rows:
+        row = fitted(row, most - 2000)
+        long = size(row) + 2
+        if out[-1] and used + long > most - 1000:
+            out.append([])
+            used = 0
+        out[-1].append(row)
+        used += long
+    return out
 
 
 def clock(at):
@@ -79,22 +114,22 @@ def answers(found, names):
     for row in found.get('aplica') or []:
         checks = '; '.join(f"{c['que']}: hay {c['hallado']}" for c in row['condiciones'] if c['hallado'] is not None)
         place = names(row['ct']) + ('' if row['componente'] in ('Paquetes del CT', 'Programas a mano') else f" / {row['componente']}")
-        groups.setdefault((row['cve'], row['dictamen'], row['nivel'], short(row['motivo'], 220), short(checks, 260)), []).append(place)
-    return [[*key[:4], short(', '.join(places), 200), key[4]] for key, places in groups.items()][:24]
+        groups.setdefault((row['cve'], row['dictamen'], row['nivel'], short(row['motivo'], LONG), short(checks, LONG)), []).append(place)
+    return [[*key[:4], short(', '.join(places), LONG), key[4]] for key, places in groups.items()]
 
 
 def evidence(found, names):
     """Lo que sostiene una conclusión: qué se leyó, la frase citada, qué se ha comprobado y qué falta."""
     quotes = {row['fuente']: row['cita'] for row in found.get('aplica') or [] if row.get('cita') and row.get('fuente')}
-    read = [[d['quien'], d['url'], d['hora'], bool(d['citada']), short(quotes.get(d['url']), 320)] for d in found.get('fuentes') or []]
+    read = [[d['quien'], d['url'], d['hora'], bool(d['citada']), short(quotes.get(d['url']), LONG)] for d in found.get('fuentes') or []]
     gap = found.get('falto') or []
-    return dict(nivel=found.get('confianza', ''), justifica=short(found.get('justifica'), 240), cita=short(found.get('cita'), 320), fuentes=read[:12], leidas=len(read),
-                aplica=answers(found, names), confirmar=short(found.get('por_confirmar'), 300), verificar=short(found.get('verificar'), 300), volver=short(found.get('volver'), 300),
-                quedan=found.get('quedan', 0), falto=f"{GAPS[gap[0]]}. {short(gap[1], 200)}" if gap and gap[0] in GAPS else '')
+    return dict(nivel=found.get('confianza', ''), justifica=short(found.get('justifica'), LONG), cita=short(found.get('cita'), LONG), fuentes=read, leidas=len(read),
+                aplica=answers(found, names), confirmar=short(found.get('por_confirmar'), LONG), verificar=short(found.get('verificar'), LONG), volver=short(found.get('volver'), LONG),
+                quedan=found.get('quedan', 0), falto=f"{GAPS[gap[0]]}. {short(gap[1], LONG)}" if gap and gap[0] in GAPS else '')
 
 
 def investigations(cases, actions, now, acting=False, names=str):
-    """Las abiertas, primero lo que se está mirando, y después las últimas cerradas."""
+    """Todas: las abiertas, primero lo que se está mirando, y después las cerradas. Cómo viajan es cosa de `batches`."""
     out = []
     for name, case in cases.items():
         act = actions.get(name) or {}
@@ -102,18 +137,18 @@ def investigations(cases, actions, now, acting=False, names=str):
         found = case.get('decision') or {}
         begun, ended = case.get('inicio', 0), case.get('fin', 0)
         out.append(dict(
-            que=short(case['que'], 200), equipo=short(case['equipo'], 120), clase=case['clase'], estado=state, espera=waits, siguiente=after,
+            id=name, que=short(case['que'], LONG), equipo=short(case['equipo'], LONG), clase=case['clase'], estado=state, espera=waits, siguiente=after,
             desde=case['desde'], inicio=begun, fin=ended if ended >= begun else 0, urgencia=case.get('urgencia', 0), veces=case.get('veces', 0),
-            por=short(case.get('datos'), 400), causa=short(found.get('causa'), 500), 
-            decision=short(found.get('explicacion'), 500), accion=found.get('accion', ''), pruebas=[short(p, 90) for p in found.get('pruebas', [])[:6]],
-            vias=[[v['que'], v['estado'], short(v['motivo'], 180)] for v in case.get('vias') or [] if v['estado'] != 'sin estudiar'],
-            antes=[[a.get('fin', 0), a.get('confianza', ''), a.get('accion', ''), short(a.get('causa') or a.get('explicacion'), 300)] for a in case.get('antes', [])[-2:]],
+            por=short(case.get('datos'), LONG), causa=short(found.get('causa'), LONG),
+            decision=short(found.get('explicacion'), LONG), accion=found.get('accion', ''), pruebas=[short(p, LONG) for p in found.get('pruebas', [])],
+            vias=[[v['que'], v['estado'], short(v['motivo'], LONG)] for v in case.get('vias') or [] if v['estado'] != 'sin estudiar'],
+            antes=[[a.get('fin', 0), a.get('confianza', ''), a.get('accion', ''), short(a.get('causa') or a.get('explicacion'), LONG)] for a in case.get('antes', [])],
             **evidence(found, names), fallos=len(case.get('claves', [])), consultas=case.get('consultas', 0), url=act.get('url', ''),
-            historia=[[at, what, short(note, 100)] for at, what, note in case.get('historia', [])[-8:]], cerrada=case['estado'] in CLOSED))
+            historia=[[at, what, short(note, LONG)] for at, what, note in case.get('historia', [])], cerrada=case['estado'] in CLOSED))
     rank = {'Investigando': 0, 'Te necesita': 1, 'En marcha': 2}
     out.sort(key=lambda r: (r['cerrada'], -r['fin'] if r['cerrada'] else rank.get(r['estado'], 3), -r['urgencia']))
     active = [r for r in out if not r['cerrada']]
-    return dict(filas=(active[:SHOWN - 15] + [r for r in out if r['cerrada']][:15 + max(0, SHOWN - 15 - len(active))]),
+    return dict(filas=out,
                 abiertas=len(active), total=len(out), en_curso=sum(r['estado'] == 'Investigando' for r in out),
                 completadas=sum(case['estado'] in SETTLED + CLOSED for case in cases.values()),
                 resueltas=sum(case['estado'] == 'resuelta' for case in cases.values()),
@@ -210,6 +245,7 @@ def lessons():
 
 class Cuaderno:
     sheets, marks, worked, weighed = {}, {}, 0, 0
+    sent_cases, good_index, cases_after = None, None, 0        # las partes ya mandadas, el último índice que entró y hasta cuándo no reenviar
 
     # --- para el panel ------------------------------------------------------------------
     def books(self):
@@ -231,7 +267,7 @@ class Cuaderno:
             mark = [mark, int(now // REFRESH)]
             if name == 'hoy':
                 mark = [asking, stamp('revision.json', 'guardian.json'), mark, [self.marks.get(n) for n in ('investigaciones', 'reparacion', 'aplicables')]]
-            if self.marks.get(name) != mark:
+            if self.marks.get(name) != mark and not (name == 'investigaciones' and now < self.cases_after):
                 self.sheets = {**self.sheets, name: getattr(self, 'write_' + name)(now)}
                 self.marks = {**self.marks, name: mark}
                 fresh[name] = self.sheets[name]
@@ -285,9 +321,42 @@ class Cuaderno:
         if now - self.weighed >= PULSE:
             self.weighed = now
             impacto.measured(now)
+        failed = None
         for name, part in self.notebook(now).items():
-            lines = afectados.pieces(part) if name == 'aplicables' else [line(part)]
-            self.push([dict(one, tipo=name, hora=int(now)) for one in lines], int(now * 10 ** 9), job='infra_atalaya', tipo=name)
+            try:
+                if name == 'investigaciones':
+                    self.publish_cases(part, now)
+                else:
+                    self.publish_sheet(name, afectados.pieces(part) if name == 'aplicables' else [line(part)], now)
+            except RuntimeError as exc:         # que una parte no entre no deja sin mandar las demás
+                failed = exc
+        if failed:
+            raise failed
+
+    def publish_sheet(self, name, lines, now):
+        self.push([dict(one, tipo=name, hora=int(now)) for one in lines], int(now * 10 ** 9), job='infra_atalaya', tipo=name)
+
+    def publish_cases(self, part, now):
+        """Primero las partes y después el índice que las anuncia: el panel nunca ve un envío a medias como bueno."""
+        rows = part['filas']
+        mark = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()[:16]
+        try:
+            if not self.sent_cases or self.sent_cases['mark'] != mark or now - self.sent_cases['at'] >= REFRESH:
+                pieces, lote = batches(rows), f'{int(now)}-{mark}'
+                lines = [dict(lote=lote, trozo=n, trozos=len(pieces), filas=piece) for n, piece in enumerate(pieces)]
+                for start in range(0, len(lines), 8):       # de poco en poco: Loki limita lo que entra de golpe
+                    self.publish_sheet('investigaciones_filas', lines[start:start + 8], now + start / 10 ** 6)
+                self.sent_cases = dict(mark=mark, at=int(now), lote=lote, trozos=len(pieces))
+                self.cases_after = now + size(rows) / PACE
+            index = dict({k: v for k, v in part.items() if k != 'filas'}, lote=self.sent_cases['lote'], trozos=self.sent_cases['trozos'], enviado=self.sent_cases['at'])
+            self.publish_sheet('investigaciones', [index], now)
+            self.good_index = dict(index, hora=int(now))
+        except RuntimeError:
+            self.marks = {k: v for k, v in self.marks.items() if k != 'investigaciones'}        # se reintenta
+            if self.good_index:                       # se dice, sin cambiar lo que se enseña
+                with contextlib.suppress(RuntimeError):
+                    self.push([dict(self.good_index, tipo='investigaciones', fallo=int(now))], int(now * 10 ** 9), job='infra_atalaya', tipo='investigaciones')
+            raise
 
     # --- la revisión de cada mañana -----------------------------------------------------
     def missed_tasks(self, now):

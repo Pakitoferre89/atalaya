@@ -106,6 +106,8 @@ class Unconfigured(unittest.TestCase):
 
     def module(self, path):
         # Las piezas del bot leen la configuración al cargarse: aquí se cargan de nuevo.
+        kept = {name: module for name, module in sys.modules.items() if name.split('.')[0] == 'bot'}
+        self.addCleanup(lambda: ([sys.modules.pop(n) for n in list(sys.modules) if n.split('.')[0] == 'bot'], sys.modules.update(kept)))
         for name in [name for name in sys.modules if name.split('.')[0] == 'bot']:
             del sys.modules[name]
         with mock.patch.dict(os.environ, {'ATALAYA_CONFIG': str(ROOT / 'no-existe.json')}):
@@ -197,7 +199,9 @@ class Neighbours(unittest.TestCase):
             root = Path(folder)
             (root / 'inventory').mkdir()
             (root / 'agente.py').write_text('x', encoding='utf-8')
-            central = Unconfigured().module('inventory/analisis-central.py')
+            loader = Unconfigured()
+            central = loader.module('inventory/analisis-central.py')
+            loader.doCleanups()
             found = central.beside('agente.py', root / 'inventory')
             self.assertEqual(Path(found), root / 'agente.py')
 

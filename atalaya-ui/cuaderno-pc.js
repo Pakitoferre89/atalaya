@@ -7,9 +7,12 @@ const renglon = f => `<li class="${f.tono}" data-grupo="${h.esc(f.grupo)}"><deta
   <em>${h.esc(f.nota)}</em><time>${h.esc(f.cuando)}</time><strong>${h.esc(f.estado)}</strong><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></summary>
   <div class="abierto"><dl>${ficheta(f.detalle)}</dl>${f.lados.length ? `<dl>${ficheta(f.lados)}</dl>` : ''}${f.url ? `<a class="boton" href="${h.esc(f.url)}"${/^https/.test(f.url) ? ' target="_blank" rel="noopener"' : ''}>${h.esc(f.boton)}</a>` : ''}</div></details></li>`;
 
+// La página enseña las primeras; buscar y filtrar miran todas.
+const PAGINA = 50, LISTAS = {};
 function listaPc(parte, v, titulo) {
-  const filas = PREPARA[parte](v), de = g => filas.filter(f => f.grupo === g).length;
-  const cuerpo = filas.length ? `<ol class="cuaderno">${filas.map(renglon).join('')}</ol><p class="ninguna" hidden>Nada coincide con ese filtro.</p>` : `<div class="calm">${h.icon('check')}<b>${NADA[parte]}</b>${v.activa === false ? `<span>${DIBUJOS.apagada}</span>` : ''}</div>`;
+  const filas = LISTAS[parte] = PREPARA[parte](v), de = g => filas.filter(f => f.grupo === g).length;
+  const cuerpo = filas.length ? `<ol class="cuaderno">${filas.slice(0, PAGINA).map(renglon).join('')}</ol><p class="ninguna" hidden>Nada coincide con ese filtro.</p>${
+    filas.length > PAGINA ? `<button type="button" class="boton mas">Ver ${PAGINA} más (quedan ${filas.length - PAGINA})</button>` : ''}` : v.sinLista ? '<p class="muted">La lista no está disponible ahora.</p>' : `<div class="calm">${h.icon('check')}<b>${NADA[parte]}</b>${v.activa === false ? `<span>${DIBUJOS.apagada}</span>` : ''}</div>`;
   return `<section class="card bloque hojas"><header>${h.icon('code')}<span>${titulo}</span>${filas.length ? `<div class="grupos" role="group" aria-label="Filtrar">${[['', 'Todas', filas.length], ...GRUPOS[parte].map(g => [g, g, de(g)])].filter(g => g[2]).map(([g, t, n]) =>
     `<button type="button" data-filtro="${h.esc(g)}" aria-pressed="${!g}">${h.esc(t)} <s>${n}</s></button>`).join('')}</div><input type="search" placeholder="Buscar" aria-label="Buscar en la lista">` : ''}</header>${cuerpo}${filas.length && cortada(v) ? `<p class="muted">${cortada(v)}</p>` : ''}</section>`;
 }
@@ -50,7 +53,7 @@ function render(D) {
   const v = leerHoja(D, CFG.parte), ahora = Date.now() / 1000;
   if (!v) return `<div class="at"><div class="card fill">${h.empty('Sin datos', DIBUJOS.tira)}</div></div>`;
   const viejo = caduco(v, ahora);
-  return `<div class="at cuad ${CFG.parte}">${viejo ? `<p class="card aviso viejo"><b>${viejo}</b><span>Atalaya no ha enviado nada más nuevo.</span></p>` : ''}${PARTES[CFG.parte](v)}</div>`;
+  return `<div class="at cuad ${CFG.parte}">${v.aviso ? `<p class="card aviso warn"><b>Problema de sincronización</b><span>${h.esc(v.aviso)}</span></p>` : ''}${viejo ? `<p class="card aviso viejo"><b>${viejo}</b><span>Atalaya no ha enviado nada más nuevo.</span></p>` : ''}${PARTES[CFG.parte](v)}</div>`;
 }
 
 // Cada refresco vuelve a dibujar la hoja: lo abierto, lo escrito y lo elegido se conservan.
@@ -61,24 +64,29 @@ function atender(caja, win = window) {
   const llano = t => String(t).toLocaleLowerCase('es').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const botones = [...caja.querySelectorAll('[data-filtro]')];
   if (!botones.some(b => b.dataset.filtro === sitio.grupo)) sitio.grupo = '';
+  const filas = LISTAS[CFG.parte] || [], mas = caja.querySelector('.mas');
+  sitio.tope = sitio.tope || PAGINA;
   const filtra = () => {
-    let quedan = 0;
-    for (const li of lista.children) {
-      li.hidden = Boolean(sitio.grupo && li.dataset.grupo !== sitio.grupo) || !llano(li.textContent).includes(llano(sitio.texto));
-      quedan += !li.hidden;
+    const buscado = llano(sitio.texto);
+    const hay = filas.filter(f => (!sitio.grupo || f.grupo === sitio.grupo) && (!buscado || (f.llano = f.llano || llano(textoFila(f))).includes(buscado)));
+    lista.innerHTML = hay.slice(0, sitio.tope).map(renglon).join('');
+    for (const d of lista.querySelectorAll('details')) {
+      d.open = sitio.abiertos.has(d.dataset.k);
+      d.ontoggle = () => { sitio.abiertos[d.open ? 'add' : 'delete'](d.dataset.k); };
     }
     botones.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.filtro === sitio.grupo)));
-    caja.querySelector('.ninguna').hidden = quedan > 0;
+    caja.querySelector('.ninguna').hidden = hay.length > 0;
+    if (mas) {
+      mas.hidden = hay.length <= sitio.tope;
+      mas.textContent = `Ver ${PAGINA} más (quedan ${hay.length - sitio.tope})`;
+    }
   };
+  if (mas) mas.onclick = () => { sitio.tope += PAGINA; filtra(); };
   busca.value = sitio.texto;
-  busca.oninput = () => { sitio.texto = busca.value; filtra(); };
+  busca.oninput = () => { sitio.texto = busca.value; sitio.tope = PAGINA; filtra(); };
   busca.onfocus = () => { sitio.dentro = true; };
   busca.onblur = () => { if (busca.isConnected) sitio.dentro = false; };
-  botones.forEach(b => { b.onclick = () => { sitio.grupo = b.dataset.filtro; filtra(); }; });
-  for (const d of lista.querySelectorAll('details')) {
-    d.open = sitio.abiertos.has(d.dataset.k);
-    d.ontoggle = () => { sitio.abiertos[d.open ? 'add' : 'delete'](d.dataset.k); };
-  }
+  botones.forEach(b => { b.onclick = () => { sitio.grupo = b.dataset.filtro; sitio.tope = PAGINA; filtra(); }; });
   filtra();
   todo.scrollTop = sitio.baja;
   todo.onscroll = () => { sitio.baja = todo.scrollTop; };

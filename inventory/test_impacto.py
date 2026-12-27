@@ -198,8 +198,8 @@ class Presion(Casa):
             folder.mkdir(parents=True)
             for what, some, full in (('io', 60, 41.5), ('memory', 9, 2), ('cpu', 33, 0)):
                 (folder / name.format(what)).write_text(f'some avg10={some}.00 avg60=0.00 avg300=0.00 total=1\nfull avg10={full:.2f} avg60=0.00 avg300=0.00 total=1\n')
-        self.assertEqual(impacto.pressure(home), {who: dict(disco=41.5, memoria=2., procesador=33.) for who in (impacto.NODE, 102)})
-        self.assertIsNone(impacto.pressure(home / 'nada'))
+        self.assertEqual(getattr(impacto, "pressure_de_verdad", impacto.pressure)(home), {who: dict(disco=41.5, memoria=2., procesador=33.) for who in (impacto.NODE, 102)})
+        self.assertIsNone(getattr(impacto, "pressure_de_verdad", impacto.pressure)(home / 'nada'))
 
 
 class Clon(Casa):

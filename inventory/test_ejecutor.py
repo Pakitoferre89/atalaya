@@ -19,7 +19,7 @@ class Manos(Vigia):
     """El caso ya está investigado: se mira qué se hace con lo decidido."""
     def setUp(self):
         super().setUp()
-        self.settings = dict(activa=True, actua=True)
+        self.settings = dict(activa=True, actua=True, etapas=list(ejecutor.STAGES))
         self.enterContext(mock.patch.dict(investigador.CFG, investigacion=self.settings))
         self.asked_agent = []
 
@@ -144,7 +144,19 @@ class Sinceridad(Manos):
         self.flaw('documentar', 'openssh', {})
         self.assertEqual((self.did()['estado'], len(self.house.messages)), ('documentado', before))
 
-    def test_asking_you_says_why_and_what_was_ruled_out(self):
+    def test_the_message_is_short_and_the_whole_study_stays_in_the_panel(self):
+        self.flaw('persona', 'x', {}, motivo='riesgo', explicacion='Cambiar la base y probarlo en un clon. ' + 'Mucho detalle más. ' * 40,
+                  vias=[dict(via='base', que='Otra imagen base', estado='no sirve', motivo='No existe', pruebas=[])])
+        text = self.house.texts()[-1]
+        self.assertIn('Por qué hace falta:</b> Hay un riesgo que solo puedes asumir tú', text)
+        self.assertIn('Qué he visto:</b> Cambiar la base y probarlo en un clon.\n', text)
+        self.assertIn('Ver la investigación', text)
+        self.assertNotIn('Mucho detalle', text)
+        self.assertNotIn('descartado', text)
+        self.assertLessEqual(len([line for line in text.split('\n') if line]), 7)
+
+    def test_without_a_panel_the_message_says_everything(self):
+        self.swap(ejecutor, 'PANEL', '')
         self.flaw('persona', 'x', {}, motivo='riesgo', vias=[dict(via='base', que='Otra imagen base', estado='no sirve', motivo='No existe', pruebas=[]),
                                                              dict(via='mitigar', que='Mitigar', estado='sin estudiar', motivo='', pruebas=[])])
         text = self.house.texts()[-1]
@@ -152,16 +164,92 @@ class Sinceridad(Manos):
         self.assertIn('Qué se ha descartado:</b> Otra imagen base: No existe', text)
 
 
+class Etapas(Manos):
+    def test_switched_on_without_saying_more_it_only_takes_notes(self):
+        self.settings.pop('etapas')
+        self.decide('cambiar_codigo', cts=(102,))
+        self.decide('quitar', name='cve|y')
+        self.decide('repetir', name='cve|z')
+        self.act(4)
+        self.assertEqual(Acciones().rows, {})
+        self.decide('persona', name='cve|p')
+        self.act()
+        self.assertEqual(list(Acciones().rows), ['cve|p'])
+
+
 class Codigo(Manos):
+    def proven(self, component=WEB):
+        """En el equipo está verificado que el fallo afecta a ese componente."""
+        key = f'{component}|zlib|CVE-1'
+        row = dict(componente=component, paquete='zlib', cve='CVE-1', estado='pendiente', prioridad='alta', tipo='imagen', fuente='Trivy', corregida='2',
+                   aplica=dict(dictamen='afecta', nivel='verificado', motivo='x', cita='x', fuente='https://a.org', quien='A', consultado=1, condiciones=[]))
+        self.swap(fallos, 'records', lambda ct: {key: row})
+        self.swap(type(self.bot), 'evidence_moved', lambda *_: ('', ''))
+        self.swap(type(self.bot), 'still_good', lambda *_: ('', ''))
+        cases = Casos()
+        cases.rows['cve|x']['claves'] = [[102, key]]
+        cases.save()
+
+    def ask(self, name='cve|x', target=f'servicio {WEB}', **more):
+        self.decide('cambiar_codigo', target, name=name, cts=(102,), **more)
+
+    def test_without_evidence_verified_on_the_machine_no_code_is_proposed(self):
+        self.agent(estado='pr', url='https://github.com/usuario/tienda/pull/9')
+        self.ask(sure='documentado')
+        self.act()
+        self.assertEqual((self.asked_agent, self.did()['estado']), ([], 'obsoleta'))       # se investiga otra vez
+        cases = Casos()
+        cases.rows['cve|x']['fin'] += 100
+        cases.save()
+        self.act()
+        self.assertEqual((self.asked_agent, self.did()['estado']), ([], 'persona'))        # y si sigue sin prueba, no en bucle
+
+    def test_a_discarded_proposal_is_studied_again_when_the_proof_arrives(self):
+        self.agent(estado='pr', url='https://github.com/usuario/tienda/pull/9')
+        self.ask(sure='documentado')
+        self.act()
+        self.house.now += 100
+        self.ask(sure='documentado')                    # se ha vuelto a mirar y sigue sin prueba
+        self.act()
+        self.assertEqual((self.asked_agent, self.did()['estado']), ([], 'persona'))
+        self.house.now += 100
+        self.ask()                                      # más adelante cambia algo y ya está verificado
+        self.proven()
+        self.act()
+        self.assertEqual((len(self.asked_agent), self.did()['estado']), (1, 'hecho'))
+
+    def test_the_proven_component_has_to_be_the_one_being_changed(self):
+        self.agent(estado='pr', url='https://github.com/usuario/tienda/pull/9')
+        self.ask(target='servicio otracosa')
+        self.proven()
+        self.act()
+        self.assertEqual(self.asked_agent, [])
+
+    def test_flaws_solved_by_the_same_change_go_in_one_proposal(self):
+        self.agent(estado='pr', url='https://github.com/usuario/tienda/pull/9')
+        self.ask()
+        self.ask('cve|y')
+        cases = Casos()
+        cases.rows['cve|y']['que'] = 'otro fallo del mismo servicio'
+        cases.save()
+        self.proven()
+        cases = Casos()
+        cases.rows['cve|y']['claves'] = cases.rows['cve|x']['claves']
+        cases.save()
+        self.act(3)
+        self.assertEqual(len(self.asked_agent), 1)
+        self.assertIn('otro fallo del mismo servicio', self.asked_agent[0][2])
+        self.assertEqual(self.did()['url'], self.did('cve|y')['url'])
+
     def test_a_change_in_your_code_is_a_proposal_and_never_an_integration(self):
         self.agent(estado='pr', url='https://github.com/usuario/tienda/pull/9')
-        self.decide('cambiar_codigo', cts=(102,))
+        self.ask(), self.proven()
         self.act()
         ct, argv, text = self.asked_agent[0]
         self.assertEqual((ct, argv[-3:]), (111, ('arreglar', 'usuario/tienda', 'investigacion')))
-        self.assertIn('La versión es vieja.', text)
+        self.assertIn('Hay que cambiarla.', text)
         self.assertEqual((self.did()['estado'], self.did()['url']), ('hecho', 'https://github.com/usuario/tienda/pull/9'))
-        self.assertIn('La versión es vieja.', self.house.texts()[-1])
+        self.assertIn('Hay que cambiarla.', self.house.texts()[-1])
 
     def test_without_a_repository_of_yours_it_needs_a_person(self):
         self.decide('cambiar_codigo')
@@ -170,13 +258,13 @@ class Codigo(Manos):
 
     def test_with_another_proposal_open_it_waits(self):
         self.agent(estado='pendiente', url='https://github.com/usuario/tienda/pull/8')
-        self.decide('cambiar_codigo', cts=(102,))
+        self.ask(), self.proven()
         self.act()
         self.assertEqual((self.did()['estado'], self.did()['url']), ('espera', 'https://github.com/usuario/tienda/pull/8'))
 
     def test_an_agent_that_fails_is_not_a_success(self):
         self.agent(estado='fallo', motivo='rompe las pruebas')
-        self.decide('cambiar_codigo', cts=(102,))
+        self.ask(), self.proven()
         self.act()
         self.assertEqual(self.did()['estado'], 'fallo')
         self.assertIn('rompe las pruebas', self.did()['que'])
@@ -187,7 +275,12 @@ class Quitar(Manos):
         self.swap(type(self.bot), 'installed_packages', lambda *_: {'zlib', 'samba', 'otro', 'zlib-extra'})
         self.swap(type(self.bot), 'removal', lambda bot, ct, asked, orphans=False: set(gone))
         self.swap(type(self.bot), 'manual_packages', lambda *_: set(manual))
-        self.swap(type(self.bot), 'rehearse_spare', lambda bot, ct, pin, left: trial or dict(tested=True, ok=True, minutes=3, notes=['bien']))
+        self.tried, self.used = [], {}
+        def rehearse(bot, ct, pin, left):
+            self.tried.append((ct, pin))
+            return trial or dict(tested=True, ok=True, minutes=3, notes=['bien'])
+        self.swap(type(self.bot), 'rehearse_spare', rehearse)
+        self.swap(type(self.bot), 'references', lambda bot, ct, packages: {p: w for p, w in self.used.items() if p in packages})
 
     def offers(self):
         return [o for o in self.state.get('offers', {}).values() if o['kind'] == 'sobra']
@@ -206,6 +299,105 @@ class Quitar(Manos):
         self.swap(type(self.bot), 'spare', lambda *_: None)
         self.bot.new_spares(self.house.now)
         self.assertEqual(len(self.offers()), 1)
+
+    def test_maintenance_tools_are_kept_even_if_nothing_depends_on_them(self):
+        for name in ('wget', 'bzip2', 'attr', 'acl', 'gpgv', 'libgcrypt20', 'cpio', 'iputils-ping', 'gcc-14', 'dpkg-dev'):
+            with self.subTest(name=name):
+                self.packages({name}, manual=())
+                self.swap(type(self.bot), 'installed_packages', lambda *_, n=name: {n})
+                self.listed_as(name)
+                self.decide('quitar', name)
+                self.act()
+                self.assertEqual((self.offers(), self.did()['estado']), ([], 'persona'))
+                self.assertIn('Se conserva', self.did()['que'])
+                self.house.now += 60
+
+    def listed_as(self, *names):
+        self.swap(type(self.bot), 'listed', lambda *_: [dict(paquete=n, fuente=ejecutor.OWN, componente='x', cve='CVE-1', prioridad='alta', corregida='—') for n in names])
+
+    def test_if_the_use_cannot_be_checked_the_package_is_kept(self):
+        self.packages({'zlib'})
+        def references(*_):
+            raise RuntimeError('CT 112: sh falló: /home/ana/declaracion.pdf')
+        self.swap(type(self.bot), 'references', references)
+        self.decide('quitar', 'zlib')
+        self.act()
+        self.assertEqual((self.offers(), self.tried, self.did()['estado']), ([], [], 'persona'))
+        self.assertIn('no se ha podido comprobar', self.did()['que'])
+        self.assertNotIn('declaracion', self.did()['que'] + str(self.house.texts()))
+
+    def test_what_a_script_or_a_task_uses_is_kept_and_it_says_where(self):
+        self.packages({'zlib'})
+        self.used = {'zlib': 'una tarea programada'}
+        self.decide('quitar', 'zlib')
+        self.act()
+        self.assertEqual((self.offers(), self.tried, self.did()['estado']), ([], [], 'persona'))
+        self.assertIn('una tarea programada', self.did()['que'])
+
+    def test_what_you_reverted_is_not_offered_again_with_other_company(self):
+        self.packages({'zlib'})
+        self.state['vetoed'] = {'sobra:112': 'zlib otro #abc'}
+        self.decide('quitar', 'zlib')
+        self.act()
+        self.assertEqual((self.offers(), self.tried), ([], []))
+
+    def test_several_cases_on_one_machine_are_one_trial_and_one_card(self):
+        self.packages(set(), manual=())
+        self.swap(type(self.bot), 'removal', lambda bot, ct, asked, orphans=False: set(asked))
+        self.listed_as('zlib', 'otro')
+        self.decide('quitar', 'zlib')
+        self.decide('quitar', 'otro', name='cve|y')
+        self.act(3)
+        self.assertEqual([pin.split(' #')[0] for _, pin in self.tried], ['otro zlib'])
+        self.assertEqual(len(self.offers()), 1)
+        self.assertEqual((self.did()['estado'], self.did('cve|y')['estado']), ('hecho', 'hecho'))
+
+    def checked(self, stale=()):
+        """Qué casos se comprueban otra vez en el equipo; los de «stale» ya no valen."""
+        seen, real = [], type(self.bot).still_good
+        def still_good(bot, case, now):
+            seen.append(case['firma'])
+            return ('ha cambiado', 'otra cosa') if case['firma'] in stale else real(bot, case, now)
+        self.swap(type(self.bot), 'still_good', still_good)
+        return seen
+
+    def two_cases(self):
+        self.packages(set(), manual=())
+        self.swap(type(self.bot), 'removal', lambda bot, ct, asked, orphans=False: set(asked))
+        self.listed_as('zlib', 'otro')
+        self.decide('quitar', 'zlib')
+        self.decide('quitar', 'otro', name='cve|y')
+
+    def test_a_neighbour_that_keeps_its_package_is_not_checked_again(self):
+        self.two_cases()
+        self.used = {'otro': 'una tarea programada'}
+        seen = self.checked()
+        self.act()
+        self.assertNotIn('cve|y', seen)
+        self.assertEqual([pin.split(' #')[0] for _, pin in self.tried], ['zlib'])
+
+    def test_a_neighbour_that_is_no_longer_true_stays_out_of_the_trial(self):
+        self.two_cases()
+        self.checked(stale={'cve|y'})
+        self.act()
+        self.assertEqual([pin.split(' #')[0] for _, pin in self.tried], ['zlib'])
+
+    def test_a_case_with_nothing_of_its_own_to_remove_gets_no_card_for_its_neighbours(self):
+        self.two_cases()
+        self.used = {'zlib': 'una tarea programada'}
+        seen = self.checked()
+        self.act()
+        self.assertEqual((self.offers(), self.tried, self.did()['estado']), ([], [], 'persona'))
+        self.assertNotIn('cve|y', seen)
+
+    def test_a_removal_apt_cannot_solve_is_not_retried_for_ever(self):
+        self.packages(set())
+        def removal(*_):
+            raise RuntimeError('CT 112: apt-get falló: 1. libbz2 is selected for removal because...')
+        self.swap(type(self.bot), 'removal', removal)
+        self.decide('quitar', 'zlib')
+        self.act()
+        self.assertEqual(self.did()['estado'], 'persona')
 
     def test_what_the_machine_needs_is_never_removed(self):
         for gone, manual in (({'zlib', 'samba'}, ('zlib',)), ({'zlib', 'otro'}, ('zlib', 'otro'))):
@@ -232,12 +424,85 @@ class Quitar(Manos):
         self.assertIn('se para el servicio', tried[-1][1])
 
 
+class Resumen(Manos):
+    """Lo decidido antes de encender «actua» se cuenta junto; lo que urge o te necesita, suelto."""
+    def backlog(self, *decisions, **more):
+        for number, action in enumerate(decisions):
+            self.decide(action, name=f'cve|{number}', **more)
+        cases = Casos()                 # como los de verdad, guardan cómo estaba el equipo al decidir
+        for case in cases.rows.values():
+            case['circunstancias'] = self.bot.circumstances(case)
+        cases.save()
+        self.house.now += 100
+
+    def test_the_old_ones_are_one_card_and_the_detail_stays(self):
+        self.backlog('persona', 'esperar', 'persona')
+        before = len(self.house.messages)
+        self.act(6)
+        self.assertEqual(len(self.house.messages), before + 1)
+        card = self.house.texts()[-1]
+        for piece in ('anteriores', '<b>2</b> necesitan que intervengas', '<b>1</b> sin solución segura', '1 fallo grave de zlib'):
+            self.assertIn(piece, card)
+        self.assertEqual(sorted(Acciones().rows), ['cve|0', 'cve|1', 'cve|2'])
+
+    def test_a_case_still_being_studied_does_not_stop_the_round(self):
+        self.backlog('persona')
+        cases = Casos()
+        cases.rows['cve|p'] = dict(firma='cve|p', estado='pendiente', fin=0, cts=[112], urgencia=5, clase='cve', que='x')
+        cases.save()
+        self.act(3)
+        self.assertIn('anteriores', self.house.texts()[-1])
+
+    def test_a_restart_or_a_new_look_does_not_tell_them_again(self):
+        self.backlog('persona', 'esperar')
+        self.act(4)
+        before = len(self.house.messages)
+        self.backlog('persona', 'esperar')          # se han vuelto a mirar y dicen lo mismo
+        self.act(4)
+        self.assertEqual(len(self.house.messages), before)
+
+    def test_what_is_being_attacked_is_told_on_its_own(self):
+        self.backlog('persona')
+        cases = Casos()
+        cases.rows['cve|0']['urgencia'] = 150
+        cases.save()
+        self.act(3)
+        self.assertIn('Necesito que intervengas', self.house.texts()[-1])
+        self.assertNotIn('anteriores', ''.join(self.house.texts()))
+
+    def test_what_waits_for_your_permission_is_told_on_its_own(self):
+        self.backlog('persona')
+        cases = Casos()
+        cases.rows['cve|0']['decision']['motivo'] = 'autorizacion'
+        cases.save()
+        self.act(3)
+        self.assertIn('Necesito que intervengas', self.house.texts()[-1])
+
+    def test_what_is_decided_after_switching_it_on_is_told_as_always(self):
+        self.act()
+        self.house.now += 100
+        self.decide('persona')
+        self.act()
+        self.assertIn('Necesito que intervengas', self.house.texts()[-1])
+
+    def test_opening_a_new_stage_gives_its_own_single_card(self):
+        self.settings['etapas'] = ['documentar']
+        self.backlog('persona')
+        self.decide('corregir_atalaya', name='cve|z')
+        self.house.now += 100
+        self.act(3)
+        self.settings['etapas'] = list(ejecutor.STAGES)
+        before = len(self.house.messages)
+        self.act(3)
+        self.assertLessEqual(len(self.house.messages), before + 1)
+
+
 class Contar(Manos):
     def test_what_needs_you_says_what_why_and_what_is_left(self):
         self.decide('mitigar')
         self.act()
         text = self.house.texts()[-1]
-        for piece in ('1 fallo grave de zlib', 'La versión es vieja.', 'Hay que cambiarla.', 'archivos'):
+        for piece in ('1 fallo grave de zlib', 'Hay que cambiarla.', 'archivos'):
             self.assertIn(piece, text)
 
     def test_with_no_alternative_left_it_is_said_once_with_what_would_change_it(self):

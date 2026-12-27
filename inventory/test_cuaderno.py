@@ -122,7 +122,7 @@ class Evidencias(unittest.TestCase):
         docs = [dict(quien='A', url='https://a.org/1', hora=5, citada=True)] + [dict(quien='B', url=f'https://b.org/{n}', hora=6, citada=False) for n in range(30)]
         found = cuaderno.evidence(dict(aplica=[dict(self.ROW, ct=1)], fuentes=docs, falto=['prueba', 'Una de red'], confianza='verificado', quedan=2), str)
         self.assertEqual(found['fuentes'][0], ['A', 'https://a.org/1', 5, True, 'only affects musl'])
-        self.assertEqual((len(found['fuentes']), found['leidas'], found['nivel'], found['quedan']), (12, 31, 'verificado', 2))
+        self.assertEqual((len(found['fuentes']), found['leidas'], found['nivel'], found['quedan']), (31, 31, 'verificado', 2))
         self.assertEqual(found['falto'], 'Una prueba de funcionamiento. Una de red')
 
     def test_what_was_decided_before_all_this_still_opens(self):
@@ -142,7 +142,11 @@ class Panel(Manos):
         self.swap(type(self.bot), 'push', lambda bot, events, start, **labels: self.told.extend(dict(e, etiqueta=labels.get('tipo')) for e in events))
 
     def last(self, kind):
-        return next(e for e in reversed(self.told) if e['etiqueta'] == kind)
+        found = next(e for e in reversed(self.told) if e['etiqueta'] == kind)
+        if kind != 'investigaciones':
+            return found
+        pieces = {e['trozo']: e['filas'] for e in self.told if e['etiqueta'] == 'investigaciones_filas' and e['lote'] == found['lote']}
+        return dict(found, filas=[row for n in sorted(pieces) for row in pieces[n]])
 
     def publish(self, later=60):
         self.house.now += later
@@ -205,6 +209,17 @@ class Panel(Manos):
         after = self.last('aplicables')['totales']
         self.assertEqual((after['total'], after['no'], after['pendientes']), (before['total'], 1, before['pendientes'] - 1))
 
+    def test_a_part_that_is_rejected_does_not_keep_the_others_back(self):
+        def push(bot, events, start, **labels):
+            if labels.get('tipo') == 'investigaciones':
+                raise RuntimeError('error_default')
+            self.told.extend(dict(e, etiqueta=labels.get('tipo')) for e in events)
+        self.swap(type(self.bot), 'push', push)
+        self.house.now += 60
+        with mock.patch.object(impacto, 'pressure', lambda *_: {}):
+            self.assertRaises(RuntimeError, self.bot.publish_notebook, self.house.now)
+        self.assertLessEqual({'aprendizaje', 'reparacion', 'aplicables', 'hoy'}, {e['etiqueta'] for e in self.told})
+
     def test_nothing_is_sent_again_if_nothing_changes(self):
         self.publish()
         before = len(self.told)
@@ -212,21 +227,17 @@ class Panel(Manos):
         self.assertEqual(len(self.told), before)
         self.decide('persona')
         self.publish()
-        self.assertEqual({e['etiqueta'] for e in self.told[before:]}, {'investigaciones', 'aprendizaje', 'hoy'})
+        self.assertEqual({e['etiqueta'] for e in self.told[before:]}, {'investigaciones_filas', 'investigaciones', 'aprendizaje', 'hoy'})
 
-    def test_a_hundred_cases_fit_in_one_line(self):
-        cases = Casos()
+    def test_the_study_reaches_the_panel_whole(self):
         self.decide('persona', name='base')
-        base = Casos().rows['base']
-        long = 'ñandú ' * 400
-        for n in range(150):
-            cases.rows[str(n)] = dict(base, firma=str(n), que=long, datos=long, vias=[dict(que='x' * 60, estado='sirve', motivo=long)] * 12,
-                                      decision=dict(base['decision'], causa=long, explicacion=long))
+        cases = Casos()
+        cases.rows['base']['decision'].update(causa='c' * 600, explicacion='e' * 900)
+        cases.rows['base']['vias'] = [dict(via='a', que='Otra base', estado='no sirve', motivo='m' * 180, pruebas=[])]
         cases.save()
         self.publish()
-        found = self.last('investigaciones')
-        self.assertLess(len(json.dumps(found, ensure_ascii=False).encode()), 250_000)
-        self.assertEqual((found['abiertas'], len(found['filas']) > 20), (150, True))
+        row = self.last('investigaciones')['filas'][0]
+        self.assertEqual((len(row['causa']), len(row['decision']), len(row['vias'][0][2])), (600, 900, 180))
 
 
 class Revision(Manos):

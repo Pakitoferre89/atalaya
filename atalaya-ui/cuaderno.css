@@ -47,3 +47,4 @@
 .at.cuad .cobertura details[open] summary{list-style-type:disclosure-open}
 .at.cuad .cobertura dt{grid-row:1;color:var(--soft)}.at.cuad .cobertura dd{grid-row:2;margin:0}
 .at.cuad .cobertura .incidentes{padding:.2em 1.1em .9em}
+.at.cuad button.mas{border:0;font:inherit;cursor:pointer;justify-self:center;align-self:center}
